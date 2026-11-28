@@ -165,8 +165,7 @@ export const summarizeHistory = (history: StepView["history"], t: Translate = tr
     if (
       group !== undefined &&
       previous?.command === entry.command &&
-      previous.userId === entry.userId &&
-      previous.agentId === entry.agentId &&
+      previous.actorId === entry.actorId &&
       previous.isAutomatic === entry.isAutomatic &&
       previous.automation?.id === entry.automation?.id
     ) {
@@ -248,11 +247,16 @@ export function actorName(directory: WorkDirectory, id: string | null) {
   );
 }
 
-/** Active people eligible for step work. */
+/** Active people and agents eligible for work. */
 export function assignablePeople(directory: WorkDirectory) {
-  return directory.people
-    .filter((person) => person.state === "active")
-    .map((person) => ({ id: person.id, label: person.displayName }));
+  return [
+    ...directory.people
+      .filter((person) => person.state === "active")
+      .map((person) => ({ id: person.id, label: person.displayName })),
+    ...directory.agents
+      .filter((agent) => agent.status === "active")
+      .map((agent) => ({ id: agent.id, label: agent.name })),
+  ];
 }
 
 /** A step named "Step 2 — Market analysis": its number and its name without it. */

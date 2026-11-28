@@ -23,6 +23,7 @@ import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { OwnApi } from "../runner/OwnApi.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
+import { makeAccess as makeProjectAccess } from "../workflows/ProjectAssistant.ts";
 import { ChatDisks } from "./ChatDisks.ts";
 import { ChatEvents } from "./ChatEvents.ts";
 import { inputMessageId, rootSessionId } from "./ChatIds.ts";
@@ -67,6 +68,7 @@ export const make = Effect.gen(function* () {
   const skills = yield* SkillRepository;
   const capabilities = yield* CapabilityRepository;
   const attachments = yield* AttachmentRepository;
+  const projectAccess = yield* makeProjectAccess;
   const scope = yield* Effect.scope;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const endHandler = yield* Deferred.make<(chatId: ChatId) => Effect.Effect<void>>();
@@ -244,11 +246,37 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.orDie);
 
+  const canExecute = Effect.fnUntraced(function* (chat: Chat) {
+    const agent = yield* agents.get(chat.agentId);
+    if (agent === null || agent.status !== "active") return false;
+    const origin = yield* repository.origins.get(chat.id);
+    if (origin?.kind === "conversation" && origin.projectId !== null) {
+      return yield* projectAccess
+        .load(agent.id, origin.projectId)
+        .pipe(Effect.as(true), Effect.catchTags({ NotFound: () => Effect.succeed(false) }));
+    }
+    if (origin?.kind === "automation" && origin.trigger.type === "step") {
+      return yield* projectAccess.seesStep(
+        agent.id,
+        origin.trigger.ticketId,
+        origin.trigger.stepId,
+      );
+    }
+    return true;
+  });
+
   /** No automatic retry: chat output may already have caused workflow or external tool effects. */
   const execute = (chat: Chat, token: string, onEnd: (chatId: ChatId) => Effect.Effect<void>) =>
     Effect.gen(function* () {
       const chatId = chat.id;
       yield* clearQuestions(chatId);
+      if (!(yield* canExecute(chat))) {
+        yield* repository.appendReport(chatId, {
+          message: "Failed: the agent no longer has access to run this.",
+          at: yield* DateTime.now,
+        });
+        return yield* end(chatId, onEnd, "failed");
+      }
       const request = yield* requestOf(chat, token);
       const handle = (event: ExecutionUpdate): Effect.Effect<void> => {
         switch (event._tag) {

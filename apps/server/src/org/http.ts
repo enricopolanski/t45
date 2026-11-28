@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
-import { member } from "../auth/http.ts";
+import { actor } from "../auth/http.ts";
 import { OrganizationRepository } from "./OrganizationRepository.ts";
 import { UserRepository } from "./UserRepository.ts";
 
@@ -18,8 +18,8 @@ const userAvatar = HttpRouter.add(
   "GET",
   "/api/avatars/:userId",
   Effect.gen(function* () {
-    const currentUser = yield* member;
-    if (HttpServerResponse.isHttpServerResponse(currentUser)) return currentUser;
+    const currentActor = yield* actor;
+    if (HttpServerResponse.isHttpServerResponse(currentActor)) return currentActor;
     const { userId = "" } = yield* HttpRouter.params;
     return png(yield* (yield* UserRepository).avatarImage(userId), "private, no-cache");
   }),

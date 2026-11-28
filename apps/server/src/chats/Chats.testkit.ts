@@ -37,7 +37,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
 import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
-import { ChatService, type Member } from "./ChatService.ts";
+import { ChatService } from "./ChatService.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
 import * as ProjectRepository from "../workflows/ProjectRepository.ts";
 
@@ -65,6 +65,7 @@ const seedPresets = Effect.gen(function* () {
       creatorUserId: null,
       isPublished: true,
       status: "active",
+      role: "member",
       createdAt: now,
       updatedAt: now,
     });
@@ -175,13 +176,13 @@ export const seedChat = (chat: {
                     ticketId: ticket.id,
                     stepId: chat.stepId,
                     automationId: AutomationId.make(chat.id),
-                    effectiveUserId: "fixture",
+                    startedByActorId: "fixture",
                     isAutomatic: false,
                   }
                 : {
                     type: "manual",
                     automationId: AutomationId.make("fixture"),
-                    effectiveUserId: "fixture",
+                    startedByActorId: "fixture",
                   },
           },
     );
@@ -189,11 +190,11 @@ export const seedChat = (chat: {
   });
 
 /** Follows a chat's events from its snapshot on; `next` reads them. */
-export const follow = (chatId: ChatId, member: Member, sessionId?: Session.ID) =>
+export const follow = (chatId: ChatId, actorId: string, sessionId?: Session.ID) =>
   Effect.gen(function* () {
     const chats = yield* ChatService;
     return yield* chats
-      .open({ chatId, ...(sessionId === undefined ? {} : { sessionId }) }, member)
+      .open({ chatId, ...(sessionId === undefined ? {} : { sessionId }) }, actorId)
       .pipe(Stream.toQueue({ capacity: "unbounded" }));
   });
 
@@ -235,10 +236,10 @@ export const texts = (event: { readonly messages: ReadonlyArray<ChatMessage> }) 
 export const deliver = <E>(
   events: Queue.Dequeue<ChatEvent, E>,
   input: { readonly chatId: ChatId; readonly inputId: string; readonly text: string },
-  member: Member,
+  actorId: string,
 ) =>
   Effect.gen(function* () {
-    yield* (yield* ChatService).send({ ...input, attachments: [] }, member);
+    yield* (yield* ChatService).send({ ...input, attachments: [] }, actorId);
     return yield* next(events, showing(inputMessageId(input.chatId, input.inputId), "settled"));
   });
 

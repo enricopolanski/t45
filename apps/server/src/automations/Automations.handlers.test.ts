@@ -1,7 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
-import { Authorization, AuthSessionId, CurrentActor } from "@t45/contracts/auth/Authorization";
+import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
+import { permissionsOf } from "@t45/contracts/models/Permission";
 import { Automations } from "@t45/contracts/resources/Automations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -10,7 +11,7 @@ import * as Queue from "effect/Queue";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Stream from "effect/Stream";
 
-import { AdminOnly } from "../auth/Authorization.ts";
+import { checkPermission } from "../auth/Authorization.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { addAgent, addUser, layer as layerChats } from "../chats/Chats.testkit.ts";
@@ -78,22 +79,18 @@ const runOf = (chatId: ChatId) =>
     };
   });
 
-const clientAs = (role: "admin" | "member") =>
-  RpcTest.makeClient(Automations.middleware(Authorization)).pipe(
+const clientAs = (role: "admin" | "member") => {
+  const actor = { id: `user-${role}`, permissions: permissionsOf(role) };
+  return RpcTest.makeClient(Automations.middleware(Authorization)).pipe(
     Effect.provide(
-      Layer.merge(
-        Layer.succeed(Authorization)((effect) =>
-          Effect.provideService(effect, CurrentActor, {
-            sessionId: AuthSessionId.make(`${role}-session`),
-            userId: `user-${role}`,
-            role,
-            state: "active",
-          }),
+      Layer.succeed(Authorization)((effect, { rpc }) =>
+        checkPermission(rpc, actor).pipe(
+          Effect.andThen(Effect.provideService(effect, CurrentActor, actor)),
         ),
-        AdminOnly.layer,
       ),
     ),
   );
+};
 
 it.effect("Run now posts the prompt to a new chat", () =>
   Effect.gen(function* () {
@@ -110,7 +107,11 @@ it.effect("Run now posts the prompt to a new chat", () =>
     });
     const { chatId } = yield* nextRun();
     assert.deepEqual(yield* runOf(chatId), {
-      origin: { type: "manual", automationId: AutomationId.make("report"), effectiveUserId: ADMIN },
+      origin: {
+        type: "manual",
+        automationId: AutomationId.make("report"),
+        startedByActorId: ADMIN,
+      },
       agentId: CLERK,
       title: "Automation report",
       inputs: [{ text: "Run report", attachments: [] }],

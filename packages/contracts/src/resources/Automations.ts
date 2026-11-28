@@ -12,7 +12,7 @@ import {
   AutomationId,
   Phase,
 } from "../models/Automation.ts";
-import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
+import { AccessDenied, RequiredPermission } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
 
 const Settings = Struct.pick(Automation.fields, [
@@ -30,7 +30,7 @@ export const AutomationRun = Schema.Struct({
   chatId: ChatId,
   /** The step it ran on; null for a run started from settings. */
   stepId: Schema.NullOr(StringId),
-  ranBy: StringId,
+  ranBy: Schema.NullOr(StringId),
   /** Whether entering its step started it, rather than a member. */
   isAutomatic: Schema.Boolean,
   /** Which of its automation's phases it ran, from 1. */
@@ -69,25 +69,16 @@ export const Automations = RpcGroup.make(
   }),
   /** For good: it starts no new run; a run under way finishes. */
   Rpc.make("archive", { payload: { id: AutomationId }, error: NotFound }),
+  Rpc.make("listForSteps", {
+    success: Schema.Array(
+      Schema.Struct({
+        ...Struct.pick(Automation.fields, ["id", "title", "prompt", "agentId", "firstPhaseTitle"]),
+        /** The phases after the first, by name only. */
+        nextPhases: Schema.Array(Schema.Struct(Struct.pick(Phase.fields, ["title"]))),
+      }),
+    ),
+    error: AccessDenied,
+  }).annotate(RequiredPermission, "automations.read"),
 )
-  // Middleware applies only to existing RPCs; adding listForSteps afterward keeps it member-accessible.
-  .middleware(AdminOnly)
-  .add(
-    Rpc.make("listForSteps", {
-      success: Schema.Array(
-        Schema.Struct({
-          ...Struct.pick(Automation.fields, [
-            "id",
-            "title",
-            "prompt",
-            "agentId",
-            "firstPhaseTitle",
-          ]),
-          /** The phases after the first, by name only. */
-          nextPhases: Schema.Array(Schema.Struct(Struct.pick(Phase.fields, ["title"]))),
-        }),
-      ),
-      error: AccessDenied,
-    }),
-  )
+  .annotateRpcs(RequiredPermission, "automations.manage")
   .prefix("automations.");

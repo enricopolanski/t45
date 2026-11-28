@@ -30,6 +30,7 @@ import Migration0023 from "./Migrations/023_StepResultStorage.ts";
 import Migration0024 from "./Migrations/024_WorkflowAttachments.ts";
 import Migration0025 from "./Migrations/025_StepResultInputBindings.ts";
 import Migration0026 from "./Migrations/026_AutomationPhaseTitles.ts";
+import Migration0027 from "./Migrations/027_Actors.ts";
 
 /**
  * Append only. The migrator skips every id up to the highest a database has recorded, so a
@@ -59,6 +60,7 @@ const migrations = [
   [24, "WorkflowAttachments", Migration0024],
   [25, "StepResultInputBindings", Migration0025],
   [26, "AutomationPhaseTitles", Migration0026],
+  [27, "Actors", Migration0027],
 ] as const;
 
 class PremigrationDatabaseError extends Schema.TaggedError<PremigrationDatabaseError>()(
@@ -78,11 +80,18 @@ export const runMigrations = Effect.gen(function* () {
   const fingerprinted = yield* sql`SELECT 1 FROM sqlite_master
     WHERE type = 'table' AND name = 'schema_fingerprint'`;
   if (fingerprinted.length > 0) return yield* new PremigrationDatabaseError();
+  yield* sql`PRAGMA foreign_keys = OFF`;
   const ran = yield* migrate({
     loader: Migrator.fromRecord(
       Object.fromEntries(migrations.map(([id, name, migration]) => [`${id}_${name}`, migration])),
     ),
-  });
+  }).pipe(Effect.ensuring(sql`PRAGMA foreign_keys = ON`.pipe(Effect.orDie)));
+  if (ran.length > 0) {
+    const violations = yield* sql`PRAGMA foreign_key_check`;
+    if (violations.length > 0) {
+      return yield* Effect.die(new Error("Foreign key check failed after migration."));
+    }
+  }
   yield* ran.length === 0
     ? Effect.logDebug("Database schema is current")
     : Effect.log("Migrated the database", {

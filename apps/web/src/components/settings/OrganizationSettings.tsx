@@ -1,7 +1,9 @@
 import { useTranslation } from "~/i18n/locale";
 import type { Role, User } from "@t45/contracts/models/User";
+import type { AgentSummary } from "@t45/contracts/resources/Agents";
 import { useState, useTransition } from "react";
 
+import { agentActions, useAgents } from "../../state/agents";
 import { updateOrganization, useOrganization } from "../../state/organization";
 import { useSession } from "../../state/session";
 import { ROLE_LABELS, userActions, useUsers } from "../../state/users";
@@ -32,6 +34,7 @@ export function OrganizationSettings() {
 export function PeopleSettings() {
   const t = useTranslation();
   const users = useUsers();
+  const activeAgents = useAgents().filter((agent) => agent.status === "active");
   return (
     <SettingsPageContainer>
       <SettingsSection
@@ -56,6 +59,13 @@ export function PeopleSettings() {
           <UserRow key={user.id} user={user} />
         ))}
       </SettingsSection>
+      {activeAgents.length > 0 ? (
+        <SettingsSection title={t("Agents")} description={t("Manage agent roles.")}>
+          {activeAgents.map((agent) => (
+            <AgentRoleRow key={agent.id} agent={agent} />
+          ))}
+        </SettingsSection>
+      ) : null}
       {users.deactivated.length > 0 ? (
         <SettingsSection
           title={t("Deactivated")}
@@ -115,6 +125,24 @@ function RoleSelect({
         ))}
       </SelectPopup>
     </Select>
+  );
+}
+
+function AgentRoleRow({ agent }: { readonly agent: AgentSummary }) {
+  const t = useTranslation();
+  const [busy, startTransition] = useTransition();
+  return (
+    <SettingsRow
+      title={agent.name}
+      control={
+        <RoleSelect
+          value={agent.role}
+          label={t("Role for {0}", agent.name)}
+          disabled={busy}
+          onChange={(role) => startTransition(() => agentActions.changeRole(agent.id, role))}
+        />
+      }
+    />
   );
 }
 

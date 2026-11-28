@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { permissionsOf } from "./Permission.ts";
 import {
   canEditRecords,
   canReadRecords,
@@ -53,20 +54,18 @@ describe("collections", () => {
     assert.isTrue(Option.isNone(decodeCollection(encoded("f_missing"))));
   });
 
-  it("show their records to admins and the members they list, while active", () => {
-    const member = { id: "member01", role: "member", state: "active" } as const;
+  it("show their records to managers and the members they list", () => {
+    const member = { id: "member01", permissions: permissionsOf("member") };
     assert.isTrue(canEditRecords(member, listings));
-    assert.isTrue(canEditRecords({ id: "admin01", role: "admin", state: "active" }, listings));
+    assert.isTrue(canEditRecords({ id: "admin01", permissions: permissionsOf("admin") }, listings));
     assert.isFalse(canEditRecords({ ...member, id: "member02" }, listings));
-    assert.isFalse(canEditRecords({ ...member, state: "deactivated" }, listings));
   });
 
-  it("give all active members read access to published collections", () => {
-    const visitor = { id: "member02", role: "member", state: "active" } as const;
+  it("give all actors read access to published collections", () => {
+    const visitor = { id: "member02", permissions: permissionsOf("member") };
     const published = { ...listings, isPublished: true };
     assert.isTrue(canReadRecords(visitor, published));
     assert.isFalse(canEditRecords(visitor, published));
-    assert.isFalse(canReadRecords({ ...visitor, state: "pending" }, published));
     assert.isFalse(canReadRecords(visitor, { ...published, isPublished: false }));
   });
 });

@@ -1,105 +1,89 @@
-import { Authorization, CurrentActor, CurrentUser } from "@t45/contracts/auth/Authorization";
+import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { Workflows } from "@t45/contracts/resources/Workflows";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import { WorkflowService } from "./WorkflowService.ts";
 
-const asViewer = <A, E, R>(run: (actorId: string) => Effect.Effect<A, E, R>) =>
-  Effect.flatMap(CurrentUser, (user) => run(user.userId));
-const caller = Effect.map(CurrentActor, (actor) => ("userId" in actor ? actor.userId : actor));
+const asActor = <A, E, R>(run: (actorId: string) => Effect.Effect<A, E, R>) =>
+  Effect.flatMap(CurrentActor, ({ id }) => run(id));
 
 export const layer = Workflows.middleware(Authorization).toLayer(
   Effect.gen(function* () {
     const workflows = yield* WorkflowService;
     return Workflows.of({
-      "workflows.listWorkflows": () => asViewer(() => workflows.listWorkflows),
+      "workflows.listWorkflows": () => asActor(() => workflows.listWorkflows),
       "workflows.getWorkflow": ({ workflowId }) =>
-        asViewer((id) => workflows.getWorkflow(id, workflowId)),
-      "workflows.listProjects": () => asViewer(workflows.listProjects),
-      "workflows.listBoards": () => asViewer(workflows.listBoards),
-      "workflows.listStartableProjects": () => asViewer(workflows.listStartableProjects),
-      "workflows.getProject": ({ idOrSlug }) =>
-        asViewer((id) => workflows.getProject(id, idOrSlug)),
-      "workflows.getProjectBoard": (input) =>
-        asViewer((id) => workflows.getProjectBoard(id, input)),
-      "workflows.createWorkflow": (input) => asViewer((id) => workflows.createWorkflow(id, input)),
-      "workflows.renameWorkflow": (input) => asViewer((id) => workflows.renameWorkflow(id, input)),
+        asActor((id) => workflows.getWorkflow(id, workflowId)),
+      "workflows.listProjects": () => asActor(workflows.listProjects),
+      "workflows.listBoards": () => asActor(workflows.listBoards),
+      "workflows.listStartableProjects": () => asActor(workflows.listStartableProjects),
+      "workflows.getProject": ({ idOrSlug }) => asActor((id) => workflows.getProject(id, idOrSlug)),
+      "workflows.getProjectBoard": (input) => asActor((id) => workflows.getProjectBoard(id, input)),
+      "workflows.createWorkflow": (input) => asActor((id) => workflows.createWorkflow(id, input)),
+      "workflows.renameWorkflow": (input) => asActor((id) => workflows.renameWorkflow(id, input)),
       "workflows.setWorkflowEditors": (input) =>
-        asViewer((id) => workflows.setWorkflowEditors(id, input)),
+        asActor((id) => workflows.setWorkflowEditors(id, input)),
       "workflows.archiveWorkflow": ({ workflowId }) =>
-        asViewer((id) => workflows.archiveWorkflow(id, workflowId)),
+        asActor((id) => workflows.archiveWorkflow(id, workflowId)),
       "workflows.saveWorkflowDraft": (input) =>
-        asViewer((id) => workflows.saveWorkflowDraft(id, input)),
-      "workflows.createProject": (input) => asViewer((id) => workflows.createProject(id, input)),
+        asActor((id) => workflows.saveWorkflowDraft(id, input)),
+      "workflows.createProject": (input) => asActor((id) => workflows.createProject(id, input)),
       "workflows.adoptWorkflowVersion": (input) =>
-        asViewer((id) => workflows.adoptWorkflowVersion(id, input)),
-      "workflows.updateProject": (input) => asViewer((id) => workflows.updateProject(id, input)),
-      "workflows.addStepMember": (input) => asViewer((id) => workflows.addStepMember(id, input)),
+        asActor((id) => workflows.adoptWorkflowVersion(id, input)),
+      "workflows.updateProject": (input) => asActor((id) => workflows.updateProject(id, input)),
+      "workflows.addStepMember": (input) => asActor((id) => workflows.addStepMember(id, input)),
       "workflows.removeStepMember": (input) =>
-        asViewer((id) => workflows.removeStepMember(id, input)),
+        asActor((id) => workflows.removeStepMember(id, input)),
       "workflows.listStepAssignments": (input) =>
-        asViewer((id) => workflows.listStepAssignments(id, input)),
+        asActor((id) => workflows.listStepAssignments(id, input)),
       "workflows.archiveProject": ({ projectId }) =>
-        asViewer((id) => workflows.archiveProject(id, projectId)),
+        asActor((id) => workflows.archiveProject(id, projectId)),
       "workflows.getProjectWorkflow": ({ projectId }) =>
-        Effect.flatMap(caller, (actor) => workflows.getProjectWorkflow(actor, projectId)),
-      "workflows.listTickets": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.listTickets(actor, input)),
-      "workflows.getTicket": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.getTicket(actor, input)),
-      "workflows.startTicket": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.startTicket(actor, input)),
-      "workflows.cancelTicket": (input) => asViewer((id) => workflows.cancelTicket(id, input)),
-      "workflows.getStep": ({ stepId }) =>
-        Effect.flatMap(caller, (actor) => workflows.readStep(actor, stepId)),
+        asActor((id) => workflows.getProjectWorkflow(id, projectId)),
+      "workflows.listTickets": (input) => asActor((id) => workflows.listTickets(id, input)),
+      "workflows.getTicket": (input) => asActor((id) => workflows.getTicket(id, input)),
+      "workflows.startTicket": (input) => asActor((id) => workflows.startTicket(id, input)),
+      "workflows.cancelTicket": (input) => asActor((id) => workflows.cancelTicket(id, input)),
+      "workflows.getStep": ({ stepId }) => asActor((id) => workflows.readStep(id, stepId)),
       "workflows.getStepResultHistory": (input) =>
-        asViewer((id) => workflows.getStepResultHistory(id, input)),
-      "workflows.getStepPreview": (input) => asViewer((id) => workflows.getStepPreview(id, input)),
+        asActor((id) => workflows.getStepResultHistory(id, input)),
+      "workflows.getStepPreview": (input) => asActor((id) => workflows.getStepPreview(id, input)),
       "workflows.watchStepPreview": (input) =>
-        Stream.unwrap(asViewer((id) => Effect.succeed(workflows.watchStepPreview(id, input)))),
+        Stream.unwrap(asActor((id) => Effect.succeed(workflows.watchStepPreview(id, input)))),
       "workflows.setCalculatedStepRow": (input) =>
-        asViewer((id) => workflows.setCalculatedStepRow(id, input)),
+        asActor((id) => workflows.setCalculatedStepRow(id, input)),
       "workflows.approveCalculatedStep": (input) =>
-        asViewer((id) => workflows.approveCalculatedStep(id, input)),
+        asActor((id) => workflows.approveCalculatedStep(id, input)),
       "workflows.setRecordAssociation": (input) =>
-        asViewer((id) => workflows.setRecordAssociation(id, input)),
+        asActor((id) => workflows.setRecordAssociation(id, input)),
       "workflows.removeAssociatedRecord": (input) =>
-        asViewer((id) => workflows.removeAssociatedRecord(id, input)),
-      "workflows.getStepFields": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.readStepFields(actor, input)),
+        asActor((id) => workflows.removeAssociatedRecord(id, input)),
+      "workflows.getStepFields": (input) => asActor((id) => workflows.readStepFields(id, input)),
       "workflows.watchStep": ({ stepId }) =>
-        Stream.unwrap(asViewer((id) => Effect.succeed(workflows.watchStep(id, stepId)))),
-      "workflows.setStepField": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.setStepField(actor, input)),
+        Stream.unwrap(asActor((id) => Effect.succeed(workflows.watchStep(id, stepId)))),
+      "workflows.setStepField": (input) => asActor((id) => workflows.setStepField(id, input)),
       "workflows.proposeStepField": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.proposeStepField(actor, input)),
-      "workflows.approveProposal": (input) =>
-        asViewer((id) => workflows.approveProposal(id, input)),
-      "workflows.discardProposal": (input) =>
-        asViewer((id) => workflows.discardProposal(id, input)),
-      "workflows.reviewProposals": (input) =>
-        asViewer((id) => workflows.reviewProposals(id, input)),
+        asActor((id) => workflows.proposeStepField(id, input)),
+      "workflows.approveProposal": (input) => asActor((id) => workflows.approveProposal(id, input)),
+      "workflows.discardProposal": (input) => asActor((id) => workflows.discardProposal(id, input)),
+      "workflows.reviewProposals": (input) => asActor((id) => workflows.reviewProposals(id, input)),
       "workflows.setProposalFilters": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.setProposalFilters(actor, input)),
+        asActor((id) => workflows.setProposalFilters(id, input)),
       "workflows.confirmRecordEntry": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.confirmRecordEntry(actor, input)),
-      "workflows.markStepDone": ({ stepId }) =>
-        Effect.flatMap(caller, (actor) => workflows.markStepDone(actor, stepId)),
+        asActor((id) => workflows.confirmRecordEntry(id, input)),
+      "workflows.markStepDone": ({ stepId }) => asActor((id) => workflows.markStepDone(id, stepId)),
       "workflows.runStepAutomation": (input) =>
-        asViewer((id) => workflows.runStepAutomation(id, input)),
+        asActor((id) => workflows.runStepAutomation(id, input)),
       "workflows.stopStepAutomation": (input) =>
-        asViewer((id) => workflows.stopStepAutomation(id, input)),
-      "workflows.setStepAssignee": (input) =>
-        asViewer((id) => workflows.setStepAssignee(id, input)),
-      "workflows.blockStep": (input) => asViewer((id) => workflows.blockStep(id, input)),
-      "workflows.unblockStep": ({ stepId }) => asViewer((id) => workflows.unblockStep(id, stepId)),
-      "workflows.commentOnStep": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.commentOnStep(actor, input)),
-      "workflows.attachStepFile": (input) =>
-        Effect.flatMap(caller, (actor) => workflows.attachStepFile(actor, input)),
+        asActor((id) => workflows.stopStepAutomation(id, input)),
+      "workflows.setStepAssignee": (input) => asActor((id) => workflows.setStepAssignee(id, input)),
+      "workflows.blockStep": (input) => asActor((id) => workflows.blockStep(id, input)),
+      "workflows.unblockStep": ({ stepId }) => asActor((id) => workflows.unblockStep(id, stepId)),
+      "workflows.commentOnStep": (input) => asActor((id) => workflows.commentOnStep(id, input)),
+      "workflows.attachStepFile": (input) => asActor((id) => workflows.attachStepFile(id, input)),
       "workflows.exportStepResult": (input) =>
-        asViewer((id) => workflows.exportStepResult(id, input)),
+        asActor((id) => workflows.exportStepResult(id, input)),
     });
   }),
 );

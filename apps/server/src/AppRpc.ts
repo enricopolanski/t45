@@ -7,7 +7,7 @@ import { RpcSerialization, RpcServer } from "effect/rpc";
 import * as AgentsHandlers from "./agents/Agents.handlers.ts";
 import * as SkillsHandlers from "./agents/Skills.handlers.ts";
 import * as CapabilitiesHandlers from "./capabilities/Capabilities.handlers.ts";
-import { AdminOnly, Authorization } from "./auth/Authorization.ts";
+import { Authorization } from "./auth/Authorization.ts";
 import * as ChatsHandlers from "./chats/Chats.handlers.ts";
 import * as CollectionsHandlers from "./collections/Collections.handlers.ts";
 import * as OrganizationHandlers from "./org/Organization.handlers.ts";
@@ -51,7 +51,6 @@ export const layer = Layer.unwrap(
       NotificationsHandlers.layer,
       CollectionsHandlers.layer,
       Authorization.layer,
-      AdminOnly.layer,
     ),
   ),
 );

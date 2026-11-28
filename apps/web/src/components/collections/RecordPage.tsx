@@ -1,6 +1,7 @@
 import { useTranslation } from "~/i18n/locale";
 import { canEditRecords, type Collection } from "@t45/contracts/models/Collection";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
+import { permissionsOf } from "@t45/contracts/models/Permission";
 import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
 import { buildFieldViews } from "@t45/core/fieldViews";
 import { Navigate, useNavigate } from "@tanstack/react-router";
@@ -106,7 +107,9 @@ export function RecordPage({
       ? recordKey
       : formatRecordValue(titleField, record.values[titleField.id], record.files).trim() ||
         recordKey;
-  const canEdit = viewer !== null && canEditRecords({ ...viewer, id: viewer.userId }, collection);
+  const canEdit =
+    viewer !== null &&
+    canEditRecords({ id: viewer.userId, permissions: permissionsOf(viewer.role) }, collection);
   const sections = loaded.extensions.map(({ collection: child, record: detail }) => (
     <RecordExtension
       key={child.id}

@@ -2,6 +2,7 @@ import { useTranslation } from "~/i18n/locale";
 import { canEditRecords, type Collection } from "@t45/contracts/models/Collection";
 import { defaultValues } from "@t45/contracts/models/Field";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
+import { permissionsOf } from "@t45/contracts/models/Permission";
 import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { PlusIcon } from "lucide-react";
@@ -102,7 +103,9 @@ export function CollectionPage({
       />
     );
   const shownView = view ?? resolveRecordDisplay(collection).defaultView;
-  const canEdit = viewer !== null && canEditRecords({ ...viewer, id: viewer.userId }, collection);
+  const canEdit =
+    viewer !== null &&
+    canEditRecords({ id: viewer.userId, permissions: permissionsOf(viewer.role) }, collection);
   const openRecord = (record: CollectionRecordView) =>
     void navigate({
       to: isInSettings

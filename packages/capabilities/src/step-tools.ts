@@ -5,6 +5,7 @@ import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import { AttachmentUploadResult } from "@t45/contracts/resources/Attachments";
 import * as Schema from "effect/Schema";
 import { apiHeaders, apiUrl, rpcTool, refuse, serve } from "./mcp-stdio.ts";
+import { stepReviewTools } from "./step-review-tools.ts";
 
 const step = { stepId: process.env.T45_STEP_ID! };
 const attach = rpcTool(
@@ -45,9 +46,10 @@ serve({
     rpcTool(
       "propose_value",
       "workflows.proposeStepField",
-      "Propose a value for a field marked isReviewed, which set_field refuses: a member approves or discards it. Give the value as set_field takes it, but one record's key at a time for a records field; whyYes and whyNo in a sentence or two each, saying why it fits and what doesn't; and score, from 0 to 100, how well it fits. For a record that applies to multiple input records, include their keys in sourceRecordKeys. When the field has comparisonSources, give comparison with the sourceRecordKey and one assessment for every listed criterionId. Include the candidate value and precise source evidence for each judgment, with sourceUrl when available. Mark decisive criteria isImportant. For unknown, conflicting or incomplete evidence, including unknown test conditions, use missing and explain which evidence is unavailable. A value already proposed, discarded or held is refused: get_step lists the proposals.",
+      "Propose a value for a field marked isReviewed for review and approval. Give the value as set_field takes it, but one record's key at a time for a records field; whyYes and whyNo in a sentence or two each, saying why it fits and what doesn't; and score, from 0 to 100, how well it fits. For a record that applies to multiple input records, include their keys in sourceRecordKeys. When the field has comparisonSources, give comparison with the sourceRecordKey and one assessment for every listed criterionId. Include the candidate value and precise source evidence for each judgment, with sourceUrl when available. Mark decisive criteria isImportant. For unknown, conflicting or incomplete evidence, including unknown test conditions, use missing and explain which evidence is unavailable. A value already proposed, discarded or held is refused: get_step lists the proposals.",
       step,
     ),
+    ...stepReviewTools(step),
     rpcTool(
       "set_proposal_filters",
       "workflows.setProposalFilters",

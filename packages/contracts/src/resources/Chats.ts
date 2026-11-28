@@ -18,7 +18,7 @@ import {
   Report,
 } from "../models/Chat.ts";
 import { StringId, Title } from "../models/primitives.ts";
-import { AccessDenied } from "../auth/Authorization.ts";
+import { AccessDenied, RequiredPermission } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
 
 /**
@@ -127,7 +127,7 @@ export type ChatTarget = typeof ChatTarget.Type;
 export const ReportProgress = Rpc.make("chats.report", {
   payload: { message: Report.fields.message },
   error: ChatErrors,
-});
+}).annotate(RequiredPermission, "chats.use");
 
 export const Chats = RpcGroup.make(
   Rpc.make("listTargets", { success: Schema.Array(ChatTarget), error: AccessDenied }),
@@ -200,4 +200,5 @@ export const Chats = RpcGroup.make(
   Rpc.make("stop", { payload: { chatId: ChatId }, error: ChatErrors }),
 )
   .prefix("chats.")
-  .add(ReportProgress);
+  .add(ReportProgress)
+  .annotateRpcs(RequiredPermission, "chats.use");

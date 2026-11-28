@@ -1229,4 +1229,6 @@ export const it = {
   "Item creation": "Creazione del ticket",
   "Gathering the data required to start the process":
     "Raccolta dei dati necessari per avviare il processo",
+  "Manage agent roles.": "Gestisci i ruoli degli agenti.",
+  "Couldn't update the role": "Impossibile aggiornare il ruolo",
 } satisfies Record<Message, string>;

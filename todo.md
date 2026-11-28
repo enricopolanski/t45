@@ -14,6 +14,12 @@
 
 - [ ] Define how to prevent duplicate workflow actions when pending inputs are replayed after a new input starts a failed chat, or server startup recovers a running chat. Replacing the generated conversation does not undo committed workflow changes, and new tool-call IDs can bypass the existing receipt ledger. Workflow assistant writes now deduplicate a repeated request ID transactionally; a replay where the agent chooses new IDs, and step receipts keyed by native call IDs, still need a policy.
 
+## Agent permissions
+
+- [ ] Refuse to archive an agent if it is a project's last active admin. Exclude the agent being archived when counting the remaining admins.
+- [ ] Make `agents.changeRole` the only operation that updates an existing agent's org role. A concurrent recipe edit can currently write back the old role and undo a demotion.
+- [ ] Decide whether publishing an agent should share its instructions and setup files with every member. Today a member can read both by opening the agent’s URL directly.
+
 ## Real-VM verification
 
 - [ ] Exercise the workflow assistant inside a real microVM on a machine with KVM: confirm that the MCP process runs in `/work`, a reply written through `sandbox.write` wakes its filesystem watcher, and all five operations return confirmed results. Local bundled-tool checks do not verify guest filesystem notifications.

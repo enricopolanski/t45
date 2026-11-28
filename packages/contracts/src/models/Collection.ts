@@ -18,7 +18,7 @@ import {
   RecordTableColumns as CollectionColumnOrder,
   valuesProblem,
 } from "./Field.ts";
-import type { Role, State } from "./User.ts";
+import { hasPermission, type Permission } from "./Permission.ts";
 import { StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
 
 export { CollectionColumnOrder };
@@ -278,17 +278,16 @@ export class CollectionRecord extends Schema.Opaque<CollectionRecord>()(
   }),
 ) {}
 
-/** Admins and the members a collection lists see and edit its records. */
+/** Actors with `collections.manage` and the members a collection lists see and edit its records. */
 export const canEditRecords = (
-  user: { readonly id: string; readonly role: Role; readonly state: State },
+  actor: { readonly id: string; readonly permissions: ReadonlySet<Permission> },
   collection: Pick<Collection, "memberUserIds">,
-) =>
-  user.state === "active" && (user.role === "admin" || collection.memberUserIds.includes(user.id));
+) => hasPermission(actor, "collections.manage") || collection.memberUserIds.includes(actor.id);
 
 export const canReadRecords = (
-  user: Parameters<typeof canEditRecords>[0],
+  actor: Parameters<typeof canEditRecords>[0],
   collection: Pick<Collection, "memberUserIds" | "isPublished">,
-) => user.state === "active" && (collection.isPublished || canEditRecords(user, collection));
+) => collection.isPublished || canEditRecords(actor, collection);
 
 /** A record's key: its primary key's value, trimmed; null when it has none. */
 export const recordKeyOf = (
@@ -402,6 +401,7 @@ const REFUSALS = {
     "A link names one existing record of its collection, and changes to another only once cleared.",
   invalid_filter:
     "Filter on one of the collection's top-level text, URL, number, yes/no, date or select fields, with a range only on numbers and dates.",
+  invalid_member: "Choose an active member or agent.",
 };
 
 export class Refused extends Schema.TaggedError<Refused>()("CollectionRefused", {

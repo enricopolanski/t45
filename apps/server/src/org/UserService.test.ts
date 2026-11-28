@@ -1,7 +1,13 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
-import { Refused, type User } from "@t45/contracts/models/User";
-import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
+import { permissionsOf } from "@t45/contracts/models/Permission";
+import { Refused, type Role, type User } from "@t45/contracts/models/User";
+import {
+  Authorization,
+  type AuthSessionId,
+  CurrentActor,
+  CurrentSession,
+} from "@t45/contracts/auth/Authorization";
 import { Users } from "@t45/contracts/resources/Users";
 import type { NotFound } from "@t45/contracts/resources/errors";
 import * as DateTime from "effect/DateTime";
@@ -24,9 +30,10 @@ import {
   type CryptoKey,
 } from "jose";
 
-import { AdminOnly } from "../auth/Authorization.ts";
+import { checkPermission } from "../auth/Authorization.ts";
 import * as AuthHttp from "../auth/http.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as AgentRepository from "../agents/AgentRepository.ts";
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
 import * as UserRepository from "./UserRepository.ts";
 import { UserService } from "./UserService.ts";
@@ -219,7 +226,7 @@ describe("UserService", () => {
             validate,
           }),
         ),
-        Layer.provideMerge(UserRepository.layer),
+        Layer.provideMerge(Layer.mergeAll(AgentRepository.layer, UserRepository.layer)),
         Layer.provideMerge(SqlitePersistence.testLayer),
       );
 
@@ -371,7 +378,7 @@ describe("UserService", () => {
             Effect.succeed({ subject: token, email: `${token}@example.test`, name: token }),
         }),
       ),
-      Layer.provideMerge(UserRepository.layer),
+      Layer.provideMerge(Layer.mergeAll(AgentRepository.layer, UserRepository.layer)),
       Layer.provideMerge(SqlitePersistence.testLayer),
     );
 
@@ -510,7 +517,7 @@ describe("UserService", () => {
       });
       const layer = Layer.effect(UserService, UserService.make).pipe(
         Layer.provide(identityTokenValidatorLayer),
-        Layer.provideMerge(layerUsers),
+        Layer.provideMerge(Layer.mergeAll(AgentRepository.layer, layerUsers)),
         Layer.provideMerge(SqlitePersistence.testLayer),
       );
       return { layer };
@@ -888,7 +895,7 @@ describe("UserService", () => {
 
     const layerServices = Layer.effect(UserService, UserService.make).pipe(
       Layer.provide(Layer.succeed(Authentication.IdentityTokenValidator, identityTokenValidator)),
-      Layer.provideMerge(UserRepository.layer),
+      Layer.provideMerge(Layer.mergeAll(AgentRepository.layer, UserRepository.layer)),
       Layer.provideMerge(SqlitePersistence.testLayer),
     );
 
@@ -1067,7 +1074,7 @@ describe("UserService", () => {
             Effect.succeed({ subject: token, email: `${token}@example.test`, name: token }),
         }),
       ),
-      Layer.provideMerge(UserRepository.layer),
+      Layer.provideMerge(Layer.mergeAll(AgentRepository.layer, UserRepository.layer)),
       Layer.provideMerge(AutomationRepository.layer),
       Layer.provideMerge(SqlitePersistence.testLayer),
     );
@@ -1084,21 +1091,33 @@ describe("UserService", () => {
 
     /** A client calling the handlers as `currentUser`, with workflows answering deactivations. */
     const makeClient = (
-      currentUser: Extract<CurrentActor["Service"], { userId: string }>,
+      currentUser: {
+        readonly userId: string;
+        readonly role: Role;
+        readonly sessionId: AuthSessionId;
+      },
       memberDeactivated: WorkflowService["Service"]["memberDeactivated"] = () => Effect.undefined,
-    ) =>
-      RpcTest.makeClient(Users.middleware(Authorization)).pipe(
+    ) => {
+      const actor = {
+        id: currentUser.userId,
+        permissions: permissionsOf(currentUser.role),
+      };
+      return RpcTest.makeClient(Users.middleware(Authorization)).pipe(
         Effect.provide(
           UsersHandlers.layer.pipe(
             Layer.provideMerge(
-              Layer.merge(
-                Layer.succeed(
-                  Authorization,
-                  Authorization.of((effect) =>
-                    Effect.provideService(effect, CurrentActor, currentUser),
+              Layer.succeed(
+                Authorization,
+                Authorization.of((effect, { rpc }) =>
+                  checkPermission(rpc, actor).pipe(
+                    Effect.andThen(
+                      effect.pipe(
+                        Effect.provideService(CurrentActor, actor),
+                        Effect.provideService(CurrentSession, currentUser.sessionId),
+                      ),
+                    ),
                   ),
                 ),
-                AdminOnly.layer,
               ),
             ),
             Layer.provide(
@@ -1112,6 +1131,7 @@ describe("UserService", () => {
           ),
         ),
       );
+    };
 
     it.effect("deactivates through workflows, whose refusal keeps the member active", () =>
       Effect.gen(function* () {

@@ -45,10 +45,12 @@ export const reactivationRefusal = (user: Pick<User, "state">) => stateRefusal(u
 
 /** The organization must keep another active admin before this one loses access or their role. */
 export const lastAdminRefusal = (
-  users: ReadonlyArray<Pick<User, "id" | "role" | "state">>,
-  target: Pick<User, "id" | "role" | "state">,
+  actors: ReadonlyArray<{ readonly id: string; readonly role: Role; readonly isActive: boolean }>,
+  target: { readonly id: string; readonly role: Role; readonly isActive: boolean },
 ) =>
-  canManageUsers(target) && !users.some((user) => user.id !== target.id && canManageUsers(user))
+  target.isActive &&
+  target.role === "admin" &&
+  !actors.some((actor) => actor.id !== target.id && actor.isActive && actor.role === "admin")
     ? ("last_admin_protected" as const)
     : null;
 

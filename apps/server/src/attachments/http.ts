@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse, Mime } from "effect/http";
 
-import { member, uploader } from "../auth/http.ts";
+import { actor } from "../auth/http.ts";
 import { ChatService } from "../chats/ChatService.ts";
 import { CollectionService } from "../collections/CollectionService.ts";
 import { WorkflowService } from "../workflows/WorkflowService.ts";
@@ -65,8 +65,8 @@ const attachmentRoute = HttpRouter.add(
   "GET",
   `${ATTACHMENT_ROUTE_PREFIX}/*`,
   Effect.gen(function* () {
-    const currentUser = yield* member;
-    if (HttpServerResponse.isHttpServerResponse(currentUser)) return currentUser;
+    const currentActor = yield* actor;
+    if (HttpServerResponse.isHttpServerResponse(currentActor)) return currentActor;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = HttpServerRequest.toURL(request);
     if (Option.isNone(url)) {
@@ -86,21 +86,18 @@ const attachmentRoute = HttpRouter.add(
     const workflows = yield* WorkflowService;
     const collections = yield* CollectionService;
     const readable = Effect.gen(function* () {
-      const historical = yield* workflows.completedStepFileAccess(
-        currentUser.userId,
-        attachment.id,
-      );
+      const historical = yield* workflows.completedStepFileAccess(currentActor.id, attachment.id);
       if (historical === true) return true;
       if (attachment.collectionId !== null)
-        return yield* collections.canReadFile(currentUser.userId, attachment);
+        return yield* collections.canReadFile(currentActor, attachment);
       const holders = yield* files.chatsHolding(attachment.id);
       if (attachment.stepId === null && holders.length === 0) {
-        return historical === null && attachment.uploader === currentUser.userId;
+        return historical === null && attachment.uploader === currentActor.id;
       }
       for (const chatId of holders) {
-        if ((yield* chats.access(currentUser, chatId)) !== null) return true;
+        if ((yield* chats.access(currentActor.id, chatId)) !== null) return true;
       }
-      return yield* workflows.canReadStepFile(currentUser.userId, attachment);
+      return yield* workflows.canReadStepFile(currentActor.id, attachment);
     });
     if (!(yield* readable)) return notFound;
 
@@ -137,8 +134,8 @@ const attachmentUploadRoute = HttpRouter.add(
   "POST",
   ATTACHMENT_ROUTE_PREFIX,
   Effect.gen(function* () {
-    const actorId = yield* uploader;
-    if (HttpServerResponse.isHttpServerResponse(actorId)) return actorId;
+    const currentActor = yield* actor;
+    if (HttpServerResponse.isHttpServerResponse(currentActor)) return currentActor;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = HttpServerRequest.toURL(request);
     if (Option.isNone(url)) {
@@ -162,7 +159,7 @@ const attachmentUploadRoute = HttpRouter.add(
     }
 
     const files = yield* AttachmentRepository;
-    return yield* files.upload(upload.value, actorId, request.stream).pipe(
+    return yield* files.upload(upload.value, currentActor.id, request.stream).pipe(
       Effect.map((attachment) =>
         HttpServerResponse.jsonUnsafe(
           { attachmentId: attachment.id } satisfies AttachmentUploadResult,

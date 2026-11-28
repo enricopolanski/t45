@@ -8,21 +8,25 @@ import { StringId } from "./primitives.ts";
 /** One of an automation's phases, numbered from 1. */
 export const PhaseNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
-/** What started an automation's run, and the member on whose authority it runs. */
+/** What started an automation's run. */
 export const Trigger = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("manual"),
     automationId: AutomationId,
-    /** The admin who ran the automation. */
-    effectiveUserId: StringId,
+    /** The actor who ran the automation, when started manually. */
+    startedByActorId: Schema.NullOr(StringId).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("step"),
     ticketId: StringId,
     stepId: StringId,
     automationId: AutomationId,
-    /** The member who ran the automation on the step, or its assignee when entering it did. */
-    effectiveUserId: StringId,
+    /** The actor who ran the automation on the step; null for automatic runs. */
+    startedByActorId: Schema.NullOr(StringId).pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    ),
     /** Whether entering the step started it, rather than a member. */
     isAutomatic: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
     /** Which of its automation's phases it runs, from 2; absent for the first. */
@@ -53,7 +57,3 @@ export type AutomationOrigin = typeof AutomationOrigin.Type;
 
 export const ChatOrigin = Schema.Union([Conversation, AutomationOrigin]);
 export type ChatOrigin = typeof ChatOrigin.Type;
-
-/** The user on whose authority a chat's agent runs commands. */
-export const effectiveUserIdOf = (origin: ChatOrigin) =>
-  origin.kind === "conversation" ? origin.ownerUserId : origin.trigger.effectiveUserId;

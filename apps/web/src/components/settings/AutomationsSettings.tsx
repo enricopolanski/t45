@@ -1,6 +1,6 @@
 import { useTranslation } from "~/i18n/locale";
 import type { Automation, AutomationId } from "@t45/contracts/models/Automation";
-import { canUse } from "@t45/contracts/models/Agent";
+import { canSee } from "@t45/contracts/models/Agent";
 import type { AutomationRun, AutomationSummary } from "@t45/contracts/resources/Automations";
 import { Link } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
@@ -421,10 +421,9 @@ function AutomationEditorDialog({
   const t = useTranslation();
   const agentsQuery = useApiQuery(agentsList);
   const userId = useSession()?.userId;
-  // An admin also lists other people's private agents, to manage them and never to run them.
   const activeAgents =
     agentsQuery.data?.filter(
-      (agent) => agent.status === "active" && userId !== undefined && canUse(agent, userId),
+      (agent) => agent.status === "active" && userId !== undefined && canSee(agent, userId),
     ) ?? null;
   const [draft, setDraft] = useState<DraftState>(
     automation === null ? EMPTY_DRAFT : draftOf(automation),

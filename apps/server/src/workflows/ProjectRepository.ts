@@ -30,7 +30,7 @@ interface StepMember {
   readonly stepId: string;
   readonly userId: string;
 }
-const MEMBER_COLUMNS = `project_id AS "projectId", step_id AS "stepId", user_id AS "userId"`;
+const MEMBER_COLUMNS = `project_id AS "projectId", step_id AS "stepId", actor_id AS "userId"`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -79,25 +79,25 @@ const make = Effect.gen(function* () {
     members: {
       listForProject: (projectId: string) =>
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
-            WHERE project_id = ${projectId} ORDER BY step_id, user_id`.pipe(Effect.orDie),
+            WHERE project_id = ${projectId} ORDER BY step_id, actor_id`.pipe(Effect.orDie),
       /** The definition ids of the workflow's steps `userId` is a member of in the project. */
       stepIdsOf: (projectId: string, userId: string) =>
         sql<{ readonly stepId: string }>`SELECT step_id AS "stepId" FROM step_members
-            WHERE project_id = ${projectId} AND user_id = ${userId}`.pipe(
+            WHERE project_id = ${projectId} AND actor_id = ${userId}`.pipe(
           Effect.map((rows) => rows.map((row) => row.stepId)),
           Effect.orDie,
         ),
       listForUser: (userId: string) =>
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
-            WHERE user_id = ${userId}`.pipe(Effect.orDie),
+            WHERE actor_id = ${userId}`.pipe(Effect.orDie),
       /** Adding someone who already is a member changes nothing. */
       add: (member: StepMember) =>
-        sql`INSERT INTO step_members (project_id, step_id, user_id)
+        sql`INSERT INTO step_members (project_id, step_id, actor_id)
             VALUES (${member.projectId}, ${member.stepId}, ${member.userId})
             ON CONFLICT DO NOTHING`.pipe(Effect.asVoid, Effect.orDie),
       remove: (member: StepMember) =>
         sql`DELETE FROM step_members WHERE project_id = ${member.projectId}
-            AND step_id = ${member.stepId} AND user_id = ${member.userId}`.pipe(
+            AND step_id = ${member.stepId} AND actor_id = ${member.userId}`.pipe(
           Effect.asVoid,
           Effect.orDie,
         ),

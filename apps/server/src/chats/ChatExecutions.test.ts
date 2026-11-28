@@ -16,7 +16,7 @@ import * as ChatRepository from "./ChatRepository.ts";
 import { ChatService } from "./ChatService.ts";
 import * as Fixture from "./Chats.testkit.ts";
 
-const alice = { userId: "user-alice", role: "member" } as const;
+const alice = "user-alice";
 /** The disk an execution leaves. */
 const disk = new Uint8Array([7, 7, 7]);
 
@@ -27,11 +27,11 @@ const messageIds = (chatId: string, ...inputIds: ReadonlyArray<string>) =>
   inputIds.map((inputId) => inputMessageId(chatId, inputId));
 
 const setup = Effect.gen(function* () {
-  yield* Fixture.addUser(alice.userId);
+  yield* Fixture.addUser(alice);
   const agentId = yield* Fixture.addAgent("Clerk");
   const chatId = yield* Fixture.seedChat({
     id: Fixture.testChatId(1),
-    ownerUserId: alice.userId,
+    ownerUserId: alice,
     agentId,
   });
   const runner = yield* FakeRunner;
@@ -73,7 +73,7 @@ const upload = Effect.gen(function* () {
   const files = yield* AttachmentRepository;
   const { id } = yield* files.upload(
     { type: "file", name: "w2.txt", mimeType: "text/plain", sizeBytes: 2 },
-    alice.userId,
+    alice,
     Stream.make(new Uint8Array([4, 2])),
   );
   return { type: "file", id, name: "w2.txt", mimeType: "text/plain", sizeBytes: 2 } as const;

@@ -1227,6 +1227,8 @@ export const de = {
   "Item creation": "Ticket anlegen",
   "Gathering the data required to start the process":
     "Die Daten sammeln, die für den Start des Prozesses nötig sind",
+  "Manage agent roles.": "Agentenrollen verwalten.",
+  "Couldn't update the role": "Die Rolle konnte nicht geändert werden",
 } as const;
 
 export type Message = keyof typeof de;

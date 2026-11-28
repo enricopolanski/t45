@@ -68,7 +68,7 @@ serve({
     rpcTool(
       "create",
       "collections.create",
-      "Create a collection for the person you chat with, who must be an admin: its title, its fields (each with an id unique among its siblings, a label and a type), primaryKeyFieldId, the top-level text or link field whose value identifies a record, and memberUserIds, the people besides admins who work with its records (empty for admins only). Answers the collection with its id.",
+      "Create a collection (requires organization admin role): its title, its fields (each with an id unique among its siblings, a label and a type), primaryKeyFieldId, the top-level text or link field whose value identifies a record, and memberUserIds, the actors besides admins who work with its records (empty for admins only). Answers the collection with its id.",
     ),
     rpcTool(
       "list",
