@@ -31,6 +31,7 @@ import Migration0024 from "./Migrations/024_WorkflowAttachments.ts";
 import Migration0025 from "./Migrations/025_StepResultInputBindings.ts";
 import Migration0026 from "./Migrations/026_AutomationPhaseTitles.ts";
 import Migration0027 from "./Migrations/027_Actors.ts";
+import Migration0028 from "./Migrations/028_AccessTokens.ts";
 
 /**
  * Append only. The migrator skips every id up to the highest a database has recorded, so a
@@ -61,6 +62,7 @@ const migrations = [
   [25, "StepResultInputBindings", Migration0025],
   [26, "AutomationPhaseTitles", Migration0026],
   [27, "Actors", Migration0027],
+  [28, "AccessTokens", Migration0028],
 ] as const;
 
 class PremigrationDatabaseError extends Schema.TaggedError<PremigrationDatabaseError>()(

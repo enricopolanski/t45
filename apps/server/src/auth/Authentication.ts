@@ -152,6 +152,12 @@ export const layer = Layer.unwrap(
 
 const SESSION_TTL = Duration.days(30);
 
+/** What is stored of a token: its SHA-256, so a copy of the database holds no usable token. */
+export const hashToken = (crypto: Crypto.Crypto, token: string) =>
+  crypto
+    .digest("SHA-256", new TextEncoder().encode(token))
+    .pipe(Effect.map(Base64Url.encode), Effect.orDie);
+
 const SessionRow = Schema.Struct({
   sessionId: AuthSessionId,
   userId: StringId,
@@ -171,9 +177,6 @@ const makeSessions = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const revocations = yield* PubSub.unbounded<AuthSessionId>();
 
-  const sha256 = (value: string) =>
-    crypto.digest("SHA-256", new TextEncoder().encode(value)).pipe(Effect.map(Base64Url.encode));
-
   const publishRevoked = Effect.fnUntraced(function* (rows: ReadonlyArray<unknown>) {
     const revoked = yield* decodeRevoked(rows);
     yield* sql.afterCommit(
@@ -189,7 +192,7 @@ const makeSessions = Effect.gen(function* () {
     const token = Base64Url.encode(yield* crypto.randomBytes(32));
     const sessionId = AuthSessionId.make(yield* crypto.randomUUIDv4());
     const expiresAt = DateTime.addDuration(yield* DateTime.now, SESSION_TTL);
-    const tokenHash = yield* sha256(token);
+    const tokenHash = yield* hashToken(crypto, token);
     yield* sql`
       INSERT INTO auth_sessions (session_id, token_hash, user_id, expires_at)
       VALUES (${sessionId}, ${tokenHash}, ${input.userId}, ${DateTime.formatIso(expiresAt)})
@@ -198,7 +201,7 @@ const makeSessions = Effect.gen(function* () {
   }, Effect.orDie);
 
   const authenticate = Effect.fnUntraced(function* (token: string) {
-    const tokenHash = yield* sha256(token).pipe(Effect.orDie);
+    const tokenHash = yield* hashToken(crypto, token);
     const now = DateTime.formatIso(yield* DateTime.now);
     const [session] = yield* sql`
       SELECT s.session_id AS "sessionId", s.user_id AS "userId", u.role, u.state, u.locale,

@@ -11,15 +11,15 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Cookies from "effect/http/Cookies";
 import * as Headers from "effect/http/Headers";
 import type * as Rpc from "effect/rpc/Rpc";
 import { RpcSchema } from "effect/rpc";
 
-import { AgentRepository } from "../agents/AgentRepository.ts";
-import { ChatService } from "../chats/ChatService.ts";
 import { UserService } from "../org/UserService.ts";
+import { makeBearerActor } from "./AccessTokens.ts";
 import { SESSION_COOKIE_NAME } from "./http.ts";
 
 const denied = new AccessDenied({ message: "Only active members can use this server." });
@@ -37,9 +37,8 @@ export const Authorization = {
   layer: Layer.effect(
     AuthorizationMiddleware,
     Effect.gen(function* () {
-      const agents = yield* AgentRepository;
       const sessions = yield* UserService;
-      const chats = yield* ChatService;
+      const bearerActor = yield* makeBearerActor;
       const authenticateSession = (headers: Headers.Headers) =>
         Effect.gen(function* () {
           const cookie = Option.getOrElse(Headers.get(headers, "cookie"), () => "");
@@ -59,27 +58,13 @@ export const Authorization = {
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
         if (headers.authorization !== undefined) {
           if (RpcSchema.isStreamSchema(rpc.successSchema)) return Effect.fail(denied);
-          return chats.authenticateAgent(headers.authorization.replace(/^Bearer /, "")).pipe(
-            Effect.catchTags({ NotFound: () => Effect.fail(denied) }),
-            Effect.flatMap(({ chatId, agentId }) =>
-              agents.get(agentId).pipe(
-                Effect.flatMap((agent) =>
-                  agent !== null && agent.status === "active"
-                    ? Effect.succeed({
-                        chatId,
-                        actor: { id: agent.id, permissions: permissionsOf(agent.role) },
-                      })
-                    : Effect.fail(denied),
-                ),
-              ),
-            ),
+          return bearerActor(headers.authorization).pipe(
+            Effect.filterOrFail(Predicate.isNotNull, () => denied),
             Effect.tap(({ actor }) => checkPermission(rpc, actor)),
-            Effect.flatMap(({ chatId, actor }) =>
-              effect.pipe(
-                Effect.provideService(CurrentActor, actor),
-                Effect.provideService(CurrentChat, chatId),
-              ),
-            ),
+            Effect.flatMap(({ chatId, actor }) => {
+              const acting = Effect.provideService(effect, CurrentActor, actor);
+              return chatId === null ? acting : Effect.provideService(acting, CurrentChat, chatId);
+            }),
           );
         }
         return RpcSchema.isStreamSchema(rpc.successSchema)

@@ -8,9 +8,8 @@ import * as Option from "effect/Option";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
-import { AgentRepository } from "../agents/AgentRepository.ts";
-import { ChatService } from "../chats/ChatService.ts";
 import { UserService } from "../org/UserService.ts";
+import { makeBearerActor } from "./AccessTokens.ts";
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -146,23 +145,12 @@ const logoutRoute = HttpRouter.add(
 
 export const layer = Layer.mergeAll(sessionRoute, loginRoute, logoutRoute);
 
-/** Authenticates a raw route for an active member session or an agent execution token. */
+/** Authenticates a raw route for an active member session or an active actor's Bearer token. */
 export const actor = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.authorization !== undefined) {
-    const chats = yield* ChatService;
-    const agents = yield* AgentRepository;
-    return yield* chats
-      .authenticateAgent(request.headers.authorization.replace(/^Bearer /, ""))
-      .pipe(
-        Effect.flatMap(({ agentId }) => agents.get(agentId)),
-        Effect.map((agent) =>
-          agent !== null && agent.status === "active"
-            ? { id: agent.id, permissions: permissionsOf(agent.role) }
-            : refuse("unauthenticated"),
-        ),
-        Effect.catchTags({ NotFound: () => Effect.succeed(refuse("unauthenticated")) }),
-      );
+    const signedIn = yield* (yield* makeBearerActor)(request.headers.authorization);
+    return signedIn?.actor ?? refuse("unauthenticated");
   }
   const user = yield* member;
   if (HttpServerResponse.isHttpServerResponse(user)) return user;

@@ -20,6 +20,10 @@
 - [ ] Make `agents.changeRole` the only operation that updates an existing agent's org role. A concurrent recipe edit can currently write back the old role and undo a demotion.
 - [ ] Decide whether publishing an agent should share its instructions and setup files with every member. Today a member can read both by opening the agent’s URL directly.
 
+## Access tokens
+
+- [ ] Improve how a new token is handed over. It shows once, as a small line above the Access tokens table, and is easy to miss: in the first real try the person opened the record looking for it and pasted the Token hash instead, which is also 43 characters and can't sign in.
+
 ## Real-VM verification
 
 - [ ] Exercise the workflow assistant inside a real microVM on a machine with KVM: confirm that the MCP process runs in `/work`, a reply written through `sandbox.write` wakes its filesystem watcher, and all five operations return confirmed results. Local bundled-tool checks do not verify guest filesystem notifications.

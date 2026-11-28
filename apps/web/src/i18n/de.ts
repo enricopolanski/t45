@@ -345,6 +345,7 @@ export const de = {
   "Copied into every chat's folder. Files sent to the chat go in attachments/.":
     "Wird in jeden Chatordner kopiert. Im Chat gesendete Dateien liegen in attachments/.",
   "Copy as CSV": "Als CSV kopieren",
+  "Copy access token": "Zugriffstoken kopieren",
   "Copy as Markdown": "Als Markdown kopieren",
   "Copy code": "Code kopieren",
   "Copy error": "Fehler kopieren",
@@ -362,6 +363,7 @@ export const de = {
     "Nachricht konnte nicht aus der Warteschlange entfernt werden",
   "Couldn't change the language": "Die Sprache konnte nicht geändert werden",
   "Couldn't copy to the clipboard": "Kopieren in die Zwischenablage fehlgeschlagen",
+  "Couldn't create an access token": "Das Zugriffstoken konnte nicht erstellt werden",
   "Couldn't dismiss the question": "Die Frage konnte nicht geschlossen werden",
   "Couldn't publish the agent": "Der Agent konnte nicht veröffentlicht werden",
   "Couldn't reach the server.": "Der Server ist nicht erreichbar.",
@@ -379,6 +381,7 @@ export const de = {
   "Create a new workflow": "Neuen Workflow erstellen",
   "Create a workflow before configuring a project.":
     "Erstelle einen Workflow, bevor du ein Projekt einrichtest.",
+  "Create access token": "Zugriffstoken erstellen",
   "Create agent": "Agent erstellen",
   "Create automation": "Automatisierung erstellen",
   "Create collection": "Sammlung erstellen",
@@ -1229,6 +1232,8 @@ export const de = {
     "Die Daten sammeln, die für den Start des Prozesses nötig sind",
   "Manage agent roles.": "Agentenrollen verwalten.",
   "Couldn't update the role": "Die Rolle konnte nicht geändert werden",
+  "Such as Claude Code on my laptop": "Zum Beispiel Claude Code auf meinem Laptop",
+  "Copy it now: it shows only once.": "Jetzt kopieren: Es wird nur einmal angezeigt.",
 } as const;
 
 export type Message = keyof typeof de;

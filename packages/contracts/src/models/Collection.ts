@@ -278,6 +278,17 @@ export class CollectionRecord extends Schema.Opaque<CollectionRecord>()(
   }),
 ) {}
 
+/**
+ * The collection T45 ships with, empty, whose records let outside tools such as an MCP client act
+ * as an actor: each is keyed by the SHA-256 of a token the tool sends as `Authorization: Bearer`.
+ */
+export const ACCESS_TOKENS = {
+  collectionId: "access-tokens",
+  tokenHashFieldId: "token_hash",
+  actorIdFieldId: "actor_id",
+  nameFieldId: "token_name",
+} as const;
+
 /** Actors with `collections.manage` and the members a collection lists see and edit its records. */
 export const canEditRecords = (
   actor: { readonly id: string; readonly permissions: ReadonlySet<Permission> },

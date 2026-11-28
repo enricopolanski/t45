@@ -347,6 +347,7 @@ export const it = {
   "Copied into every chat's folder. Files sent to the chat go in attachments/.":
     "Copiati nella cartella di ogni chat. Gli allegati inviati in chat finiscono in attachments/.",
   "Copy as CSV": "Copia come CSV",
+  "Copy access token": "Copia token di accesso",
   "Copy as Markdown": "Copia come Markdown",
   "Copy code": "Copia codice",
   "Copy error": "Copia errore",
@@ -363,6 +364,7 @@ export const it = {
   "Couldn't cancel the queued message": "Impossibile annullare il messaggio in coda",
   "Couldn't change the language": "Impossibile cambiare la lingua",
   "Couldn't copy to the clipboard": "Impossibile copiare negli appunti",
+  "Couldn't create an access token": "Impossibile creare un token di accesso",
   "Couldn't dismiss the question": "Impossibile chiudere la domanda",
   "Couldn't publish the agent": "Impossibile pubblicare l’agente",
   "Couldn't reach the server.": "Impossibile raggiungere il server.",
@@ -380,6 +382,7 @@ export const it = {
   "Create a new workflow": "Crea un nuovo flusso di lavoro",
   "Create a workflow before configuring a project.":
     "Crea un flusso di lavoro prima di configurare un progetto.",
+  "Create access token": "Crea token di accesso",
   "Create agent": "Crea agente",
   "Create automation": "Crea automazione",
   "Create collection": "Crea collezione",
@@ -1231,4 +1234,6 @@ export const it = {
     "Raccolta dei dati necessari per avviare il processo",
   "Manage agent roles.": "Gestisci i ruoli degli agenti.",
   "Couldn't update the role": "Impossibile aggiornare il ruolo",
+  "Such as Claude Code on my laptop": "Ad esempio Claude Code sul mio portatile",
+  "Copy it now: it shows only once.": "Copialo ora: viene mostrato una sola volta.",
 } satisfies Record<Message, string>;
