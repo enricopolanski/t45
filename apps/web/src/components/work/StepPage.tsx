@@ -405,7 +405,7 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
               <TabsTab variant="underline" value="progress">
                 {t("Progress")}
               </TabsTab>
-              <TabsTab variant="underline" value="data">
+              <TabsTab variant="underline" value="data" id="data">
                 {t("Data")}
               </TabsTab>
             </TabsList>
@@ -577,6 +577,7 @@ function StepStepper({ view, rootId }: { readonly view: StepView; readonly rootI
             <Link
               to="/my-work/preview/$ticketId/$stepDefinitionId"
               params={{ ticketId: preview.ticketId, stepDefinitionId: preview.stepDefinitionId }}
+              id="preliminary-results"
               className={STEP_CARD}
             >
               <span
