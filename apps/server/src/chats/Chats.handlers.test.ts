@@ -2,7 +2,6 @@ import { assert, it } from "@effect/vitest";
 import { Form } from "@opencode/schema/form";
 import { SessionMessage } from "@opencode/schema/session-message";
 import type { ChatId } from "@t45/contracts/models/Chat";
-import { permissionsOf } from "@t45/contracts/models/Permission";
 import { type Role } from "@t45/contracts/models/User";
 import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { Chats } from "@t45/contracts/resources/Chats";
@@ -12,7 +11,6 @@ import * as Stream from "effect/Stream";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcTest from "effect/rpc/RpcTest";
 
-import { checkPermission } from "../auth/Authorization.ts";
 import { rootSessionId } from "./ChatIds.ts";
 import { ChatRepository } from "./ChatRepository.ts";
 import * as ChatsHandlers from "./Chats.handlers.ts";
@@ -24,25 +22,21 @@ const automation = testChatId(3);
 
 const group = Chats.middleware(Authorization);
 
-const clientFor = (userId: string, role: Role) => {
-  const actor = { id: userId, permissions: permissionsOf(role) };
-  return RpcTest.makeClient(group).pipe(
+const clientFor = (userId: string, role: Role) =>
+  RpcTest.makeClient(group).pipe(
     Effect.provide(
       ChatsHandlers.layer.pipe(
         Layer.provideMerge(
           Layer.succeed(
             Authorization,
-            Authorization.of((effect, { rpc }) =>
-              checkPermission(rpc, actor).pipe(
-                Effect.andThen(Effect.provideService(effect, CurrentActor, actor)),
-              ),
+            Authorization.of((effect) =>
+              Effect.provideService(effect, CurrentActor, { id: userId, role }),
             ),
           ),
         ),
       ),
     ),
   );
-};
 
 const seed = Effect.gen(function* () {
   yield* Fixture.addUser("admin01", "admin");

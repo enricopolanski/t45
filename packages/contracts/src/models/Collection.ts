@@ -18,7 +18,7 @@ import {
   RecordTableColumns as CollectionColumnOrder,
   valuesProblem,
 } from "./Field.ts";
-import { hasPermission, type Permission } from "./Permission.ts";
+import type { Role } from "./User.ts";
 import { StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
 
 export { CollectionColumnOrder };
@@ -286,14 +286,13 @@ export const ACCESS_TOKENS = {
   collectionId: "access-tokens",
   tokenHashFieldId: "token_hash",
   actorIdFieldId: "actor_id",
-  nameFieldId: "token_name",
 } as const;
 
-/** Actors with `collections.manage` and the members a collection lists see and edit its records. */
+/** Admins and the members a collection lists see and edit its records. */
 export const canEditRecords = (
-  actor: { readonly id: string; readonly permissions: ReadonlySet<Permission> },
+  actor: { readonly id: string; readonly role: Role },
   collection: Pick<Collection, "memberUserIds">,
-) => hasPermission(actor, "collections.manage") || collection.memberUserIds.includes(actor.id);
+) => actor.role === "admin" || collection.memberUserIds.includes(actor.id);
 
 export const canReadRecords = (
   actor: Parameters<typeof canEditRecords>[0],
@@ -412,7 +411,6 @@ const REFUSALS = {
     "A link names one existing record of its collection, and changes to another only once cleared.",
   invalid_filter:
     "Filter on one of the collection's top-level text, URL, number, yes/no, date or select fields, with a range only on numbers and dates.",
-  invalid_member: "Choose an active member or agent.",
 };
 
 export class Refused extends Schema.TaggedError<Refused>()("CollectionRefused", {

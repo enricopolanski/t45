@@ -3,7 +3,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { AccessDenied, RequiredPermission } from "../auth/Authorization.ts";
+import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
 import { Attachment } from "../models/Attachment.ts";
 import {
   Collection,
@@ -57,12 +57,12 @@ const CollectionDraft = Schema.Struct({
  * collection tools call these.
  */
 export const CollectionOperations = RpcGroup.make(
-  /** Creates a collection; requires `collections.manage`. */
+  /** An admin creates collections. */
   Rpc.make("create", {
     payload: CollectionDraft,
     success: Collection,
     error: CollectionErrors,
-  }).annotate(RequiredPermission, "collections.manage"),
+  }),
   Rpc.make("list", {
     success: Schema.Array(Collection),
     error: AccessDenied,
@@ -145,9 +145,7 @@ export const CollectionOperations = RpcGroup.make(
     },
     error: CollectionErrors,
   }),
-)
-  .annotateRpcs(RequiredPermission, "collections.use")
-  .prefix("collections.");
+).prefix("collections.");
 
 export const Collections = RpcGroup.make(
   Rpc.make("setExtension", {
@@ -166,6 +164,7 @@ export const Collections = RpcGroup.make(
     error: CollectionErrors,
   }),
 )
-  .annotateRpcs(RequiredPermission, "collections.manage")
   .prefix("collections.")
+  // Middleware applies only to existing RPCs: admins change collections; the rest check access.
+  .middleware(AdminOnly)
   .merge(CollectionOperations);

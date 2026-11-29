@@ -1,6 +1,6 @@
 import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
-import { canChatWithMembers, canSee, type Agent } from "@t45/contracts/models/Agent";
+import { canChatWithMembers, canUse, type Agent } from "@t45/contracts/models/Agent";
 import { limitRefusal } from "@t45/contracts/models/Attachment";
 import {
   ChatId,
@@ -13,6 +13,7 @@ import {
   type Chat,
 } from "@t45/contracts/models/Chat";
 import type { ChatOrigin, Trigger } from "@t45/contracts/models/ChatOrigin";
+import { StringId } from "@t45/contracts/models/primitives";
 import {
   type ChatEvent,
   ChatList,
@@ -50,6 +51,10 @@ import * as PromptService from "./PromptService.ts";
 import { replaceComposerContextReferences } from "@t45/core/composerContextReferences";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+
+export interface Member {
+  readonly userId: StringId;
+}
 
 type ChatRpc = RpcGroup.Rpcs<typeof Chats>;
 type Payload<Tag extends ChatRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<ChatRpc, Tag>>;
@@ -144,16 +149,6 @@ const make = Effect.gen(function* () {
       );
   const projects = yield* ProjectRepository;
   const projectAccess = yield* makeProjectAccess;
-  const requireAgentProjectAccess = Effect.fnUntraced(function* (
-    agentId: string,
-    projectId: string,
-  ) {
-    const agent = yield* agents.get(agentId);
-    if (agent === null || agent.status !== "active") return yield* refuse("agent_unavailable");
-    yield* projectAccess
-      .load(agent.id, projectId)
-      .pipe(Effect.catchTags({ NotFound: () => refuse("agent_unavailable") }));
-  });
   const attachments = yield* AttachmentRepository.AttachmentRepository;
   const origins = repository.origins;
   const publish = (chatId: ChatId, kind: "chat" | "sessions" | "inputs" | "posted" | "deleted") =>
@@ -181,7 +176,7 @@ const make = Effect.gen(function* () {
       if (
         agent === null ||
         (start.origin.kind === "conversation"
-          ? !canChatWithMembers(agent) || !canSee(agent, start.origin.ownerUserId)
+          ? !canChatWithMembers(agent) || !canUse(agent, start.origin.ownerUserId)
           : agent.status !== "active")
       )
         return yield* refuse("agent_unavailable");
@@ -189,7 +184,6 @@ const make = Effect.gen(function* () {
         if (start.origin.projectId !== null) {
           yield* projectAccess.load(start.origin.ownerUserId, start.origin.projectId);
           if (!(yield* requiresProject(agent))) return yield* refuse("agent_unavailable");
-          yield* requireAgentProjectAccess(agent.id, start.origin.projectId);
         } else if (yield* requiresProject(agent)) return yield* refuse("agent_unavailable");
       }
       yield* repository.insert({ id: post.chatId, ...start, at });
@@ -253,30 +247,30 @@ const make = Effect.gen(function* () {
 
   const liveChat = (chatId: ChatId) =>
     repository.get(chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
-  const access = (actorId: string, chatId: ChatId) =>
+  const access = (member: Member, chatId: ChatId) =>
     Effect.gen(function* () {
       const origin = yield* origins.get(chatId);
-      if (origin?.kind !== "conversation" || origin.ownerUserId !== actorId) return null;
+      if (origin?.kind !== "conversation" || origin.ownerUserId !== member.userId) return null;
       return yield* repository.get(chatId);
     });
-  const memberChat = (actorId: string, chatId: ChatId) =>
-    access(actorId, chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
+  const memberChat = (member: Member, chatId: ChatId) =>
+    access(member, chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
   /**
    * A chat someone reads: their own, or an automation's run on a step they see. The run shows its
-   * agent's setup, so it reads only to those who can see that agent, as running it does.
+   * agent's setup, so it reads only to those who can use that agent, as running it does.
    */
-  const readableChat = (actorId: string, chatId: ChatId) =>
+  const readableChat = (member: Member, chatId: ChatId) =>
     Effect.gen(function* () {
       const origin = yield* origins.get(chatId);
-      if (origin?.kind !== "automation") return yield* memberChat(actorId, chatId);
+      if (origin?.kind !== "automation") return yield* memberChat(member, chatId);
       const chat = yield* liveChat(chatId);
       const agent = yield* agents.get(chat.agentId);
       const { trigger } = origin;
       const isReadable =
         trigger.type === "step" &&
         agent !== null &&
-        canSee(agent, actorId) &&
-        (yield* projectAccess.seesStep(actorId, trigger.ticketId, trigger.stepId));
+        canUse(agent, member.userId) &&
+        (yield* projectAccess.seesStep(member.userId, trigger.ticketId, trigger.stepId));
       return isReadable ? chat : yield* notFound();
     });
   const summaryOf = (chat: Chat, agentName: string | null) =>
@@ -410,10 +404,10 @@ const make = Effect.gen(function* () {
       if (chat?.status !== "running") return yield* notFound();
       return { chatId, agentId: chat.agentId };
     }),
-    listTargets: (actorId: string) =>
+    listTargets: (member: Member) =>
       Effect.gen(function* () {
         const available = (yield* agents.list).filter(
-          (agent) => canChatWithMembers(agent) && canSee(agent, actorId),
+          (agent) => canChatWithMembers(agent) && canUse(agent, member.userId),
         );
         const scoped = yield* Effect.forEach(available, (agent) =>
           requiresProject(agent).pipe(
@@ -431,35 +425,24 @@ const make = Effect.gen(function* () {
           .filter((entry) => entry.requiresProject)
           .map((entry) => entry.agent);
         if (assistants.length === 0) return plain;
-        const openerProjects = yield* projectAccess.list(actorId);
-        const eligible = yield* Effect.forEach(assistants, (agent) =>
-          Effect.gen(function* () {
-            if (agent.status !== "active") return { agent, projectIds: new Set<string>() };
-            const accessible = yield* projectAccess.list(agent.id);
-            return { agent, projectIds: new Set(accessible.map((project) => project.id)) };
-          }),
-        );
-        const bound = openerProjects.flatMap((project) => {
-          const matching = eligible
-            .filter(({ projectIds }) => projectIds.has(project.id))
-            .map(({ agent }) => agent);
-          return matching.map((agent) => ({
+        const bound = (yield* projectAccess.list(member.userId)).flatMap((project) =>
+          assistants.map((agent) => ({
             agentId: agent.id,
-            name: matching.length === 1 ? project.name : `${project.name} · ${agent.name}`,
+            name: assistants.length === 1 ? project.name : `${project.name} · ${agent.name}`,
             projectId: project.id,
-          }));
-        });
+          })),
+        );
         return [...plain, ...bound];
       }),
     access,
-    subscribe: (actorId: string) =>
+    subscribe: (member: Member) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const listed = yield* changes.subscribe(
             (change) =>
               change.kind === "chat" || change.kind === "posted" || change.kind === "deleted",
           );
-          const load = repository.list(actorId).pipe(Effect.map((chats) => ({ chats })));
+          const load = repository.list(member).pipe(Effect.map((chats) => ({ chats })));
           return Stream.concat(
             Stream.fromEffect(load),
             listed.pipe(
@@ -470,7 +453,7 @@ const make = Effect.gen(function* () {
         }),
       ),
 
-    open: (input: Payload<"chats.watch">, actorId: string) =>
+    open: (input: Payload<"chats.watch">, member: Member) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const requested = input.sessionId ?? rootSessionId(input.chatId);
@@ -481,10 +464,10 @@ const make = Effect.gen(function* () {
                 ? change.sessionId === requested
                 : change.kind !== "delta" || change.event.sessionId === requested),
           );
-          const chat = yield* readableChat(actorId, input.chatId);
+          const chat = yield* readableChat(member, input.chatId);
           const sessionId = yield* sessionOf(chat, requested);
           const snapshotOf = Effect.gen(function* () {
-            const now = yield* readableChat(actorId, chat.id);
+            const now = yield* readableChat(member, chat.id);
             const first = yield* pageOf(chat.id, sessionId, null);
             return {
               _tag: "snapshot",
@@ -550,32 +533,30 @@ const make = Effect.gen(function* () {
         }),
       ),
 
-    history: (input: Payload<"chats.getHistory">, actorId: string) =>
+    history: (input: Payload<"chats.getHistory">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* readableChat(actorId, input.chatId);
+        const chat = yield* readableChat(member, input.chatId);
         const sessionId = yield* sessionOf(chat, input.sessionId);
         const before = yield* repository.message(chat.id, sessionId, input.before);
         if (before === null) return yield* notFound();
         return yield* pageOf(chat.id, sessionId, before.ordinal);
       }),
 
-    message: (input: Payload<"chats.getMessage">, actorId: string) =>
+    message: (input: Payload<"chats.getMessage">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* readableChat(actorId, input.chatId);
+        const chat = yield* readableChat(member, input.chatId);
         const sessionId = yield* sessionOf(chat, input.sessionId);
         const row = yield* repository.message(chat.id, sessionId, input.messageId);
         if (row === null) return yield* notFound();
         return yield* readMessage(sessionId, row, { whole: true });
       }),
 
-    send: Effect.fnUntraced(function* (input: Payload<"chats.send">, actorId: string) {
+    send: Effect.fnUntraced(function* (input: Payload<"chats.send">, member: Member) {
       const origin = yield* origins.get(input.chatId);
       if (origin !== null) {
-        const existing = yield* memberChat(actorId, input.chatId);
-        if (origin.kind === "conversation" && origin.projectId !== null) {
-          yield* projectAccess.load(actorId, origin.projectId);
-          yield* requireAgentProjectAccess(existing.agentId, origin.projectId);
-        }
+        const existing = yield* memberChat(member, input.chatId);
+        if (origin.kind === "conversation" && origin.projectId !== null)
+          yield* projectAccess.load(member.userId, origin.projectId);
         if (
           (input.agentId !== undefined && existing.agentId !== input.agentId) ||
           (input.projectId !== undefined &&
@@ -590,7 +571,7 @@ const make = Effect.gen(function* () {
       yield* post({
         chatId: input.chatId,
         inputId: input.inputId,
-        from: actorId,
+        from: member.userId,
         input: payload,
         ...(origin === null && input.agentId !== undefined
           ? {
@@ -600,7 +581,7 @@ const make = Effect.gen(function* () {
                 origin: {
                   kind: "conversation" as const,
                   chatId: input.chatId,
-                  ownerUserId: actorId,
+                  ownerUserId: member.userId,
                   projectId: input.projectId ?? null,
                 },
               },
@@ -609,9 +590,9 @@ const make = Effect.gen(function* () {
       });
     }, transaction),
 
-    cancel: (input: Payload<"chats.cancel">, actorId: string) =>
+    cancel: (input: Payload<"chats.cancel">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* memberChat(actorId, input.chatId);
+        const chat = yield* memberChat(member, input.chatId);
         if ((yield* repository.input(chat.id, input.inputId)) === null) return yield* notFound();
         const pending = yield* repository.pendingInputs(chat.id);
         if (!pending.some((each) => each.inputId === input.inputId)) {
@@ -627,14 +608,12 @@ const make = Effect.gen(function* () {
         yield* publish(chat.id, "inputs");
       }),
 
-    answer: (input: Payload<"chats.answer">, actorId: string) =>
+    answer: (input: Payload<"chats.answer">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* memberChat(actorId, input.chatId);
+        const chat = yield* memberChat(member, input.chatId);
         const origin = yield* origins.get(chat.id);
-        if (origin?.kind === "conversation" && origin.projectId !== null) {
-          yield* projectAccess.load(actorId, origin.projectId);
-          yield* requireAgentProjectAccess(chat.agentId, origin.projectId);
-        }
+        if (origin?.kind === "conversation" && origin.projectId !== null)
+          yield* projectAccess.load(member.userId, origin.projectId);
         const asked = (yield* repository.questions(chat.id)).find(
           (question) => question.sessionId === input.sessionId && question.form.id === input.formId,
         );
@@ -654,7 +633,7 @@ const make = Effect.gen(function* () {
         if (sent.length > 0) {
           const refusal = limitRefusal(sent);
           if (refusal !== null) return yield* refuse(refusal);
-          yield* transaction(attachments.bindToChat(chat.id, sent, actorId));
+          yield* transaction(attachments.bindToChat(chat.id, sent, member.userId));
         }
         const answer = PromptService.formatAnswers({
           answers: input.answers,
@@ -677,9 +656,9 @@ const make = Effect.gen(function* () {
           );
       }),
 
-    dismiss: (input: Payload<"chats.dismiss">, actorId: string) =>
+    dismiss: (input: Payload<"chats.dismiss">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* memberChat(actorId, input.chatId);
+        const chat = yield* memberChat(member, input.chatId);
         yield* runner
           .dismiss({
             rootId: rootSessionId(chat.id),
@@ -694,22 +673,22 @@ const make = Effect.gen(function* () {
           );
       }),
 
-    stop: (input: Payload<"chats.stop">, actorId: string) =>
+    stop: (input: Payload<"chats.stop">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* memberChat(actorId, input.chatId);
+        const chat = yield* memberChat(member, input.chatId);
         yield* requestStop(chat.id);
       }),
 
-    rename: (input: Payload<"chats.rename">, actorId: string) =>
+    rename: (input: Payload<"chats.rename">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* memberChat(actorId, input.chatId);
+        const chat = yield* memberChat(member, input.chatId);
         yield* repository.rename(chat.id, input.title);
         yield* publish(chat.id, "chat");
         yield* publish(chat.id, "sessions");
       }),
 
-    delete: Effect.fnUntraced(function* (input: Payload<"chats.delete">, actorId: string) {
-      const chat = yield* memberChat(actorId, input.chatId);
+    delete: Effect.fnUntraced(function* (input: Payload<"chats.delete">, member: Member) {
+      const chat = yield* memberChat(member, input.chatId);
       yield* remove(chat.id);
     }, transaction),
   };

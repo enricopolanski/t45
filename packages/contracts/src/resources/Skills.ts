@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { Refused, Skill } from "../models/Skill.ts";
-import { RequiredPermission } from "../auth/Authorization.ts";
+import { AdminOnly } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
 import { StringId } from "../models/primitives.ts";
 
@@ -28,7 +28,8 @@ export const Skills = RpcGroup.make(
     success: Skill,
     error: Schema.Union([Refused, NotFound]),
   }),
-  Rpc.make("list", { success: Schema.Array(Skill) }).annotate(RequiredPermission, "skills.read"),
 )
-  .annotateRpcs(RequiredPermission, "skills.manage")
+  // Middleware applies only to existing RPCs; every member lists the skills to pick for an agent.
+  .middleware(AdminOnly)
+  .add(Rpc.make("list", { success: Schema.Array(Skill) }))
   .prefix("skills.");

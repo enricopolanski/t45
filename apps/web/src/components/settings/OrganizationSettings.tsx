@@ -60,7 +60,7 @@ export function PeopleSettings() {
         ))}
       </SettingsSection>
       {activeAgents.length > 0 ? (
-        <SettingsSection title={t("Agents")} description={t("Manage agent roles.")}>
+        <SettingsSection title={t("Agents")}>
           {activeAgents.map((agent) => (
             <AgentRoleRow key={agent.id} agent={agent} />
           ))}

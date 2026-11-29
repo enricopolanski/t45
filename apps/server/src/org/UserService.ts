@@ -41,26 +41,9 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const requireAnotherAdmin = (user: User) =>
-    Effect.gen(function* () {
-      const allUsers = (yield* users.list).map((u) => ({
-        id: u.id,
-        role: u.role,
-        isActive: u.state === "active",
-      }));
-      const allAgents = (yield* agents.list).map((a) => ({
-        id: a.id,
-        role: a.role,
-        isActive: a.status === "active",
-      }));
-      yield* refuse(
-        lastAdminRefusal([...allUsers, ...allAgents], {
-          id: user.id,
-          role: user.role,
-          isActive: user.state === "active",
-        }),
-      );
-    });
+  const requireAnotherAdmin = Effect.fnUntraced(function* (user: User) {
+    yield* refuse(lastAdminRefusal(yield* users.list, yield* agents.list, user.id));
+  });
 
   /** Stores the user's next value, stamped with the time of the change. */
   const save = (user: User, upload?: Uint8Array | null) =>

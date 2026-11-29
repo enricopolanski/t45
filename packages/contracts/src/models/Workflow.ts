@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Struct from "effect/Struct";
 
-import { type Agent, canSee } from "./Agent.ts";
+import { type Agent, canUse } from "./Agent.ts";
 import type { Capability } from "./Capability.ts";
 import { AutomationId } from "./Automation.ts";
 import {
@@ -1251,7 +1251,7 @@ export const canAttachAgent = (
   capabilities: ReadonlyArray<Pick<Capability, "requiredContext">>,
 ) =>
   canWorkSteps(agent, capabilities) &&
-  canSee(agent, userId) &&
+  canUse(agent, userId) &&
   (agent.isPublished || agent.creatorUserId === workflow.creatorUserId);
 
 /** A step automation needs a capability that consumes its step context. */

@@ -14,6 +14,8 @@ interface PersonPickerProps {
   readonly disabled?: boolean;
   readonly id?: string;
   readonly "aria-label"?: string;
+  /** Whether agents are offered too, as for membership. */
+  readonly canPickAgents?: boolean;
 }
 
 /**
@@ -27,11 +29,12 @@ export function PersonPicker({
   onClear,
   placeholder,
   disabled,
+  canPickAgents,
   ...rest
 }: PersonPickerProps) {
   const t = useTranslation();
   const directory = useWorkDirectory();
-  const actors = assignablePeople(directory);
+  const actors = assignablePeople(canPickAgents ? directory : { ...directory, agents: [] });
   return (
     <Select
       value={value === null ? (noneLabel === undefined ? null : NONE) : value}

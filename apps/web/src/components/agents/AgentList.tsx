@@ -1,6 +1,5 @@
 import { useTranslation } from "~/i18n/locale";
-import { canEdit, isBuiltIn } from "@t45/contracts/models/Agent";
-import { permissionsOf } from "@t45/contracts/models/Permission";
+import { canManage, isBuiltIn } from "@t45/contracts/models/Agent";
 import type { AgentSummary } from "@t45/contracts/resources/Agents";
 import { Link } from "@tanstack/react-router";
 import { useTransition } from "react";
@@ -75,10 +74,7 @@ function AgentsSection() {
   const t = useTranslation();
   const member = useSession();
   const agents = useAgents().filter(
-    (agent) =>
-      agent.status === "active" ||
-      (member !== null &&
-        canEdit(agent, { id: member.userId, permissions: permissionsOf(member.role) })),
+    (agent) => agent.status === "active" || (member !== null && canManage(agent, member)),
   );
   return (
     <Section
@@ -108,9 +104,7 @@ function AgentRow({ agent }: { readonly agent: AgentSummary }) {
   const member = useSession();
   const [busy, startTransition] = useTransition();
   const active = agent.status === "active";
-  const canChange =
-    member !== null &&
-    canEdit(agent, { id: member.userId, permissions: permissionsOf(member.role) });
+  const canChange = member !== null && canManage(agent, member) && !isBuiltIn(agent);
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border px-4 py-3">
       {canChange && active ? (

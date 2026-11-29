@@ -247,7 +247,7 @@ export function actorName(directory: WorkDirectory, id: string | null) {
   );
 }
 
-/** Active people and agents eligible for work. */
+/** Active people and agents eligible for step work. */
 export function assignablePeople(directory: WorkDirectory) {
   return [
     ...directory.people

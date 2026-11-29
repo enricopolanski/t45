@@ -1,5 +1,4 @@
 import { rpcTool, serve } from "./mcp-stdio.ts";
-import { stepReviewTools } from "./step-review-tools.ts";
 
 const project = { projectId: process.env.T45_PROJECT_ID! };
 serve({
@@ -22,14 +21,13 @@ serve({
       "workflows.getTicket",
       "Read a visible ticket, including its steps, values and IDs.",
     ),
-    rpcTool("create_ticket", "workflows.startTicket", "Start a ticket on this project.", project),
+    rpcTool("create_ticket", "workflows.startTicket", "Start a ticket.", project),
     rpcTool("set_field", "workflows.setStepField", "Set a field on an actionable step."),
     rpcTool(
       "propose_value",
       "workflows.proposeStepField",
-      "Propose a value for a step field marked isReviewed for review and approval: one record's key at a time for a records field, whyYes and whyNo in a sentence or two each, and score from 0 to 100. When the field has comparisonSources, include comparison with its sourceRecordKey and per-criterion assessments from that source.",
+      "Propose a value for a step field marked isReviewed, which set_field refuses, for a member to approve: one record's key at a time for a records field, whyYes and whyNo in a sentence or two each, and score from 0 to 100. When the field has comparisonSources, include comparison with its sourceRecordKey and per-criterion assessments from that source.",
     ),
-    ...stepReviewTools(),
   ],
   failure: "The project operation could not complete.",
 });

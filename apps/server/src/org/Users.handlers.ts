@@ -1,15 +1,10 @@
-import {
-  AccessDenied,
-  Authorization,
-  CurrentActor,
-  CurrentSession,
-} from "@t45/contracts/auth/Authorization";
+import { Authorization } from "@t45/contracts/auth/Authorization";
 import { Users } from "@t45/contracts/resources/Users";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { CurrentUser } from "../auth/Authorization.ts";
 import { avatarUpload } from "./avatars.ts";
 import { UserService } from "./UserService.ts";
 import { UserRepository } from "./UserRepository.ts";
@@ -23,8 +18,8 @@ export const layer = Users.middleware(Authorization).toLayer(
     const sql = yield* SqlClient.SqlClient;
 
     const ownUser = Effect.gen(function* () {
-      const { id } = yield* CurrentActor;
-      return (yield* users.get(id)) ?? (yield* new NotFound());
+      const { id: userId } = yield* CurrentUser;
+      return (yield* users.get(userId)) ?? (yield* new NotFound());
     });
 
     return Users.of({
@@ -32,16 +27,14 @@ export const layer = Users.middleware(Authorization).toLayer(
       "users.getProfile": () => ownUser,
       "users.updateProfile": ({ displayName, avatar }) =>
         Effect.gen(function* () {
-          const user = yield* ownUser;
+          const { id: userId } = yield* CurrentUser;
           const upload = yield* avatarUpload(avatar);
-          return yield* service.updateProfile(user.id, { displayName, avatar }, upload);
+          return yield* service.updateProfile(userId, { displayName, avatar }, upload);
         }),
       "users.setLocale": ({ locale }) =>
         Effect.gen(function* () {
-          const user = yield* users.get((yield* CurrentActor).id);
-          if (user === null)
-            return yield* new AccessDenied({ message: "Only a signed-in user has a locale." });
-          yield* users.setLocale(user.id, locale);
+          const { id: userId } = yield* CurrentUser;
+          yield* users.setLocale(userId, locale);
         }),
       "users.approve": (request) => service.approve(request),
       "users.decline": (request) => service.decline(request),
@@ -57,13 +50,8 @@ export const layer = Users.middleware(Authorization).toLayer(
       "users.reactivate": (request) => service.reactivate(request),
       "users.signOutElsewhere": () =>
         Effect.gen(function* () {
-          const { id } = yield* CurrentActor;
-          const sessionId = yield* Effect.serviceOption(CurrentSession);
-          if (Option.isNone(sessionId))
-            return yield* new AccessDenied({
-              message: "Signing out other sessions requires an active browser session.",
-            });
-          const revokedCount = yield* service.revokeAllForUser(id, sessionId.value);
+          const { id: userId, sessionId } = yield* CurrentUser;
+          const revokedCount = yield* service.revokeAllForUser(userId, sessionId);
           return { revokedCount };
         }),
     });

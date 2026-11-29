@@ -10,7 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 export interface CommandLogEntry {
   /** The command's RPC name. */
   readonly command: string;
-  /** The actor who ran the command; null for automatic step-entry triggers. */
+  /** The actor who ran the command. */
   readonly actorId: string | null;
   readonly chatId: ChatId | null;
   readonly workflowId?: string | undefined;
@@ -45,7 +45,7 @@ const make = Effect.gen(function* () {
           readonly createdAt: string;
         }
       >`
-          SELECT command, COALESCE(user_id, agent_id) AS "actorId", details, created_at AS "createdAt"
+          SELECT command, COALESCE(agent_id, user_id) AS "actorId", details, created_at AS "createdAt"
           FROM command_log WHERE ticket_id = ${ticketId} AND step_id = ${stepId} ORDER BY id`.pipe(
         Effect.map((rows) =>
           rows.map((row) => ({

@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 
 import { Notification, NotificationId, hasValidTarget } from "../models/Notification.ts";
 import { NonNegativeInt, TrimmedNonEmptyString } from "../models/primitives.ts";
-import { AccessDenied, RequiredPermission } from "../auth/Authorization.ts";
+import { AccessDenied } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
 
 export const NotificationView = Schema.Struct({
@@ -31,6 +31,4 @@ export const Notifications = RpcGroup.make(
     payload: { notificationId: NotificationId },
     error: AccessDenied,
   }),
-)
-  .annotateRpcs(RequiredPermission, "workflows.use")
-  .prefix("notifications.");
+).prefix("notifications.");

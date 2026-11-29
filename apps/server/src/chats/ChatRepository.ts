@@ -33,6 +33,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import type { Member } from "./ChatService.ts";
 import { inputMessageId, isInputMessage, rootSessionId } from "./ChatIds.ts";
 import { inJsonList } from "../persistence/JsonList.ts";
 
@@ -221,12 +222,12 @@ const make = Effect.gen(function* () {
       sql`INSERT INTO chats (id, agent_id, title, created_at, updated_at)
         VALUES (${row.id}, ${row.agentId}, ${row.title},
           ${row.at}, ${row.at})`.pipe(Effect.asVoid, Effect.orDie),
-    list: (actorId: string) =>
+    list: (member: Member) =>
       sql`SELECT c.id, c.agent_id AS "agentId", c.title, c.status, c.reports, c.updated_at AS "lastActivityAt",
           a.name AS "agentName", o.project_id AS "projectId", p.name AS "projectName"
         FROM chats c JOIN chat_origins o ON o.chat_id = c.id
           LEFT JOIN agents a ON a.id = c.agent_id LEFT JOIN projects p ON p.id = o.project_id
-        WHERE c.deleted_at IS NULL AND o.owner_user_id = ${actorId}
+        WHERE c.deleted_at IS NULL AND o.owner_user_id = ${member.userId}
         ORDER BY c.updated_at DESC, c.id DESC`.pipe(Effect.flatMap(decodeSummaries), Effect.orDie),
     exists: (chatId: ChatId) =>
       sql`SELECT id FROM chats WHERE id = ${chatId}`.pipe(

@@ -2,7 +2,6 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { permissionsOf } from "./Permission.ts";
 import {
   canEditRecords,
   canReadRecords,
@@ -54,15 +53,15 @@ describe("collections", () => {
     assert.isTrue(Option.isNone(decodeCollection(encoded("f_missing"))));
   });
 
-  it("show their records to managers and the members they list", () => {
-    const member = { id: "member01", permissions: permissionsOf("member") };
+  it("show their records to admins and the members they list", () => {
+    const member = { id: "member01", role: "member" } as const;
     assert.isTrue(canEditRecords(member, listings));
-    assert.isTrue(canEditRecords({ id: "admin01", permissions: permissionsOf("admin") }, listings));
+    assert.isTrue(canEditRecords({ id: "admin01", role: "admin" }, listings));
     assert.isFalse(canEditRecords({ ...member, id: "member02" }, listings));
   });
 
-  it("give all actors read access to published collections", () => {
-    const visitor = { id: "member02", permissions: permissionsOf("member") };
+  it("give all members read access to published collections", () => {
+    const visitor = { id: "member02", role: "member" } as const;
     const published = { ...listings, isPublished: true };
     assert.isTrue(canReadRecords(visitor, published));
     assert.isFalse(canEditRecords(visitor, published));

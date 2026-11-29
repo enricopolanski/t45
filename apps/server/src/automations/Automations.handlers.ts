@@ -13,7 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
-import { type Agent, canSee } from "@t45/contracts/models/Agent";
+import { type Agent, canUse } from "@t45/contracts/models/Agent";
 import { canAttachAgent, canWorkSteps } from "@t45/contracts/models/Workflow";
 import * as Struct from "effect/Struct";
 import { AgentRepository } from "../agents/AgentRepository.ts";
@@ -44,10 +44,10 @@ export const layer = Automations.middleware(Authorization).toLayer(
           () => new Refused({ reason: "agent_unavailable" }),
         ),
       );
-    /** Admins get no exception: the agent they pick must be theirs to see. */
+    /** Admins get no exception: the agent they pick must be theirs to use. */
     const requireUse = (agent: Agent | null) =>
       Effect.flatMap(CurrentActor, ({ id }) =>
-        agent === null || canSee(agent, id)
+        agent === null || canUse(agent, id)
           ? Effect.void
           : Effect.fail(new Refused({ reason: "agent_unavailable" })),
       );
@@ -115,7 +115,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
           const available = new Set<string>();
           for (const agent of yield* agents.list) {
             if (
-              canSee(agent, id) &&
+              canUse(agent, id) &&
               canWorkSteps(agent, yield* capabilities.listForAgent(agent.id))
             )
               available.add(agent.id);

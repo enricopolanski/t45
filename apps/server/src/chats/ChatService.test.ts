@@ -18,18 +18,16 @@ import { ChatEvents } from "./ChatEvents.ts";
 import { inputMessageId, rootSessionId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
 import * as Fixture from "./Chats.testkit.ts";
-import { ChatService } from "./ChatService.ts";
+import { ChatService, type Member } from "./ChatService.ts";
 
 const { isSnapshot, testChatId } = Fixture;
 
-const alice = "user-alice";
-const bob = "user-bob";
-const admin = "user-admin";
+const alice = { userId: "user-alice", role: "member" } as const;
+const bob = { userId: "user-bob", role: "member" } as const;
+const admin = { userId: "user-admin", role: "admin" } as const;
 
 const setup = Effect.gen(function* () {
-  yield* Fixture.addUser(alice, "member");
-  yield* Fixture.addUser(bob, "member");
-  yield* Fixture.addUser(admin, "admin");
+  for (const user of [alice, bob, admin]) yield* Fixture.addUser(user.userId, user.role);
   const agentId = yield* Fixture.addAgent("Clerk");
   return {
     runner: yield* FakeRunner,
@@ -39,8 +37,8 @@ const setup = Effect.gen(function* () {
   };
 });
 
-const listed = (chats: ChatService["Service"], actorId: string) =>
-  chats.subscribe(actorId).pipe(
+const listed = (chats: ChatService["Service"], member: Member) =>
+  chats.subscribe(member).pipe(
     Stream.runHead,
     Effect.map((list) => (list._tag === "Some" ? list.value.chats.map((chat) => chat.id) : [])),
   );
@@ -243,7 +241,7 @@ describe("chats", () => {
           chatId: testChatId(2),
           inputId: "input-1",
           text: "",
-          attachments: [yield* upload(alice, "image")],
+          attachments: [yield* upload(alice.userId, "image")],
           agentId,
         },
         alice,
@@ -268,7 +266,7 @@ describe("chats", () => {
       const { runner, chats, agentId } = yield* setup;
       runner.hold = true;
       const chatId = testChatId(1);
-      const sent = yield* upload(alice);
+      const sent = yield* upload(alice.userId);
       yield* chats.send(
         { chatId, agentId, inputId: "input-1", text: "File it.", attachments: [sent] },
         alice,
@@ -287,11 +285,11 @@ describe("chats", () => {
         const budget = testChatId(1);
         const taxes = yield* Fixture.seedChat({
           id: testChatId(2),
-          ownerUserId: alice,
+          ownerUserId: alice.userId,
           agentId,
         });
-        const mine = yield* upload(alice);
-        const bobs = yield* upload(bob);
+        const mine = yield* upload(alice.userId);
+        const bobs = yield* upload(bob.userId);
         yield* chats.send(
           { chatId: budget, agentId, inputId: "input-1", text: "File it.", attachments: [mine] },
           alice,
@@ -348,8 +346,8 @@ describe("chats", () => {
       Effect.gen(function* () {
         const { agentId, chats } = yield* setup;
         const sql = yield* SqlClient.SqlClient;
-        const mine = yield* upload(alice);
-        const bobs = yield* upload(bob);
+        const mine = yield* upload(alice.userId);
+        const bobs = yield* upload(bob.userId);
         const kept = testChatId(1);
         const refused = testChatId(2);
 
@@ -471,7 +469,7 @@ describe("chats", () => {
         // Inputs saved without a post, so no execution takes them meanwhile.
         const chatId = yield* Fixture.seedChat({
           id: testChatId(1),
-          ownerUserId: alice,
+          ownerUserId: alice.userId,
           agentId,
         });
         const at = "2026-10-24T09:00:00.000Z";
@@ -501,7 +499,7 @@ describe("chats", () => {
       const { chats, agentId } = yield* setup;
       const chatId = yield* Fixture.seedChat({
         id: testChatId(1),
-        ownerUserId: alice,
+        ownerUserId: alice.userId,
         agentId,
       });
       const pull = yield* Stream.toPull(chats.open({ chatId }, alice));
@@ -535,7 +533,7 @@ describe("chats", () => {
       const { runner, chats, agentId } = yield* setup;
       const chatId = yield* Fixture.seedChat({
         id: testChatId(1),
-        ownerUserId: alice,
+        ownerUserId: alice.userId,
         agentId,
       });
       const root = rootSessionId(chatId);
@@ -581,7 +579,7 @@ describe("chats", () => {
       const { runner, chats, agentId } = yield* setup;
       const chatId = yield* Fixture.seedChat({
         id: testChatId(1),
-        ownerUserId: alice,
+        ownerUserId: alice.userId,
         agentId,
       });
       const events = yield* Fixture.follow(chatId, alice);

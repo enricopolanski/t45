@@ -55,8 +55,7 @@ export function ProjectPeople({ detail, busy, run }: Editing) {
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const { project } = detail;
   const left = (userId: string) =>
-    directory.people.find((person) => person.id === userId)?.state === "deactivated" ||
-    directory.agents.find((agent) => agent.id === userId)?.status === "archived";
+    directory.people.find((person) => person.id === userId)?.state === "deactivated";
   const removeAdmin = (userId: StringId) => {
     const request = () =>
       api("workflows.updateProject", {
@@ -388,6 +387,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
                   }
                   placeholder={t("Add a member")}
                   disabled={busy}
+                  canPickAgents
                 />
               </div>
               {renderDefault(

@@ -123,7 +123,6 @@ test("recalculates manual inputs and completes the step with the approved versio
   });
   for (const stepId of ["intake", "review"])
     await rpc(page, "workflows.addStepMember", { projectId, stepId, userId });
-  await rpc(page, "workflows.addStepMember", { projectId, stepId: "review", userId: agent.id });
   await rpc(page, "workflows.adoptWorkflowVersion", {
     projectId,
     versionId: version.id,

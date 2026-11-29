@@ -1230,9 +1230,7 @@ export const de = {
   "Item creation": "Ticket anlegen",
   "Gathering the data required to start the process":
     "Die Daten sammeln, die für den Start des Prozesses nötig sind",
-  "Manage agent roles.": "Agentenrollen verwalten.",
   "Couldn't update the role": "Die Rolle konnte nicht geändert werden",
-  "Such as Claude Code on my laptop": "Zum Beispiel Claude Code auf meinem Laptop",
   "Copy it now: it shows only once.": "Jetzt kopieren: Es wird nur einmal angezeigt.",
 } as const;
 

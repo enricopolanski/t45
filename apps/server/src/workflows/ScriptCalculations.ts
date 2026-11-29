@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Hashes the input and program behind each result.
 import * as NodeCrypto from "node:crypto";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
-import { canSee } from "@t45/contracts/models/Agent";
+import { canUse } from "@t45/contracts/models/Agent";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
 import { recordKeys } from "@t45/contracts/models/Field";
 import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
@@ -27,6 +27,7 @@ import {
   type StepDefinition,
   type Step,
   type Ticket,
+  type Workflow,
 } from "@t45/contracts/models/Workflow";
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
 import {
@@ -52,7 +53,6 @@ import { CollectionRecordRepository } from "../collections/CollectionRecordRepos
 import { CollectionRepository } from "../collections/CollectionRepository.ts";
 import { CollectionService } from "../collections/CollectionService.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
-import { ProjectRepository } from "./ProjectRepository.ts";
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
 
@@ -76,7 +76,6 @@ export const makeScriptCalculations = Effect.gen(function* () {
   const capabilities = yield* CapabilityRepository;
   const collectionAccess = yield* CollectionService;
   const collections = yield* CollectionRepository;
-  const projects = yield* ProjectRepository;
   const records = yield* CollectionRecordRepository;
   const runner = yield* RunnerService;
   const sql = yield* SqlClient.SqlClient;
@@ -84,23 +83,26 @@ export const makeScriptCalculations = Effect.gen(function* () {
   const workflows = yield* WorkflowRepository;
   const scope = yield* Effect.scope;
 
-  const getProgramAgent = Effect.fnUntraced(function* (automation: Automation) {
+  const getProgramAgent = Effect.fnUntraced(function* (automation: Automation, workflow: Workflow) {
     const agent = yield* agents.get(automation.agentId);
-    return agent?.status === "active" ? agent : null;
+    return agent?.status === "active" && canUse(agent, workflow.creatorUserId) ? agent : null;
   });
 
-  const getProgram = Effect.fnUntraced(function* (automation: Automation) {
-    const agent = yield* getProgramAgent(automation);
+  const getProgram = Effect.fnUntraced(function* (automation: Automation, workflow: Workflow) {
+    const agent = yield* getProgramAgent(automation, workflow);
     if (agent === null) return null;
     const calculator = readScriptCalculator(agent.files);
     return calculator === null ? null : { calculator, agent };
   });
 
-  const getExportProgram = Effect.fnUntraced(function* (binding: StepCalculator) {
+  const getExportProgram = Effect.fnUntraced(function* (
+    workflow: Workflow,
+    binding: StepCalculator,
+  ) {
     const id = binding.exportAutomationId ?? (binding.kind === "script" ? binding.id : undefined);
     if (id === undefined) return null;
     const automation = yield* automations.get(AutomationId.make(id));
-    const agent = automation === null ? null : yield* getProgramAgent(automation);
+    const agent = automation === null ? null : yield* getProgramAgent(automation, workflow);
     if (agent === null) return null;
     const config = readScriptExport(agent.files);
     return config !== null &&
@@ -109,18 +111,21 @@ export const makeScriptCalculations = Effect.gen(function* () {
       : null;
   });
 
-  const canAttachExport = (binding: StepCalculator, actorId: string) =>
-    getExportProgram(binding).pipe(
-      Effect.map((program) => program !== null && canSee(program.agent, actorId)),
+  const canAttachExport = (workflow: Workflow, binding: StepCalculator, actorId: string) =>
+    getExportProgram(workflow, binding).pipe(
+      Effect.map((program) => program !== null && canUse(program.agent, actorId)),
     );
 
-  const options = (actorId: string): Effect.Effect<ReadonlyArray<CalculatorOption>> =>
+  const options = (
+    workflow: Workflow,
+    actorId: string,
+  ): Effect.Effect<ReadonlyArray<CalculatorOption>> =>
     automations.list.pipe(
       Effect.flatMap((list) =>
         Effect.forEach(list, (automation) =>
-          getProgram(automation).pipe(
+          getProgram(automation, workflow).pipe(
             Effect.map((program) =>
-              program === null || !canSee(program.agent, actorId)
+              program === null || !canUse(program.agent, actorId)
                 ? []
                 : [
                     {
@@ -151,9 +156,12 @@ export const makeScriptCalculations = Effect.gen(function* () {
       const field = getInputField(steps, input);
       if (field?.type !== "records" || (input.records.includeProposals && !field.isReviewed))
         return false;
-      const collection = yield* collectionAccess
-        .requireReadable(actorId, field.collectionId)
-        .pipe(Effect.catchTags({ NotFound: () => Effect.succeed(null) }));
+      const collection = yield* collectionAccess.requireReadable(actorId, field.collectionId).pipe(
+        Effect.catchTags({
+          NotFound: () => Effect.succeed(null),
+          AccessDenied: () => Effect.succeed(null),
+        }),
+      );
       if (
         collection === null ||
         !input.records.fields.every((id) => collection.fields.some((field) => field.id === id))
@@ -163,46 +171,29 @@ export const makeScriptCalculations = Effect.gen(function* () {
     return true;
   });
 
-  const canProgramRunOnStep = Effect.fnUntraced(function* (
-    agentId: string,
-    projectId: string,
-    destinationId: string,
-    steps: ReadonlyArray<StepDefinition>,
-    binding: StepCalculator,
-  ) {
-    const memberSteps = yield* projects.members.stepIdsOf(projectId, agentId);
-    return (
-      memberSteps.includes(destinationId) && (yield* canReadRecordInputs(agentId, steps, binding))
-    );
-  });
-
   const validate = Effect.fnUntraced(function* (
     steps: ReadonlyArray<StepDefinition>,
-    editorId?: string,
+    workflow: Workflow,
   ) {
     for (const { step, parentId } of stepNodes(steps)) {
       const binding = step.calculator;
       if (binding === undefined) continue;
-      if (binding.exportTemplateId !== undefined) {
-        const exportProgram = yield* getExportProgram(binding);
-        if (
-          exportProgram === null ||
-          (editorId !== undefined && !canSee(exportProgram.agent, editorId))
-        )
-          return false;
-      }
+      if (
+        binding.exportTemplateId !== undefined &&
+        (yield* getExportProgram(workflow, binding)) === null
+      )
+        return false;
       if (binding.kind !== "script") continue;
       const source = steps[steps.findIndex(({ id }) => id === step.id) - 1];
       if (parentId !== null || source?.id !== binding.sourceStepId) return false;
       const automation = yield* automations.get(AutomationId.make(binding.id));
-      const program = automation === null ? null : yield* getProgram(automation);
-      if (program === null || (editorId !== undefined && !canSee(program.agent, editorId)))
-        return false;
+      const program = automation === null ? null : yield* getProgram(automation, workflow);
+      if (program === null) return false;
       const { inputs, outputs } = program.calculator;
       if (
         program.calculator.review !== binding.review ||
         (binding.review && Object.hasOwn(binding.inputs, "$review")) ||
-        (editorId !== undefined && !(yield* canReadRecordInputs(editorId, steps, binding))) ||
+        !(yield* canReadRecordInputs(workflow.creatorUserId, steps, binding)) ||
         Object.keys(binding.inputs).length !== inputs.length ||
         !inputs.every(
           (name) =>
@@ -283,9 +274,11 @@ export const makeScriptCalculations = Effect.gen(function* () {
     const binding = destination.calculator;
     if (binding?.kind !== "script") return null;
     const version = yield* workflows.versions.get(ticket.workflowVersionId);
+    if (version === null) return null;
+    const workflow = yield* workflows.get(version.workflowId);
     const automation = yield* automations.get(AutomationId.make(binding.id));
-    if (version === null || automation === null) return null;
-    const program = yield* getProgram(automation);
+    if (workflow === null || automation === null) return null;
+    const program = yield* getProgram(automation, workflow);
     if (program === null) return null;
     const { entrypoint, inputs, outputs, review } = program.calculator;
     if (
@@ -296,16 +289,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
       !outputs.every((name) => Object.hasOwn(binding.outputs, name))
     )
       return null;
-    if (
-      !(yield* canProgramRunOnStep(
-        program.agent.id,
-        ticket.projectId,
-        destination.id,
-        version.steps,
-        binding,
-      ))
-    )
-      return null;
+    if (!(yield* canReadRecordInputs(workflow.creatorUserId, version.steps, binding))) return null;
     const interests = new Map<string, Set<string>>();
     const sources = yield* Effect.forEach(
       Object.entries(binding.inputs),
@@ -393,23 +377,14 @@ export const makeScriptCalculations = Effect.gen(function* () {
     const templateId = binding?.exportTemplateId;
     if (binding === undefined || templateId === undefined) return null;
     const version = yield* workflows.versions.get(ticket.workflowVersionId);
-    if (version === null) return null;
-    const program = yield* getExportProgram(binding);
-    if (
-      program === null ||
-      !(yield* canProgramRunOnStep(
-        program.agent.id,
-        ticket.projectId,
-        destination.id,
-        version.steps,
-        binding,
-      ))
-    )
-      return null;
+    const workflow = version === null ? null : yield* workflows.get(version.workflowId);
+    if (workflow === null) return null;
+    const program = yield* getExportProgram(workflow, binding);
+    if (program === null) return null;
     const input = yield* readRequest(ticket, destination);
     const result = input === null ? undefined : yield* latest(ticket.id, destination.id);
     if (input === null || result?.snapshot.inputRevision !== input.revision) return null;
-    const template = yield* files.getForWorkflow(templateId, version.workflowId);
+    const template = yield* files.getForWorkflow(templateId, workflow.id);
     if (template === null) return null;
     const { config, agent } = program;
     const bundles = [];
@@ -446,20 +421,15 @@ export const makeScriptCalculations = Effect.gen(function* () {
     return yield* runner.runScriptForFile({ ...input.request, template });
   });
 
-  const exportView = Effect.fnUntraced(function* (
-    projectId: string,
-    steps: ReadonlyArray<StepDefinition>,
-    destination: StepDefinition,
-  ) {
+  const exportView = Effect.fnUntraced(function* (workflow: Workflow, destination: StepDefinition) {
     const binding = destination.calculator;
     if (binding?.exportTemplateId === undefined) return undefined;
-    const program = yield* getExportProgram(binding);
-    if (
-      program === null ||
-      !(yield* canProgramRunOnStep(program.agent.id, projectId, destination.id, steps, binding))
-    )
-      return undefined;
-    return program.config.label === undefined ? {} : { label: program.config.label };
+    const config = (yield* getExportProgram(workflow, binding))?.config;
+    return config === undefined
+      ? undefined
+      : config.label === undefined
+        ? {}
+        : { label: config.label };
   });
 
   const calculate = Effect.fnUntraced(function* (ticket: Ticket, destination: StepDefinition) {

@@ -1,4 +1,3 @@
-import { hasPermission, permissionsOf } from "@t45/contracts/models/Permission";
 import {
   canReadStepHistory,
   canSeeStep,
@@ -7,43 +6,23 @@ import {
 } from "@t45/contracts/models/Workflow";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
-import { AgentRepository } from "../agents/AgentRepository.ts";
-import { UserRepository } from "../org/UserRepository.ts";
+import { makeActiveActor } from "../auth/Authentication.ts";
 import { ProjectRepository } from "./ProjectRepository.ts";
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
 
 // New inputs and tool calls need current access; the owner retains their conversation history.
 export const makeAccess = Effect.gen(function* () {
-  const users = yield* UserRepository;
-  const agents = yield* AgentRepository;
+  const activeActor = yield* makeActiveActor;
   const projects = yield* ProjectRepository;
   const tickets = yield* TicketRepository;
   const workflows = yield* WorkflowRepository;
-
-  const resolveActor = Effect.fnUntraced(function* (actorId: string) {
-    const user = yield* users.get(actorId);
-    if (user !== null) {
-      if (user.state !== "active") return null;
-      return {
-        id: user.id,
-        isOrgAdmin: hasPermission({ permissions: permissionsOf(user.role) }, "workflows.manage"),
-      };
-    }
-    const agent = yield* agents.get(actorId);
-    if (agent?.status !== "active") return null;
-    return {
-      id: agent.id,
-      isOrgAdmin: hasPermission({ permissions: permissionsOf(agent.role) }, "workflows.manage"),
-    };
-  });
-
   /**
    * Finds a project for one of its people: an active member of a step of its workflow. `steps`
    * holds those steps' definition ids.
    */
   const load = Effect.fnUntraced(function* (actorId: string, projectId: string) {
-    const actor = yield* resolveActor(actorId);
+    const actor = yield* activeActor(actorId);
     const project = yield* projects.get(projectId);
     if (
       actor === null ||
@@ -54,7 +33,7 @@ export const makeAccess = Effect.gen(function* () {
       return yield* new NotFound();
     const steps = new Set(yield* projects.members.stepIdsOf(projectId, actorId));
     if (steps.size === 0) return yield* new NotFound();
-    return { actor, project, steps };
+    return { project, steps };
   });
   /** The projects whose board `actorId` opens: unarchived, adopted, with a step they work on. */
   const list = Effect.fnUntraced(function* (actorId: string) {
@@ -78,7 +57,7 @@ export const makeAccess = Effect.gen(function* () {
     const project = ticket === null ? null : yield* projects.get(ticket.projectId);
     if (ticket === null || step === null || version === null || project === null) return false;
     const memberOf =
-      (yield* resolveActor(actorId)) !== null
+      (yield* activeActor(actorId)) !== null
         ? yield* projects.members.stepIdsOf(ticket.projectId, actorId)
         : [];
     const access = ticketAccess(new Set(memberOf), version, ticket);

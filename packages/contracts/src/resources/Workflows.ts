@@ -47,7 +47,7 @@ import {
   WorkflowVersion,
 } from "../models/Workflow.ts";
 import { Refused as ChatRefused } from "../models/Chat.ts";
-import { AccessDenied, RequiredPermission } from "../auth/Authorization.ts";
+import { AccessDenied } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
 
 export const WorkflowErrors = Schema.Union([WorkflowRefused, NotFound, AccessDenied]);
@@ -410,7 +410,7 @@ export const StepView = Schema.Struct({
   history: Schema.Array(
     Schema.Struct({
       command: Schema.String,
-      /** Who ran it; null for automatic step-entry triggers. */
+      /** Who ran it. */
       actorId: Schema.NullOr(StringId),
       fieldKey: Schema.NullOr(TrimmedNonEmptyString),
       /** Whether entering the step ran it. */
@@ -453,7 +453,7 @@ export const StepView = Schema.Struct({
         Schema.Struct({
           /** The chat it runs in. */
           chatId: ChatId,
-          ranBy: Schema.NullOr(StringId),
+          ranBy: StringId,
           /** Whether entering the step started it, rather than a member. */
           isAutomatic: Schema.Boolean,
           /** Which of the automation's phases it ran, from 1. */
@@ -837,6 +837,4 @@ export const Workflows = RpcGroup.make(
     },
     error: WorkflowErrors,
   }),
-)
-  .annotateRpcs(RequiredPermission, "workflows.use")
-  .prefix("workflows.");
+).prefix("workflows.");

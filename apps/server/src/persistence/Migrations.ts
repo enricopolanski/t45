@@ -82,18 +82,14 @@ export const runMigrations = Effect.gen(function* () {
   const fingerprinted = yield* sql`SELECT 1 FROM sqlite_master
     WHERE type = 'table' AND name = 'schema_fingerprint'`;
   if (fingerprinted.length > 0) return yield* new PremigrationDatabaseError();
+  // SQLite ignores this pragma in the migrations' transaction; table rebuilds need it off.
   yield* sql`PRAGMA foreign_keys = OFF`;
   const ran = yield* migrate({
     loader: Migrator.fromRecord(
       Object.fromEntries(migrations.map(([id, name, migration]) => [`${id}_${name}`, migration])),
     ),
-  }).pipe(Effect.ensuring(sql`PRAGMA foreign_keys = ON`.pipe(Effect.orDie)));
-  if (ran.length > 0) {
-    const violations = yield* sql`PRAGMA foreign_key_check`;
-    if (violations.length > 0) {
-      return yield* Effect.die(new Error("Foreign key check failed after migration."));
-    }
-  }
+  });
+  yield* sql`PRAGMA foreign_keys = ON`;
   yield* ran.length === 0
     ? Effect.logDebug("Database schema is current")
     : Effect.log("Migrated the database", {

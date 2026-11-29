@@ -1,9 +1,9 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { type Agent, canSee } from "./Agent.ts";
-import { hasPermission, type Permission } from "./Permission.ts";
+import { type Agent, canUse } from "./Agent.ts";
 import { makeId, StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
+import type { Role } from "./User.ts";
 
 export const AutomationId = makeId("AutomationId");
 export type AutomationId = typeof AutomationId.Type;
@@ -45,15 +45,12 @@ export class Automation extends Schema.Opaque<Automation>()(
   }),
 ) {}
 
-/** Whether `actor` may run an automation of `agent` now. */
+/** Whether `actor` may run an automation of `agent` now: an admin who can use the agent. */
 export const canRun = (
-  actor: { readonly id: string; readonly permissions: ReadonlySet<Permission> },
+  actor: { readonly id: string; readonly role: Role },
   agent: Pick<Agent, "status" | "creatorUserId" | "isPublished"> | null,
 ) =>
-  hasPermission(actor, "automations.manage") &&
-  agent !== null &&
-  agent.status === "active" &&
-  canSee(agent, actor.id);
+  actor.role === "admin" && agent !== null && agent.status === "active" && canUse(agent, actor.id);
 
 const REFUSALS = {
   agent_unavailable:

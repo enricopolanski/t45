@@ -13,20 +13,16 @@ export const Trigger = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("manual"),
     automationId: AutomationId,
-    /** The actor who ran the automation, when started manually. */
-    startedByActorId: Schema.NullOr(StringId).pipe(
-      Schema.withDecodingDefaultKey(Effect.succeed(null)),
-    ),
+    /** The admin who ran the automation. */
+    startedByActorId: StringId,
   }),
   Schema.Struct({
     type: Schema.Literal("step"),
     ticketId: StringId,
     stepId: StringId,
     automationId: AutomationId,
-    /** The actor who ran the automation on the step; null for automatic runs. */
-    startedByActorId: Schema.NullOr(StringId).pipe(
-      Schema.withDecodingDefaultKey(Effect.succeed(null)),
-    ),
+    /** The member who ran the automation on the step, or its assignee when entering it did. */
+    startedByActorId: StringId,
     /** Whether entering the step started it, rather than a member. */
     isAutomatic: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
     /** Which of its automation's phases it runs, from 2; absent for the first. */

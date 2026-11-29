@@ -37,7 +37,7 @@ import * as Sqlite from "../persistence/Sqlite.ts";
 import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
 import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
-import { ChatService } from "./ChatService.ts";
+import { ChatService, type Member } from "./ChatService.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
 import * as ProjectRepository from "../workflows/ProjectRepository.ts";
 
@@ -190,11 +190,11 @@ export const seedChat = (chat: {
   });
 
 /** Follows a chat's events from its snapshot on; `next` reads them. */
-export const follow = (chatId: ChatId, actorId: string, sessionId?: Session.ID) =>
+export const follow = (chatId: ChatId, member: Member, sessionId?: Session.ID) =>
   Effect.gen(function* () {
     const chats = yield* ChatService;
     return yield* chats
-      .open({ chatId, ...(sessionId === undefined ? {} : { sessionId }) }, actorId)
+      .open({ chatId, ...(sessionId === undefined ? {} : { sessionId }) }, member)
       .pipe(Stream.toQueue({ capacity: "unbounded" }));
   });
 
@@ -236,10 +236,10 @@ export const texts = (event: { readonly messages: ReadonlyArray<ChatMessage> }) 
 export const deliver = <E>(
   events: Queue.Dequeue<ChatEvent, E>,
   input: { readonly chatId: ChatId; readonly inputId: string; readonly text: string },
-  actorId: string,
+  member: Member,
 ) =>
   Effect.gen(function* () {
-    yield* (yield* ChatService).send({ ...input, attachments: [] }, actorId);
+    yield* (yield* ChatService).send({ ...input, attachments: [] }, member);
     return yield* next(events, showing(inputMessageId(input.chatId, input.inputId), "settled"));
   });
 

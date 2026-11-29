@@ -6,7 +6,7 @@ import * as Struct from "effect/Struct";
 import { Agent, AgentModel, Refused } from "../models/Agent.ts";
 import { StringId } from "../models/primitives.ts";
 import { Role } from "../models/User.ts";
-import { AccessDenied, RequiredPermission } from "../auth/Authorization.ts";
+import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
 
 class SaveAgentRequest extends Schema.Opaque<SaveAgentRequest>()(
@@ -64,7 +64,5 @@ export const Agents = RpcGroup.make(
     payload: { agentId: StringId, role: Role },
     success: Agent,
     error: Schema.Union([Refused, NotFound]),
-  }).annotate(RequiredPermission, "users.manage"),
-)
-  .annotateRpcs(RequiredPermission, "agents.use")
-  .prefix("agents.");
+  }).middleware(AdminOnly),
+).prefix("agents.");

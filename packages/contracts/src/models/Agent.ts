@@ -1,7 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { hasPermission, type Permission } from "./Permission.ts";
 import { FilesByPath, StringId, TrimmedNonEmptyString } from "./primitives.ts";
 import { Role } from "./User.ts";
 
@@ -51,18 +50,15 @@ export class Agent extends Schema.Opaque<Agent>()(
 /** Supplied agents have no creator; their setup comes from deployment data. */
 export const isBuiltIn = (agent: Pick<Agent, "creatorUserId">) => agent.creatorUserId === null;
 
-/** A private agent is visible and usable by its creator alone; published agents are open to all. */
-export const canSee = (agent: Pick<Agent, "creatorUserId" | "isPublished">, actorId: string) =>
-  agent.isPublished || agent.creatorUserId === actorId;
+/** A private agent works for its creator alone; organization admins get no exception. */
+export const canUse = (agent: Pick<Agent, "creatorUserId" | "isPublished">, userId: string) =>
+  agent.isPublished || agent.creatorUserId === userId;
 
-/** Custom agents can be edited by their creator, or by actors with `agents.manage` once published. */
-export const canEdit = (
-  agent: Pick<Agent, "creatorUserId" | "isPublished">,
-  actor: { readonly id: string; readonly permissions: ReadonlySet<Permission> },
-) =>
-  !isBuiltIn(agent) &&
-  (agent.creatorUserId === actor.id ||
-    (agent.isPublished && hasPermission(actor, "agents.manage")));
+/** Its creator and organization admins read an agent's setup, change it and archive it. */
+export const canManage = (
+  agent: Pick<Agent, "creatorUserId">,
+  member: { readonly userId: string; readonly role: Role },
+) => member.role === "admin" || agent.creatorUserId === member.userId;
 
 export const canChatWithMembers = (agent: Pick<Agent, "status" | "isConversational">) =>
   agent.status === "active" && agent.isConversational;
@@ -76,10 +72,7 @@ const REFUSALS = {
   built_in: "T45 manages this agent, so it can't be changed or archived.",
   attached_to_workflow:
     "A workflow step runs an automation of this agent, so it can't be archived. Give that automation another agent first.",
-  archived: "An archived agent can't have its role changed.",
   last_admin_protected: "An organization must keep at least one active admin.",
-  last_project_admin:
-    "This agent is the last active admin of a project. Make someone else its admin first.",
 };
 export type Refusal = keyof typeof REFUSALS;
 

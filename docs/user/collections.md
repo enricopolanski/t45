@@ -20,8 +20,8 @@ A step field of type **Collection records** lists the records of one collection 
 
 ## Agents
 
-Give an agent the **Collections** capability to let it look records up and save them. It saves to any collection. In a chat it reads only the collections of the person chatting; in an automation it reads every collection.
+Give an agent the **Collections** capability to let it look records up and save them. Like a person, it reads published collections and those that list it as a member, and saves to those it is a member of; with the admin role it reads and saves to every collection.
 
 ## From your own tools
 
-An MCP client such as Claude Code, or a script, works with T45 as you do. On the **Access tokens** collection's page, name a token and create it: the client sends it as `Authorization: Bearer <token>` with each request, and acts as the person in its record, with their role and collection access. The token shows only once, since its record keeps only a fingerprint of it; deleting the record ends it. Whoever can edit this collection can create a token acting as anyone, so keep it to admins.
+An MCP client such as Claude Code, or a script, works with T45 as you do. On the **Access tokens** collection's page, create a token: the client sends it as `Authorization: Bearer <token>` with each request, and acts as the person in its record, with their role and collection access. The token shows only once, since its record keeps only a fingerprint of it; deleting the record ends it. Whoever can edit this collection can create a token acting as anyone, so keep it to admins.

@@ -21,8 +21,11 @@ import {
 } from "@t45/contracts/models/Collection";
 import { fileKeys, type FieldValues, foreignKeys, holdsData } from "@t45/contracts/models/Field";
 import { resolveRecordSearch } from "@t45/contracts/models/Layout";
-import { hasPermission, permissionsOf } from "@t45/contracts/models/Permission";
 import { AttachmentId } from "@t45/contracts/models/Attachment";
+import {
+  COLLECTIONS_CAPABILITY_ID,
+  EXTRACTION_SAVING_CAPABILITY_ID,
+} from "@t45/contracts/resources/AgentTools";
 import type { Collections } from "@t45/contracts/resources/Collections";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
@@ -36,7 +39,7 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
-import { UserRepository } from "../org/UserRepository.ts";
+import { makeActiveActor } from "../auth/Authentication.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { CollectionRecordRepository } from "./CollectionRecordRepository.ts";
 import { CollectionRepository } from "./CollectionRepository.ts";
@@ -88,28 +91,26 @@ const make = Effect.gen(function* () {
   const collections = yield* CollectionRepository;
   const records = yield* CollectionRecordRepository;
   const files = yield* AttachmentRepository;
-  const users = yield* UserRepository;
-  const agents = yield* AgentRepository;
   const tickets = yield* TicketRepository;
   const crypto = yield* Crypto.Crypto;
+  const activeActor = yield* makeActiveActor;
+  const agents = yield* AgentRepository;
+
+  const requireCapability = Effect.fnUntraced(function* (caller: Caller) {
+    const agent = yield* agents.get(caller.id);
+    if (
+      agent === null ||
+      agent.capabilities.includes(COLLECTIONS_CAPABILITY_ID) ||
+      agent.capabilities.includes(EXTRACTION_SAVING_CAPABILITY_ID)
+    )
+      return;
+    return yield* new AccessDenied({ message: "This agent can't use collections." });
+  });
 
   const accessCollection = (collection: Collection) =>
     collection.extension === undefined
       ? Effect.succeed(collection)
       : collections.get(collection.extension.parentCollectionId);
-
-  const resolveActor = Effect.fnUntraced(function* (actor: Caller | string) {
-    if (typeof actor !== "string") return actor;
-    const user = yield* users.get(actor);
-    if (user !== null)
-      return user.state === "active"
-        ? { id: user.id, permissions: permissionsOf(user.role) }
-        : null;
-    const agent = yield* agents.get(actor);
-    return agent !== null && agent.status === "active"
-      ? { id: agent.id, permissions: permissionsOf(agent.role) }
-      : null;
-  });
 
   const canRead = Effect.fnUntraced(function* (caller: Caller, target: Collection) {
     const collection = yield* accessCollection(target);
@@ -117,6 +118,7 @@ const make = Effect.gen(function* () {
   });
 
   const visible = Effect.fnUntraced(function* (caller: Caller) {
+    yield* requireCapability(caller);
     const all = yield* collections.list;
     const byId = new Map(all.map((collection) => [collection.id, collection]));
     return all.filter((collection) => {
@@ -129,25 +131,10 @@ const make = Effect.gen(function* () {
   });
 
   const find = Effect.fnUntraced(function* (caller: Caller, collectionId: string) {
+    yield* requireCapability(caller);
     const collection = yield* collections.get(collectionId);
     if (collection === null || !(yield* canRead(caller, collection))) return yield* new NotFound();
     return collection;
-  });
-
-  const requireValidMembers = Effect.fnUntraced(function* (
-    memberUserIds: ReadonlyArray<string>,
-    existing: ReadonlyArray<string> = [],
-  ) {
-    const unique = [...new Set(memberUserIds)];
-    for (const id of unique) {
-      if (existing.includes(id)) continue;
-      if ((yield* resolveActor(id)) === null)
-        return yield* new Refused({
-          reason: "invalid_member",
-          detail: `${id} is not an active member or agent.`,
-        });
-    }
-    return unique;
   });
 
   const requireWritable = Effect.fnUntraced(function* (caller: Caller, collectionId: string) {
@@ -223,27 +210,22 @@ const make = Effect.gen(function* () {
       ),
 
     create: Effect.fnUntraced(function* (caller: Caller, input: Payload<"create">) {
-      if (!hasPermission(caller, "collections.manage"))
+      yield* requireCapability(caller);
+      if (caller.role !== "admin")
         return yield* new AccessDenied({
-          message: "You don't have permission to create collections.",
+          message: "Creating a collection needs an admin.",
         });
-      return yield* records.transaction(
-        Effect.gen(function* () {
-          yield* requireDraft(input);
-          const memberUserIds = yield* requireValidMembers(input.memberUserIds);
-          const now = yield* DateTime.now;
-          const collection = {
-            id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
-            ...input,
-            memberUserIds,
-            isPublished: input.isPublished ?? false,
-            createdAt: now,
-            updatedAt: now,
-          };
-          yield* collections.save(collection);
-          return collection;
-        }),
-      );
+      yield* requireDraft(input);
+      const now = yield* DateTime.now;
+      const collection = {
+        id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
+        ...input,
+        isPublished: input.isPublished ?? false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      yield* collections.save(collection);
+      return collection;
     }),
 
     setExtension: ({ collectionId, extension }: Payload<"setExtension">) =>
@@ -276,10 +258,6 @@ const make = Effect.gen(function* () {
           const before = yield* collections.get(collectionId);
           if (before === null) return yield* new NotFound();
           yield* requireDraft(draft);
-          const memberUserIds = yield* requireValidMembers(
-            draft.memberUserIds,
-            before.memberUserIds,
-          );
           if (
             before.extension !== undefined &&
             !linksParentByKey(draft, before.extension.parentCollectionId)
@@ -316,7 +294,7 @@ const make = Effect.gen(function* () {
           const collection = extensions.reduce<Collection>(
             (parent, { extension }) =>
               extension === undefined ? parent : withCategoryFilter(parent, extension),
-            { ...before, ...draft, memberUserIds, updatedAt: yield* DateTime.now },
+            { ...before, ...draft, updatedAt: yield* DateTime.now },
           );
           yield* collections.save(collection);
           return collection;
@@ -496,20 +474,20 @@ const make = Effect.gen(function* () {
     /**
      * The collection, when the actor reads its records, as linking them to a step needs.
      */
-    requireReadable: Effect.fnUntraced(function* (actor: Caller | string, collectionId: string) {
-      const resolved = yield* resolveActor(actor);
-      if (resolved === null) return yield* new NotFound();
-      return yield* find(resolved, collectionId);
+    requireReadable: Effect.fnUntraced(function* (actorId: string, collectionId: string) {
+      const actor = yield* activeActor(actorId);
+      if (actor === null) return yield* new NotFound();
+      return yield* find(actor, collectionId);
     }),
 
     /** Whether the actor opens a file a collection's record holds. */
-    canReadFile: Effect.fnUntraced(function* (actor: Caller | string, file: Attachment) {
+    canReadFile: Effect.fnUntraced(function* (actorId: string, file: Attachment) {
       const collection =
         file.collectionId === null ? null : yield* collections.get(file.collectionId);
-      const resolved = yield* resolveActor(actor);
-      if (collection === null || resolved === null) return false;
+      const actor = yield* activeActor(actorId);
+      if (collection === null || actor === null) return false;
       const owner = yield* accessCollection(collection);
-      return owner !== null && canReadRecords(resolved, owner);
+      return owner !== null && canReadRecords(actor, owner);
     }),
   };
 });

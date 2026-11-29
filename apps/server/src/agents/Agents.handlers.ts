@@ -1,12 +1,11 @@
-import { type Agent, canEdit, canSee, isBuiltIn, Refused } from "@t45/contracts/models/Agent";
+import { type Agent, canManage, canUse, isBuiltIn, Refused } from "@t45/contracts/models/Agent";
 import { lastAdminRefusal } from "@t45/contracts/models/User";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Agents, AgentSummary } from "@t45/contracts/resources/Agents";
-import { Authorization, CurrentActor, CurrentChat } from "@t45/contracts/auth/Authorization";
+import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -15,7 +14,6 @@ import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 import { CommandLogRepository } from "../persistence/CommandLogRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
-import { WorkflowService } from "../workflows/WorkflowService.ts";
 import { AgentRepository } from "./AgentRepository.ts";
 import { SkillRepository } from "./SkillRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
@@ -35,39 +33,25 @@ export const layer = Agents.middleware(Authorization).toLayer(
     const capabilities = yield* CapabilityRepository;
     const automations = yield* AutomationRepository;
     const workflows = yield* WorkflowRepository;
-    const workflowService = yield* WorkflowService;
     const commandLog = yield* CommandLogRepository;
     const httpClient = yield* HttpClient.HttpClient;
     const crypto = yield* Crypto.Crypto;
+    const currentMember = Effect.map(CurrentActor, ({ id, role }) => ({ userId: id, role }));
 
-    const allActors = Effect.gen(function* () {
-      const allUsers = (yield* users.list).map((u) => ({
-        id: u.id,
-        role: u.role,
-        isActive: u.state === "active",
-      }));
-      const allAgents = (yield* agents.list).map((a) => ({
-        id: a.id,
-        role: a.role,
-        isActive: a.status === "active",
-      }));
-      return [...allUsers, ...allAgents];
-    });
-
-    /** An agent the actor cannot see is as good as missing. */
-    const findVisible = Effect.fnUntraced(function* (agentId: string) {
-      const actor = yield* CurrentActor;
+    /** An agent the member doesn't manage is as good as missing. */
+    const find = Effect.fnUntraced(function* (agentId: string) {
+      const member = yield* currentMember;
       const agent = yield* agents.get(agentId);
-      if (agent === null || !canSee(agent, actor.id)) return yield* new NotFound();
+      if (agent === null || !canManage(agent, member)) return yield* new NotFound();
       return agent;
     });
-    const findEditable = Effect.fnUntraced(function* (agentId: string) {
-      const actor = yield* CurrentActor;
-      const agent = yield* findVisible(agentId);
-      if (isBuiltIn(agent)) return yield* new Refused({ reason: "built_in" });
-      if (!canEdit(agent, actor)) return yield* new NotFound();
-      return agent;
-    });
+    const findCustom = (agentId: string) =>
+      find(agentId).pipe(
+        Effect.filterOrFail(
+          (agent) => !isBuiltIn(agent),
+          () => new Refused({ reason: "built_in" }),
+        ),
+      );
     const models = yield* httpClient.get(MODELS_URL).pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap(decodeModels),
@@ -109,9 +93,9 @@ export const layer = Agents.middleware(Authorization).toLayer(
     return Agents.of({
       "agents.list": () =>
         Effect.gen(function* () {
-          const actor = yield* CurrentActor;
+          const member = yield* currentMember;
           return (yield* agents.list)
-            .filter((agent) => canSee(agent, actor.id))
+            .filter((agent) => canUse(agent, member.userId) || canManage(agent, member))
             .map((agent) => Struct.pick(agent, Struct.keys(AgentSummary.fields)));
         }),
       "agents.listModels": () =>
@@ -119,10 +103,10 @@ export const layer = Agents.middleware(Authorization).toLayer(
           Effect.map((models) => ({ models, reason: null })),
           Effect.orElseSucceed(() => ({ models: [], reason: "OpenCode Go did not answer." })),
         ),
-      "agents.get": ({ agentId }) => findVisible(agentId),
+      "agents.get": ({ agentId }) => find(agentId),
       "agents.archive": ({ agentId }) =>
         Effect.gen(function* () {
-          const agent = yield* findEditable(agentId);
+          const agent = yield* findCustom(agentId);
           if (agent.status === "archived") return agent;
           // An agent that a step of some workflow version reaches, through an automation that
           // isn't archived, stays active. Checked in the archive's own transaction.
@@ -133,17 +117,8 @@ export const layer = Agents.middleware(Authorization).toLayer(
                 if ((yield* workflows.listAttaching(automation.id)).length > 0)
                   return yield* new Refused({ reason: "attached_to_workflow" });
               }
-              const refusal = lastAdminRefusal(yield* allActors, {
-                id: current.id,
-                role: current.role,
-                isActive: current.status === "active",
-              });
+              const refusal = lastAdminRefusal(yield* users.list, yield* agents.list, current.id);
               if (refusal !== null) return yield* new Refused({ reason: refusal });
-              yield* workflowService.memberDeactivated(current.id).pipe(
-                Effect.catchTags({
-                  UserRefused: () => new Refused({ reason: "last_project_admin" }),
-                }),
-              );
               return { ...current, status: "archived" as const, updatedAt: yield* DateTime.now };
             }),
           );
@@ -168,9 +143,9 @@ export const layer = Agents.middleware(Authorization).toLayer(
         }),
       "agents.publish": ({ agentId }) =>
         Effect.gen(function* () {
-          const actor = yield* CurrentActor;
-          const chatId = Option.getOrNull(yield* Effect.serviceOption(CurrentChat));
-          const agent = yield* findEditable(agentId);
+          const { id } = yield* CurrentActor;
+          const agent = yield* agents.get(agentId);
+          if (agent === null || agent.creatorUserId !== id) return yield* new NotFound();
           // The log entry commits with the publication it records.
           const published = yield* agents
             .modify(
@@ -180,8 +155,8 @@ export const layer = Agents.middleware(Authorization).toLayer(
                 const now = yield* DateTime.now;
                 yield* commandLog.append({
                   command: "agents.publish",
-                  actorId: actor.id,
-                  chatId,
+                  actorId: id,
+                  chatId: null,
                   details: { agentId: current.id },
                   createdAt: now,
                 });
@@ -193,34 +168,25 @@ export const layer = Agents.middleware(Authorization).toLayer(
         }),
       "agents.update": ({ agentId, ...draft }) =>
         Effect.gen(function* () {
-          const agent = yield* findEditable(agentId);
+          const agent = yield* findCustom(agentId);
           if (draft.model !== agent.model) yield* requireOfferedModel(draft.model);
           yield* requireSkills(draft.skills);
           yield* requireCapabilities(draft.capabilities);
           return yield* save({ ...agent, ...draft, updatedAt: yield* DateTime.now });
         }),
       "agents.changeRole": ({ agentId, role }) =>
-        agents
-          .modify(
+        Effect.gen(function* () {
+          const changed = yield* agents.modify(
             agentId,
             Effect.fnUntraced(function* (current) {
-              if (current.status !== "active") return yield* new Refused({ reason: "archived" });
               if (current.role === role) return current;
-              const refusal = lastAdminRefusal(yield* allActors, {
-                id: current.id,
-                role: current.role,
-                isActive: true,
-              });
+              const refusal = lastAdminRefusal(yield* users.list, yield* agents.list, current.id);
               if (refusal !== null) return yield* new Refused({ reason: refusal });
               return { ...current, role, updatedAt: yield* DateTime.now };
             }),
-          )
-          .pipe(
-            Effect.filterOrFail(
-              (updated): updated is Agent => updated !== null,
-              () => new NotFound(),
-            ),
-          ),
+          );
+          return changed ?? (yield* new NotFound());
+        }),
     });
   }),
 );

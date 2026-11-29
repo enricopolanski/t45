@@ -1,13 +1,10 @@
 import {
   AccessDenied,
+  AdminOnly as AdminOnlyMiddleware,
   Authorization as AuthorizationMiddleware,
   CurrentActor,
-  CurrentChat,
-  CurrentSession,
-  RequiredPermission,
 } from "@t45/contracts/auth/Authorization";
-import { hasPermission, permissionsOf } from "@t45/contracts/models/Permission";
-import * as Context from "effect/Context";
+import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -15,23 +12,18 @@ import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Cookies from "effect/http/Cookies";
 import * as Headers from "effect/http/Headers";
-import type * as Rpc from "effect/rpc/Rpc";
 import { RpcSchema } from "effect/rpc";
 
+import { AgentRepository } from "../agents/AgentRepository.ts";
 import { UserService } from "../org/UserService.ts";
-import { makeBearerActor } from "./AccessTokens.ts";
-import { SESSION_COOKIE_NAME } from "./http.ts";
+import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
+
+/** What an execution token reaches; each operation checks what the agent may do with it. */
+const isAgentOperation = (tag: string) =>
+  tag.startsWith("workflows.") || tag === "chats.report" || CollectionOperations.requests.has(tag);
 
 const denied = new AccessDenied({ message: "Only active members can use this server." });
-const forbidden = new AccessDenied({ message: "You don't have permission to do that." });
 const signedOut = new AccessDenied({ message: "This session was signed out." });
-
-export const checkPermission = (rpc: Rpc.AnyWithProps, actor: CurrentActor["Service"]) => {
-  const required = Context.getOption(rpc.annotations, RequiredPermission);
-  return Option.isSome(required) && hasPermission(actor, required.value)
-    ? Effect.void
-    : Effect.fail(forbidden);
-};
 
 export const Authorization = {
   layer: Layer.effect(
@@ -39,8 +31,9 @@ export const Authorization = {
     Effect.gen(function* () {
       const sessions = yield* UserService;
       const bearerActor = yield* makeBearerActor;
-      const authenticateSession = (headers: Headers.Headers) =>
+      const authenticate = (headers: Headers.Headers) =>
         Effect.gen(function* () {
+          // TODO: Why is this defaulted to an empty string?
           const cookie = Option.getOrElse(Headers.get(headers, "cookie"), () => "");
           const token = Cookies.parseHeader(cookie)[SESSION_COOKIE_NAME];
           if (token === undefined) return yield* denied;
@@ -50,21 +43,18 @@ export const Authorization = {
             }),
           );
           if (session.state !== "active") return yield* denied;
-          return {
-            sessionId: session.sessionId,
-            actor: { id: session.userId, permissions: permissionsOf(session.role) },
-          };
+          return { id: session.userId, role: session.role, sessionId: session.sessionId };
         });
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
         if (headers.authorization !== undefined) {
           if (RpcSchema.isStreamSchema(rpc.successSchema)) return Effect.fail(denied);
           return bearerActor(headers.authorization).pipe(
             Effect.filterOrFail(Predicate.isNotNull, () => denied),
-            Effect.tap(({ actor }) => checkPermission(rpc, actor)),
-            Effect.flatMap(({ chatId, actor }) => {
-              const acting = Effect.provideService(effect, CurrentActor, actor);
-              return chatId === null ? acting : Effect.provideService(acting, CurrentChat, chatId);
-            }),
+            Effect.filterOrFail(
+              (actor) => !("chatId" in actor) || isAgentOperation(rpc._tag),
+              () => denied,
+            ),
+            Effect.flatMap((actor) => Effect.provideService(effect, CurrentActor, actor)),
           );
         }
         return RpcSchema.isStreamSchema(rpc.successSchema)
@@ -72,30 +62,43 @@ export const Authorization = {
               // Held streams keep their initial authorization; subscribe before authenticating
               // so a concurrent revocation cannot be missed.
               const revoked = yield* sessions.subscribeRevocations;
-              const { sessionId, actor } = yield* authenticateSession(headers);
-              yield* checkPermission(rpc, actor);
+              const currentUser = yield* authenticate(headers);
               const revocation = PubSub.take(revoked).pipe(
-                Effect.repeat({ until: (id) => id === sessionId }),
+                Effect.repeat({ until: (sessionId) => sessionId === currentUser.sessionId }),
                 Effect.andThen(Effect.fail(signedOut)),
               );
               return yield* Effect.raceFirst(
-                effect.pipe(
-                  Effect.provideService(CurrentActor, actor),
-                  Effect.provideService(CurrentSession, sessionId),
-                ),
+                effect.pipe(Effect.provideService(CurrentActor, currentUser)),
                 revocation,
               );
             })
-          : authenticateSession(headers).pipe(
-              Effect.tap(({ actor }) => checkPermission(rpc, actor)),
-              Effect.flatMap(({ sessionId, actor }) =>
-                effect.pipe(
-                  Effect.provideService(CurrentActor, actor),
-                  Effect.provideService(CurrentSession, sessionId),
-                ),
+          : authenticate(headers).pipe(
+              Effect.flatMap((currentUser) =>
+                effect.pipe(Effect.provideService(CurrentActor, currentUser)),
               ),
             );
       });
     }),
+  ),
+};
+
+/** The current actor when it is a person; an agent, however it signed in, is refused. */
+export const CurrentUser = Effect.gen(function* () {
+  const actor = yield* CurrentActor;
+  if ((yield* (yield* AgentRepository).get(actor.id)) !== null)
+    return yield* new AccessDenied({ message: "This operation requires a member." });
+  return actor;
+});
+
+export const AdminOnly = {
+  layer: Layer.succeed(
+    AdminOnlyMiddleware,
+    AdminOnlyMiddleware.of((effect) =>
+      Effect.flatMap(CurrentActor, (currentUser) =>
+        currentUser.role === "admin"
+          ? effect
+          : Effect.fail(new AccessDenied({ message: "Only admins can do that." })),
+      ),
+    ),
   ),
 };
