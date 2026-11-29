@@ -638,7 +638,6 @@ export function ReadOnlyStepFieldCard({
   readonly reviews: ReadonlyArray<ReadOnlyRecordReview>;
   readonly defaultOpen: boolean;
 }) {
-  const t = useTranslation();
   if (fields.length === 0) return null;
   const shown = fields.filter((field) => {
     const review = reviews.find(({ group }) => group === field);
@@ -651,21 +650,21 @@ export function ReadOnlyStepFieldCard({
     <CardFold title={title} defaultOpen={defaultOpen}>
       <ReadOnlyStepFields
         fields={shown}
+        // Only confirmed records show a status; with none confirmed there's no status column.
         recordStatus={(field) => {
-          const linked = reviews.filter(({ records }) => records === field);
+          const linked = reviews.filter(
+            ({ records, entries }) =>
+              records === field && entries.some(({ isConfirmed }) => isConfirmed),
+          );
           if (linked.length === 0) return undefined;
           return (record) =>
-            linked.map(({ group, entries }) => {
-              const entry = entries.find(({ recordKey }) => record.key === recordKey);
-              if (entry === undefined) return null;
-              return entry.isConfirmed ? (
+            linked.map(({ group, entries }) =>
+              entries.some(
+                ({ recordKey, isConfirmed }) => isConfirmed && recordKey === record.key,
+              ) ? (
                 <ConfirmedRecord key={group.key} />
-              ) : (
-                <span key={group.key} className="text-muted-foreground">
-                  {t("Unconfirmed")}
-                </span>
-              );
-            });
+              ) : null,
+            );
         }}
         recordReviewFields={(field, record) =>
           reviews.flatMap(({ group, records, entries, recordKeyFieldId }) => {
