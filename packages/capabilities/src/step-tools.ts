@@ -63,7 +63,7 @@ serve({
     rpcTool(
       "comment",
       "workflows.commentOnStep",
-      "Post a Markdown comment on your step: a question or your result. Use short paragraphs separated by blank lines, lists and labelled source links, with real newlines in the saved text, not literal backslash-n sequences. Do not wrap the comment in a code fence. Use progress_report for progress updates.",
+      "Post a Markdown comment on your step: a question or your result. Use short paragraphs separated by blank lines, lists and labelled source links, with real newlines in the saved text, not literal backslash-n sequences. Do not wrap the comment in a code fence, and do not use it for progress updates.",
       step,
     ),
     {

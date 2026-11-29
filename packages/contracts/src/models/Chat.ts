@@ -26,8 +26,17 @@ export type InputId = typeof InputId.Type;
 export const ChatStatus = Schema.Literals(["running", "failed", "interrupted"]);
 export type ChatStatus = typeof ChatStatus.Type;
 
+/** A progress line in the languages besides English that T45 speaks. */
+export const ReportTranslations = Schema.Struct({
+  de: TrimmedNonEmptyString,
+  it: TrimmedNonEmptyString,
+});
+
 export const Report = Schema.Struct({
+  /** In English, or in the agent's words when it reported itself. */
   message: TrimmedNonEmptyString,
+  /** Present when the run's summarizer wrote it. */
+  translations: Schema.optionalKey(ReportTranslations),
   at: Schema.DateTimeUtcFromString,
 });
 export type Report = typeof Report.Type;

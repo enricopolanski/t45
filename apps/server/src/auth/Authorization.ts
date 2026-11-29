@@ -20,7 +20,10 @@ import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
 
 /** What an execution token reaches; each operation checks what the agent may do with it. */
 const isAgentOperation = (tag: string) =>
-  tag.startsWith("workflows.") || tag === "chats.report" || CollectionOperations.requests.has(tag);
+  tag.startsWith("workflows.") ||
+  tag === "chats.report" ||
+  tag === "chats.writeRunReport" ||
+  CollectionOperations.requests.has(tag);
 
 const denied = new AccessDenied({ message: "Only active members can use this server." });
 const signedOut = new AccessDenied({ message: "This session was signed out." });

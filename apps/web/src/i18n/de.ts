@@ -1,6 +1,7 @@
 export const de = {
   "Item sections": "Ticketbereiche",
   Progress: "Fortschritt",
+  Report: "Bericht",
   Data: "Daten",
   "{0} automations": "{0}: Automatisierungen",
   "Started {0}": "Gestartet {0}",
@@ -253,6 +254,10 @@ export const de = {
   "Automation is incomplete": "Automatisierung ist unvollständig",
   Automations: "Automatisierungen",
   "Available in Chat": "Im Chat verfügbar",
+  Summarizer: "Zusammenfasser",
+  "A second agent follows each run and tells people in plain words what this agent is doing, so this agent doesn't report its progress itself.":
+    "Ein zweiter Agent begleitet jeden Lauf und erklärt in einfachen Worten, was dieser Agent gerade tut, sodass dieser Agent seinen Fortschritt nicht selbst meldet.",
+  "Summarize runs": "Läufe zusammenfassen",
   "Awaiting approval": "Wartet auf Genehmigung",
   Back: "Zurück",
   Badges: "Abzeichen",

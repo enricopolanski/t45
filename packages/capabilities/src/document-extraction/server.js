@@ -7,14 +7,25 @@ import * as NodeUtil from "node:util";
 
 const run = NodeUtil.promisify(NodeChildProcess.execFile);
 const pdfImageDirectory = "/work/.t45-document-pages";
-/** Reading answers with what the documents state and has no tools; extraction saves records. */
+/**
+ * Reading answers with what the documents state and has no tools; saving records what a reading
+ * run answered, from its prompt alone; extraction does both in one run.
+ */
 const isReading = process.env.T45_DOCUMENT_MODE === "read";
+const isSaving = process.env.T45_DOCUMENT_MODE === "save";
 /** The only tools an extraction uses: reading categories, then saving once. */
 const EXTRACTION_TOOLS = new Set([
   "extraction_categories",
   "extraction_category_schema",
   "extraction_save_records",
 ]);
+/** What a run that saves keeps besides them, also once it saved: its run's report and progress. */
+const RUN_TOOLS = new Set(["run_write_report", "progress_report"]);
+/** The working folder's reference files, which every run but a reading one gets in its prompt. */
+const isReferenceFile = (entry) =>
+  entry.isFile() &&
+  /\.(?:json|md|txt|csv)$/iu.test(entry.name) &&
+  !["AGENTS.md", "opencode.json", "extraction-settings.json"].includes(entry.name);
 
 const uniqueImages = async (images) => {
   const digests = await Promise.all(
@@ -120,9 +131,26 @@ export default {
   id: "t45-document-extraction",
   async setup(ctx) {
     await ctx.session.hook("prompt", async ({ metadata, prompt }) => {
+      // Only the chat's own inputs carry T45's metadata; the run's summarizer prompts without it.
+      if (metadata?.t45 === undefined) return;
       const attachments = (metadata?.t45?.attachments ?? []).filter(({ id }) =>
         /^[a-f0-9-]{36}\.[a-z0-9]{1,10}$/u.test(id),
       );
+      if (isSaving) {
+        // The documents were read before: only their IDs, the fields and the references come along.
+        const [entries, schema] = await Promise.all([
+          NodeFSP.readdir(".", { withFileTypes: true }),
+          run("node", ["/opt/t45/extraction-tools.mjs", "--schema"]),
+        ]);
+        prompt.text = [
+          prompt.text,
+          `Extraction fields by ID, as extraction_save_records takes them in values and review:\n${schema.stdout}`,
+          `Source attachment IDs:\n${attachments.map(({ name, id }) => `${name}: ${id}`).join("\n")}`,
+          "The reference files are attached to this message.",
+        ].join("\n\n");
+        prompt.files = await Promise.all(entries.filter(isReferenceFile).map(attachReference));
+        return;
+      }
       const pdfs = attachments.filter(
         ({ mimeType, name }) => mimeType === "application/pdf" || /\.pdf$/iu.test(name),
       );
@@ -143,16 +171,7 @@ export default {
       const sheetTexts = sheets.flat().map(({ text }) => text);
       const [images, references] = await Promise.all([
         uniqueImages(documents.flatMap(({ images }) => images)),
-        Promise.all(
-          entries
-            .filter(
-              (entry) =>
-                entry.isFile() &&
-                /\.(?:json|md|txt|csv)$/iu.test(entry.name) &&
-                !["AGENTS.md", "opencode.json", "extraction-settings.json"].includes(entry.name),
-            )
-            .map(attachReference),
-        ),
+        Promise.all(entries.filter(isReferenceFile).map(attachReference)),
       ]);
       const material = [...pages, ...images];
       const sources = `Source attachment IDs:\n${[...pdfs, ...spreadsheets].map(({ name, id }) => `${name}: ${id}`).join("\n")}`;
@@ -183,7 +202,8 @@ export default {
         () => false,
       );
       for (const name of Object.keys(tools)) {
-        if (isReading || isSaved || !EXTRACTION_TOOLS.has(name)) delete tools[name];
+        const isExtracting = !isReading && !isSaved && EXTRACTION_TOOLS.has(name);
+        if (!isExtracting && !(!isReading && RUN_TOOLS.has(name))) delete tools[name];
       }
     });
   },

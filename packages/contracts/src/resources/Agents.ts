@@ -10,8 +10,8 @@ import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
 
 class SaveAgentRequest extends Schema.Opaque<SaveAgentRequest>()(
-  Schema.Struct(
-    Struct.pick(Agent.fields, [
+  Schema.Struct({
+    ...Struct.pick(Agent.fields, [
       "name",
       "instructions",
       "model",
@@ -21,7 +21,9 @@ class SaveAgentRequest extends Schema.Opaque<SaveAgentRequest>()(
       "permissions",
       "isConversational",
     ]),
-  ),
+    /** Off when a new agent leaves it out; unchanged when an update does. */
+    hasSummarizer: Schema.optionalKey(Agent.fields.hasSummarizer),
+  }),
 ) {}
 
 export class AgentModels extends Schema.Opaque<AgentModels>()(

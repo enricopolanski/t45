@@ -53,6 +53,7 @@ export const layer = Layer.effectDiscard(
         const existing = yield* agents.get(preset.id);
         yield* agents.save({
           ...preset,
+          hasSummarizer: existing?.hasSummarizer ?? false,
           role: existing?.role ?? "member",
           creatorUserId: null,
           isPublished: true,

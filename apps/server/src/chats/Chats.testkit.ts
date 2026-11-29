@@ -62,6 +62,7 @@ const seedPresets = Effect.gen(function* () {
   for (const preset of presets) {
     yield* agents.save({
       ...preset,
+      hasSummarizer: false,
       creatorUserId: null,
       isPublished: true,
       status: "active",

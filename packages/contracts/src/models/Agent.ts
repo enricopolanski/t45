@@ -47,6 +47,11 @@ export class Agent extends Schema.Opaque<Agent>()(
       network: Schema.Literals(["provider", "open"]),
     }),
     isConversational: Schema.Boolean,
+    /**
+     * A summarizer follows each run and tells people, in plain words and in every language T45
+     * speaks, what the agent is doing; the agent itself never reports its progress.
+     */
+    hasSummarizer: Schema.Boolean,
     /** Who made it; null for the agents T45 ships. */
     creatorUserId: Schema.NullOr(StringId),
     /** A new agent is private to its creator. Publishing shares it with everyone, for good. */

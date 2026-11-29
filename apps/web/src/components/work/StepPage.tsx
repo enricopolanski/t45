@@ -47,7 +47,8 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { ErrorText } from "../ui/error-text";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
-import { ProgressReport } from "../ProgressReport";
+import { MarkdownText } from "../markdown/MarkdownText";
+import { ProgressReport, useReportText } from "../ProgressReport";
 import { ActorName } from "./ActorAvatar";
 import { AssigneePicker } from "./AssigneePicker";
 import { CardFold } from "./CardFold";
@@ -421,7 +422,7 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
             ) : null}
             {error && <ErrorText text={error} />}
             <TabsPanel value="progress">
-              <StepRunTimeline view={view} />
+              <StepProgress view={view} />
             </TabsPanel>
             {/* Kept mounted, so the fields keep their state while the Progress tab shows. */}
             <TabsPanel value="data" keepMounted>
@@ -650,9 +651,41 @@ function useStepRuns(view: StepView) {
   return { runs, titleOf, titlesError: titles.error };
 }
 
+/** The report the step's newest run to write one left, once no run is going; the runs until then. */
+function StepProgress({ view }: { readonly view: StepView }) {
+  const t = useTranslation();
+  const now = useNowMinute();
+  const { runs, titleOf } = useStepRuns(view);
+  const reported = runs.find((run) => run.report !== null);
+  if (
+    reported === undefined ||
+    reported.report === null ||
+    runs.some((run) => run.status === "running")
+  )
+    return <StepRunTimeline view={view} />;
+  return (
+    <section aria-label={t("Report")} className="card flex flex-col gap-3.5 px-5 py-4.5 text-sm">
+      <h3 className="font-semibold text-foreground/80">{t("Report")}</h3>
+      <MarkdownText text={reported.report} />
+      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span>{titleOf(reported.automation.id, reported.phase)}</span>
+        <Link
+          to="/my-work/$stepId/runs/$chatId"
+          params={{ stepId: view.step.id, chatId: reported.chatId }}
+          className="hover:text-foreground hover:underline"
+        >
+          #{reported.number}
+        </Link>
+        {formatRelativeTimeLabel(reported.endedAt ?? reported.startedAt, now)}
+      </p>
+    </section>
+  );
+}
+
 /** The step's automation runs, oldest first, one under another: how each went and what it reported. */
 function StepRunTimeline({ view }: { readonly view: StepView }) {
   const t = useTranslation();
+  const reportText = useReportText();
   const now = useNowMinute();
   const { runs, titleOf } = useStepRuns(view);
   const name = stepNameParts.exec(view.definition.name);
@@ -702,8 +735,10 @@ function StepRunTimeline({ view }: { readonly view: StepView }) {
                       </span>
                     </p>
                   )}
-                  {run.endedAt !== null && run.latestReport !== null && (
-                    <p className="wrap-break-word text-foreground/80">{run.latestReport.message}</p>
+                  {run.latestReport !== null && (
+                    <p className="wrap-break-word text-foreground/80">
+                      {reportText(run.latestReport)}
+                    </p>
                   )}
                 </div>
               </li>
@@ -726,6 +761,7 @@ function StepAutomations({
   readonly act: StepAct;
 }) {
   const t = useTranslation();
+  const reportText = useReportText();
   const { runs, titleOf, titlesError } = useStepRuns(view);
   const now = useNowMinute();
   const runnable = view.automations.filter((automation) => automation.runLabel !== null);
@@ -822,7 +858,7 @@ function StepAutomations({
                 <div className="flex flex-col gap-1 text-xs text-muted-foreground">
                   {run.status !== "running" && run.latestReport !== null && (
                     <p className="pl-6 wrap-break-word text-foreground">
-                      {run.latestReport.message}
+                      {reportText(run.latestReport)}
                     </p>
                   )}
                   <RunDetail Icon={CalendarIcon}>

@@ -207,6 +207,7 @@ function AgentForm({
   const navigate = useNavigate();
   const [files, setFiles] = useState(() => fileRows(agent?.files ?? {}));
   const [isConversational, setIsConversational] = useState(agent?.isConversational ?? false);
+  const [hasSummarizer, setHasSummarizer] = useState(agent?.hasSummarizer ?? false);
   const [error, setError] = useState<string | null>(null);
   const [busy, startTransition] = useTransition();
   return (
@@ -234,6 +235,7 @@ function AgentForm({
                   network: form.get("network") === "open" ? "open" : "provider",
                 },
                 isConversational: form.has("isConversational"),
+                hasSummarizer: form.has("hasSummarizer"),
               });
               await navigate({ to: "/settings/agents" });
             } catch (cause) {
@@ -300,6 +302,24 @@ function AgentForm({
               aria-label={t("Available in Chat")}
               checked={isConversational}
               onCheckedChange={setIsConversational}
+              disabled={busy}
+            />
+          </label>
+        </Section>
+        <Section
+          title={t("Summarizer")}
+          description={t(
+            "A second agent follows each run and tells people in plain words what this agent is doing, so this agent doesn't report its progress itself.",
+          )}
+          card
+        >
+          <label className="flex items-center justify-between gap-3 text-sm">
+            {t("Summarize runs")}
+            <Switch
+              name="hasSummarizer"
+              aria-label={t("Summarize runs")}
+              checked={hasSummarizer}
+              onCheckedChange={setHasSummarizer}
               disabled={busy}
             />
           </label>

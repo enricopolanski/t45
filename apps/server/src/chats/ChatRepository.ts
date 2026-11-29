@@ -17,6 +17,7 @@ import {
 import { ChatSummary } from "@t45/contracts/resources/Chats";
 import { isSettled } from "@t45/contracts/resources/Runner";
 import type { Agent } from "@t45/contracts/models/Agent";
+import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import {
   Chat,
   type ChatId,
@@ -66,6 +67,7 @@ const decodeAutomatedRowsWithUsage = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({
       ...AutomatedRow.fields,
+      report: Schema.NullOr(Schema.String),
       usage: Schema.fromJsonString(
         Schema.Struct(Struct.pick(Session.Info.fields, ["cost", "tokens"])),
       ),
@@ -116,10 +118,13 @@ const makeOrigins = Effect.gen(function* () {
         Effect.asVoid,
         Effect.orDie,
       ),
-    /** A step's automation runs, oldest first, with what each used. */
+    /** A step's automation runs, oldest first, with what each used and the report it wrote. */
     listByTrigger: (reference: { readonly ticketId: string; readonly stepId: string }) =>
-      sql`SELECT ${runColumns}, ${sql.literal(USAGE)} AS usage
+      sql`SELECT ${runColumns}, ${sql.literal(USAGE)} AS usage,
+          json_extract(r.field_values, ${`$.${RUN_REPORTS.contentFieldId}`}) AS report
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
+        LEFT JOIN collection_records r
+          ON r.collection_id = ${RUN_REPORTS.collectionId} AND r.key = o.chat_id
         WHERE o.trigger IS NOT NULL
           AND json_extract(o.trigger, '$.ticketId') = ${reference.ticketId}
           AND json_extract(o.trigger, '$.stepId') = ${reference.stepId}

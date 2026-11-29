@@ -7,13 +7,17 @@ import { Workflow, WorkflowVersion } from "../models/Workflow.ts";
  */
 export const WORKFLOW_DRAFT_TOOL_NAME = "workflows_draft";
 
-/** The supplied reporting capability is included in every execution. */
+/** The supplied reporting capability is included in every execution of an agent without a summarizer. */
 export const REPORTING_CAPABILITY_ID = "progress-reporting";
+/** The supplied capability that writes a run's report is included in every execution. */
+export const RUN_REPORTING_CAPABILITY_ID = "run-reporting";
 
 /** The capability whose tools read and write collections' records. */
 export const COLLECTIONS_CAPABILITY_ID = "collections";
 /** Saves the articles another run read; its tools read and save collection records too. */
 export const EXTRACTION_SAVING_CAPABILITY_ID = "extraction-saving";
+/** Reads the documents and saves their articles in one run, with the same tools. */
+export const DOCUMENT_EXTRACTION_CAPABILITY_ID = "document-extraction";
 /** Lets an automation finish the workflow step it is running on. */
 export const STEP_COMPLETION_CAPABILITY_ID = "step-completion";
 

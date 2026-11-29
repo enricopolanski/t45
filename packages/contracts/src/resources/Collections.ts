@@ -137,6 +137,15 @@ export const CollectionOperations = RpcGroup.make(
     success: CollectionRecordView,
     error: CollectionErrors,
   }),
+  /** Saves records as saveRecord does, in one call: all of them, or none when one is refused. */
+  Rpc.make("saveRecords", {
+    payload: {
+      collectionId: StringId,
+      records: Schema.Array(FieldValues).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+    },
+    success: Schema.Array(CollectionRecordView),
+    error: CollectionErrors,
+  }),
   /** Removes the record, refused while another collection's record links it. */
   Rpc.make("deleteRecord", {
     payload: {

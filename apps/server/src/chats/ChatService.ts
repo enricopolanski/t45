@@ -2,6 +2,7 @@ import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
 import { canChatWithMembers, canUse, type Agent } from "@t45/contracts/models/Agent";
 import { limitRefusal } from "@t45/contracts/models/Attachment";
+import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import {
   ChatId,
   InputId,
@@ -38,6 +39,7 @@ import { makeAccess as makeProjectAccess } from "../workflows/ProjectAssistant.t
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
 import * as AgentRepository from "../agents/AgentRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import * as AttachmentRepository from "../attachments/AttachmentRepository.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
 import * as ChatEvents from "./ChatEvents.ts";
@@ -139,6 +141,7 @@ const make = Effect.gen(function* () {
   const runner = yield* RunnerService;
   const agents = yield* AgentRepository.AgentRepository;
   const capabilities = yield* CapabilityRepository;
+  const records = yield* CollectionRecordRepository;
   const requiresProject = (agent: Agent) =>
     capabilities
       .listForAgent(agent.id)
@@ -378,6 +381,20 @@ const make = Effect.gen(function* () {
     report: Effect.fnUntraced(function* (chatId: ChatId, message: string) {
       const saved = yield* repository.appendReport(chatId, { message, at: yield* DateTime.now });
       if (!saved) return yield* refuse("not_running");
+      yield* sql.afterCommit(publish(chatId, "chat"));
+    }, transaction),
+    /** Saves a running chat's report of its run, replacing the one it wrote before. */
+    writeRunReport: Effect.fnUntraced(function* (chatId: ChatId, content: string) {
+      if ((yield* repository.get(chatId))?.status !== "running")
+        return yield* refuse("not_running");
+      const now = yield* DateTime.now;
+      yield* records.save({
+        collectionId: RUN_REPORTS.collectionId,
+        key: chatId,
+        values: { [RUN_REPORTS.runIdFieldId]: chatId, [RUN_REPORTS.contentFieldId]: content },
+        createdAt: now,
+        updatedAt: now,
+      });
       yield* sql.afterCommit(publish(chatId, "chat"));
     }, transaction),
     startAutomation: Effect.fnUntraced(function* (
