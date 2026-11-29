@@ -3,6 +3,7 @@ import type { Message } from "./de";
 export const it = {
   "Item sections": "Sezioni del ticket",
   Progress: "Avanzamento",
+  Report: "Resoconto",
   Data: "Dati",
   "{0} automations": "{0}: automazioni",
   "Started {0}": "Avviata {0}",
@@ -255,6 +256,10 @@ export const it = {
   "Automation is incomplete": "L’automazione è incompleta",
   Automations: "Automazioni",
   "Available in Chat": "Disponibile in chat",
+  Summarizer: "Riassuntore",
+  "A second agent follows each run and tells people in plain words what this agent is doing, so this agent doesn't report its progress itself.":
+    "Un secondo agente segue ogni esecuzione e spiega a parole semplici cosa sta facendo questo agente, così questo agente non deve comunicare da sé i propri progressi.",
+  "Summarize runs": "Riassumi le esecuzioni",
   "Awaiting approval": "In attesa di approvazione",
   Back: "Indietro",
   Badges: "Badge",

@@ -10,6 +10,7 @@ import * as Struct from "effect/Struct";
 import { Agent, AGENT_SETUP_PATHS } from "../models/Agent.ts";
 import { ATTACHMENT_MAX_FILE_BYTES } from "../models/Attachment.ts";
 import { Capability } from "../models/Capability.ts";
+import { ReportTranslations } from "../models/Chat.ts";
 import { FilesByPath, TrimmedNonEmptyString } from "../models/primitives.ts";
 import { SkillSetup } from "../models/Skill.ts";
 
@@ -49,6 +50,11 @@ export const ExecutionRequest = Schema.Struct({
   toolToken: Schema.Redacted(Schema.String),
   rootId: Session.ID,
   title: Schema.String,
+  /**
+   * When the agent has a summarizer, what the run is for as people read it, such as its step's
+   * description and instructions; null without one.
+   */
+  summarizerGoal: Schema.NullOr(Schema.String),
   allowQuestions: Schema.Boolean,
   /** The disk the last finished execution left, conversation included; null for a new chat. */
   disk: Schema.NullOr(Schema.Uint8Array),
@@ -103,6 +109,11 @@ export const ExecutionUpdate = Schema.Union([
     delta: Schema.String,
   }),
   Schema.TaggedStruct("questions", { forms: Schema.Array(Form.Info) }),
+  /** What the summarizer says the agent is doing now, in English and translated. */
+  Schema.TaggedStruct("progress", {
+    message: TrimmedNonEmptyString,
+    translations: ReportTranslations,
+  }),
   /** Keeps the call's connection from going idle while the agent waits. */
   Schema.TaggedStruct("heartbeat", {}),
   /**

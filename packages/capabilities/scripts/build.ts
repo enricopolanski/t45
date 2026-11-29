@@ -13,7 +13,7 @@ import { stepCompletion } from "../src/step-completion.ts";
 import { projectOperations } from "../src/projects.ts";
 import { agents } from "../src/agents.ts";
 import { webBrowser } from "../src/browser.ts";
-import { progressReporting } from "../src/reporting.ts";
+import { progressReporting, runReporting } from "../src/reporting.ts";
 import { collections } from "../src/collections.ts";
 import {
   documentExtraction,
@@ -23,6 +23,7 @@ import {
 
 const programs = [
   { name: "report-tools", definition: progressReporting },
+  { name: "run-report-tools", definition: runReporting },
   { name: "workflow-tools", definition: workflowDrafting },
   { name: "step-tools", definition: stepOperations },
   { name: "step-completion-tools", definition: stepCompletion },
@@ -37,7 +38,11 @@ const programs = [
     definition: documentReading,
     plugin: "document-extraction/server.js",
   },
-  { name: "extraction-tools", definition: extractionSaving },
+  {
+    name: "extraction-tools",
+    definition: extractionSaving,
+    plugin: "document-extraction/server.js",
+  },
   { name: "project-tools", definition: projectOperations },
   { name: "collection-tools", definition: collections },
   { name: "browser-open", definition: webBrowser },

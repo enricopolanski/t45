@@ -1,7 +1,12 @@
 import type { AttachmentId } from "@t45/contracts/models/Attachment";
 import { type Chat, type ChatId, type Input, titleOf } from "@t45/contracts/models/Chat";
 import { InputMetadata } from "@t45/contracts/resources/Chats";
-import { REPORTING_CAPABILITY_ID } from "@t45/contracts/resources/AgentTools";
+import {
+  REPORTING_CAPABILITY_ID,
+  RUN_REPORTING_CAPABILITY_ID,
+} from "@t45/contracts/resources/AgentTools";
+import type { ChatOrigin } from "@t45/contracts/models/ChatOrigin";
+import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
 import type { ExecutionRequest, ExecutionUpdate } from "@t45/contracts/resources/Runner";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
@@ -23,6 +28,8 @@ import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { OwnApi } from "../runner/OwnApi.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
+import { TicketRepository } from "../workflows/TicketRepository.ts";
+import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { ChatDisks } from "./ChatDisks.ts";
 import { ChatEvents } from "./ChatEvents.ts";
 import { inputMessageId, rootSessionId } from "./ChatIds.ts";
@@ -67,6 +74,8 @@ export const make = Effect.gen(function* () {
   const skills = yield* SkillRepository;
   const capabilities = yield* CapabilityRepository;
   const attachments = yield* AttachmentRepository;
+  const tickets = yield* TicketRepository;
+  const workflows = yield* WorkflowRepository;
   const scope = yield* Effect.scope;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
   const endHandler = yield* Deferred.make<(chatId: ChatId) => Effect.Effect<void>>();
@@ -133,15 +142,43 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.orDie);
 
+  /** What a summarizer is told a run is for: its step as people read it, or its chat's title. */
+  const summarizerGoalOf = Effect.fnUntraced(function* (chat: Chat, origin: ChatOrigin | null) {
+    const stepId =
+      origin?.kind === "automation" && origin.trigger.type === "step"
+        ? origin.trigger.stepId
+        : null;
+    const ticket = stepId === null ? null : yield* tickets.getByStepId(stepId);
+    const step = ticket === null ? null : stepInTicket(ticket, stepId);
+    const version =
+      ticket === null ? null : yield* workflows.versions.get(ticket.workflowVersionId);
+    const definition =
+      step === null || version === null ? null : findStep(version.steps, step.stepDefinitionId);
+    if (ticket === null || definition === null) return `Work titled "${titleOf(chat)}".`;
+    return [
+      `Item: ${ticket.title}`,
+      `Step: ${definition.step.name}`,
+      definition.step.summary,
+      definition.step.instructions,
+    ]
+      .filter((part) => part !== undefined && part !== "")
+      .join("\n\n");
+  });
+
   const requestOf = (chat: Chat, token: string) =>
     Effect.gen(function* () {
       const agent = (yield* agents.get(chat.agentId))!;
       const origin = yield* repository.origins.get(chat.id);
       const inputs = yield* repository.executionInputs(chat.id);
       const selected = [...(yield* capabilities.listForAgent(agent.id))];
-      const reporting = yield* capabilities.get(REPORTING_CAPABILITY_ID);
-      if (reporting !== null && !selected.some((capability) => capability.id === reporting.id)) {
-        selected.push(reporting);
+      // A summarizer reports for the agent, so the agent gets no reporting of its own.
+      const supplied = agent.hasSummarizer
+        ? [RUN_REPORTING_CAPABILITY_ID]
+        : [REPORTING_CAPABILITY_ID, RUN_REPORTING_CAPABILITY_ID];
+      for (const id of supplied) {
+        const capability = yield* capabilities.get(id);
+        if (capability !== null && !selected.some((each) => each.id === capability.id))
+          selected.push(capability);
       }
       const context: Record<string, string> = {
         serverUrl,
@@ -177,6 +214,7 @@ export const make = Effect.gen(function* () {
         toolToken: Redacted.make(token),
         rootId: rootSessionId(chat.id),
         title: titleOf(chat),
+        summarizerGoal: agent.hasSummarizer ? yield* summarizerGoalOf(chat, origin) : null,
         allowQuestions: origin?.kind === "conversation",
         disk: yield* disks.read(chat.id),
         files: yield* filesOf(
@@ -286,6 +324,12 @@ export const make = Effect.gen(function* () {
               .pipe(
                 Effect.flatMap((changed) => (changed ? publish(chatId, "questions") : Effect.void)),
               );
+          case "progress":
+            return Effect.gen(function* () {
+              const { message, translations } = event;
+              const report = { message, translations, at: yield* DateTime.now };
+              if (yield* repository.appendReport(chatId, report)) yield* publish(chatId, "chat");
+            });
           case "heartbeat":
             return Effect.void;
           case "serverRequest":

@@ -463,6 +463,8 @@ export const StepView = Schema.Struct({
           endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
           status: RunStatus,
           latestReport: Schema.NullOr(Report),
+          /** The Markdown recap it wrote of what it did and found, if it wrote one. */
+          report: Schema.NullOr(Schema.String),
           /** What it used so far. */
           ...Struct.pick(Session.Info.fields, ["cost", "tokens"]),
         }),

@@ -37,6 +37,7 @@ const Store = BuiltIns.layer.pipe(
       AgentRepository.layer,
       SkillRepository.layer,
       CapabilityRepository.layer,
+      CollectionRecordRepository.layer,
     ),
   ),
 );
@@ -57,9 +58,7 @@ const ChatServices = ChatService.layer.pipe(
 
 const Org = OrganizationRepository.layer.pipe(Layer.provideMerge(ChatServices));
 
-const Collections = CollectionService.layer.pipe(
-  Layer.provideMerge(Layer.mergeAll(CollectionRepository.layer, CollectionRecordRepository.layer)),
-);
+const Collections = CollectionService.layer.pipe(Layer.provideMerge(CollectionRepository.layer));
 
 /**
  * The services one T45 instance owns: session state, execution state and background jobs, on the

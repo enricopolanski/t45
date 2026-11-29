@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalFetch:off - Injected tools run as plain Node programs.
 import * as NodeReadline from "node:readline";
 import { Authorization } from "@t45/contracts/auth/Authorization";
-import { ReportProgress } from "@t45/contracts/resources/Chats";
+import { ReportProgress, WriteRunReport } from "@t45/contracts/resources/Chats";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import { Workflows } from "@t45/contracts/resources/Workflows";
 import * as Effect from "effect/Effect";
@@ -24,7 +24,7 @@ export const apiHeaders = {
 };
 export const apiUrl = (path: string) => new URL(path, process.env.T45_SERVER_URL).toString();
 const operations = Workflows.omit("workflows.watchStep", "workflows.watchStepPreview")
-  .add(ReportProgress)
+  .add(ReportProgress, WriteRunReport)
   .merge(CollectionOperations)
   .middleware(Authorization);
 const client = RpcClient.make(operations, { disableTracing: true, flatten: true });

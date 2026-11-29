@@ -226,6 +226,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
           const now = yield* DateTime.now;
           return yield* save({
             id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
+            hasSummarizer: false,
             ...draft,
             creatorUserId: (yield* CurrentActor).id,
             isPublished: false,

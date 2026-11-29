@@ -29,7 +29,7 @@ import { apiWatch, useApiQuery } from "../../state/rpc";
 import { useSession } from "../../state/session";
 import { stepViews } from "../../state/work";
 import { formatDurationLabel, formatRelativeTimeLabel } from "../../timestampFormat";
-import { ProgressReport } from "../ProgressReport";
+import { ProgressReport, useReportText } from "../ProgressReport";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -295,6 +295,7 @@ function AutomationRunRow({
   readonly number: number;
 }) {
   const t = useTranslation();
+  const reportText = useReportText();
   const now = useNowMinute();
   const { busy, act } = useAction();
   const title = runTitle(automation, run.phase);
@@ -346,7 +347,7 @@ function AutomationRunRow({
           <ProgressReport report={run.latestReport} isRunning />
         ) : (
           run.latestReport !== null && (
-            <p className="pl-6 text-xs wrap-break-word">{run.latestReport.message}</p>
+            <p className="pl-6 text-xs wrap-break-word">{reportText(run.latestReport)}</p>
           )
         )}
       </div>

@@ -26,6 +26,15 @@ export const layer = Chats.middleware(Authorization).toLayer(
             });
           yield* chats.report(actor.chatId, message);
         }),
+      "chats.writeRunReport": ({ content }) =>
+        Effect.gen(function* () {
+          const actor = yield* CurrentActor;
+          if (actor.chatId === undefined)
+            return yield* new AccessDenied({
+              message: "Only a running agent can write its run's report.",
+            });
+          yield* chats.writeRunReport(actor.chatId, content);
+        }),
       "chats.listTargets": () => Effect.flatMap(currentMember, chats.listTargets),
       "chats.watchList": () =>
         Stream.unwrap(Effect.map(currentMember, (member) => chats.subscribe(member))),

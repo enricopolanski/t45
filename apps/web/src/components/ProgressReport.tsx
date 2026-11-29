@@ -1,9 +1,16 @@
-import { useTranslation } from "~/i18n/locale";
+import { useLocale, useTranslation } from "~/i18n/locale";
 import type { Report } from "@t45/contracts/models/Chat";
 import * as DateTime from "effect/DateTime";
 
 import { useNowSecond } from "../hooks/useNowSecond";
 import { formatRelativeSecondsLabel, formatRelativeTimeLabel } from "../timestampFormat";
+
+/** A report's line in the viewer's language, when the run's summarizer translated it. */
+export function useReportText() {
+  const locale = useLocale();
+  return (report: Pick<Report, "message" | "translations">) =>
+    locale === "en" ? report.message : (report.translations?.[locale] ?? report.message);
+}
 
 export function ProgressReport({
   report,
@@ -14,6 +21,7 @@ export function ProgressReport({
 }) {
   const t = useTranslation();
   const now = useNowSecond();
+  const reportText = useReportText();
   if (report === null) return null;
   const updated = (
     <time dateTime={DateTime.formatIso(report.at)} className="text-muted-foreground">
@@ -31,13 +39,13 @@ export function ProgressReport({
             <span aria-hidden className="flex h-4 w-4 shrink-0 items-center justify-center">
               <span className="size-2 animate-breathe rounded-full bg-info" />
             </span>
-            <span className="min-w-0 wrap-break-word">{report.message}</span>
+            <span className="min-w-0 wrap-break-word">{reportText(report)}</span>
           </p>
           <p className="pl-6">{updated}</p>
         </>
       ) : (
         <>
-          <p className="wrap-break-word text-foreground">{report.message}</p>
+          <p className="wrap-break-word text-foreground">{reportText(report)}</p>
           {updated}
         </>
       )}

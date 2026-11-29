@@ -22,8 +22,10 @@ import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import { applyCapabilities, type AgentSetup } from "./AgentSetup.ts";
+import { isSummarizerSession, makeSummarizer } from "./Summarizer.ts";
 
 const createOpencodeClient = Effect.fnUntraced(function* (
   url: string,
@@ -165,6 +167,7 @@ const createOpencodeReader = (
   client: OpencodeClient,
   rootId: Session.ID,
   emit: (event: ExecutionUpdate) => Effect.Effect<void>,
+  isSummarizer: (sessionId: string) => boolean,
 ) => {
   /** The root and every session listed since. */
   const known = new Set<string>([rootId]);
@@ -182,10 +185,12 @@ const createOpencodeReader = (
   /** A VM is one chat's, so every session in it is the chat's. */
   const readSessionList = Effect.gen(function* () {
     // Without a cap on `limit`, one answer holds every session.
-    const { data: sessions } = yield* client.session.list({
+    const { data: listed } = yield* client.session.list({
       order: "asc",
       limit: Number.MAX_SAFE_INTEGER,
     });
+    // The summarizer's sessions are the runner's, not the chat's.
+    const sessions = listed.filter((info) => !isSummarizerSession(info));
     for (const info of sessions) known.add(info.id);
     yield* emit({ _tag: "sessions", sessions });
   });
@@ -254,7 +259,7 @@ const createOpencodeReader = (
    * background subagent reported.
    */
   const isDone = Effect.gen(function* () {
-    if (Object.keys(yield* client.session.active()).length > 0) return false;
+    if (Object.keys(yield* client.session.active()).some((id) => !isSummarizer(id))) return false;
     const shells = yield* client.shell.list({});
     if (shells.data.some((shell) => shell.status === "running")) return false;
     for (const sessionId of known) {
@@ -332,7 +337,27 @@ export const makeExecutions = Effect.gen(function* () {
 
     const eventsStream = opencodeClient.event.subscribe();
 
-    const reader = createOpencodeReader(opencodeClient, rootId, emit);
+    const model = Model.Ref.parse(request.agent.model);
+    // The summarizer writes one sentence at a time, without the agent's effort variant.
+    const summarizer =
+      request.summarizerGoal === null
+        ? null
+        : yield* makeSummarizer(
+            opencodeClient,
+            Struct.omit(model, ["variant"]),
+            request.summarizerGoal,
+            emit,
+          );
+    const isSummarizer = (sessionId: string) => summarizer?.isOwn(sessionId) ?? false;
+    const reader = createOpencodeReader(
+      opencodeClient,
+      rootId,
+      (event) =>
+        event._tag === "messages" && summarizer !== null
+          ? Effect.andThen(emit(event), summarizer.observe(event.messages))
+          : emit(event),
+      isSummarizer,
+    );
     let pendingReads = new PendingReads(true, true);
 
     const writeFiles = (files: ExecutionRequest["files"]) =>
@@ -342,7 +367,6 @@ export const makeExecutions = Effect.gen(function* () {
     /** Until OpenCode is done with every message; returns the rootId's outcome. */
     const startAndTrackSession = Effect.gen(function* () {
       yield* writeFiles(request.files);
-      const model = Model.Ref.parse(request.agent.model);
       yield* opencodeClient.session.create({
         id: rootId,
         title: request.title,
@@ -364,6 +388,8 @@ export const makeExecutions = Effect.gen(function* () {
           delivery: "queue",
         });
       }
+      // It stops with this scope, before the disk is saved.
+      if (summarizer !== null) yield* Effect.forkScoped(summarizer.run);
       const execution = { opencodeClient, writeFiles };
       activeExecutions.set(rootId, execution);
       yield* Effect.addFinalizer(() =>
@@ -409,6 +435,13 @@ export const makeExecutions = Effect.gen(function* () {
         if (Option.isNone(first) || first.value.type !== "server.connected")
           return yield* new StreamEndedError();
         const receive = remaining.pipe(
+          // The summarizer's own sessions never reach the chat.
+          Stream.filter(
+            (event) =>
+              !("sessionID" in event.data) ||
+              typeof event.data.sessionID !== "string" ||
+              !isSummarizer(event.data.sessionID),
+          ),
           Stream.runForEach((event) =>
             event.type === "session.text.delta" || event.type === "session.reasoning.delta"
               ? emit({

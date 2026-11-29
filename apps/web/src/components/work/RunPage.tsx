@@ -24,6 +24,7 @@ import { ChatCanvas } from "../chat/ChatCanvas";
 import { type ChatSessionSummary, useChatSessionSummary } from "../chat/chatSessionSummary";
 import { ChatTimeline } from "../chat/ChatTimeline";
 import { ExpandedImageDialog, type ImageGallery } from "../chat/ExpandedImageDialog";
+import { useReportText } from "../ProgressReport";
 import { Badge } from "../ui/badge";
 import { ErrorText } from "../ui/error-text";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
@@ -135,6 +136,7 @@ function Fact({ label, children }: { readonly label: string; readonly children: 
 function RunHistory({ chatId }: { readonly chatId: ChatId }) {
   const t = useTranslation();
   const session = useChatSessionSummary(chatSessionKey(chatId));
+  const reportText = useReportText();
   if (session.status === "loading") {
     return <p className="text-sm text-muted-foreground">{t("Loading…")}</p>;
   }
@@ -157,7 +159,7 @@ function RunHistory({ chatId }: { readonly chatId: ChatId }) {
             {reports.map((report, at) => (
               // oxlint-disable-next-line react/no-array-index-key -- Reports only grow at the end.
               <li key={at} className="flex flex-col gap-0.5 border-t px-4 py-3 first:border-t-0">
-                <p className="wrap-break-word">{report.message}</p>
+                <p className="wrap-break-word">{reportText(report)}</p>
                 <time
                   dateTime={DateTime.formatIso(report.at)}
                   className="text-xs text-muted-foreground"

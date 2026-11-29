@@ -24,6 +24,7 @@ import { resolveRecordSearch } from "@t45/contracts/models/Layout";
 import { AttachmentId } from "@t45/contracts/models/Attachment";
 import {
   COLLECTIONS_CAPABILITY_ID,
+  DOCUMENT_EXTRACTION_CAPABILITY_ID,
   EXTRACTION_SAVING_CAPABILITY_ID,
 } from "@t45/contracts/resources/AgentTools";
 import type { Collections } from "@t45/contracts/resources/Collections";
@@ -101,7 +102,8 @@ const make = Effect.gen(function* () {
     if (
       agent === null ||
       agent.capabilities.includes(COLLECTIONS_CAPABILITY_ID) ||
-      agent.capabilities.includes(EXTRACTION_SAVING_CAPABILITY_ID)
+      agent.capabilities.includes(EXTRACTION_SAVING_CAPABILITY_ID) ||
+      agent.capabilities.includes(DOCUMENT_EXTRACTION_CAPABILITY_ID)
     )
       return;
     return yield* new AccessDenied({ message: "This agent can't use collections." });
@@ -192,6 +194,60 @@ const make = Effect.gen(function* () {
       const id = before[key];
       if (isAttachmentId(id) && !kept.has(id)) yield* files.detach(id);
     }
+  });
+
+  /** Adds each record or replaces the one with its key, all in one transaction. */
+  const saveRecords = Effect.fnUntraced(function* (caller: Caller, input: Payload<"saveRecords">) {
+    const collection = yield* requireWritable(caller, input.collectionId);
+    const prepared: Array<{ key: string; values: FieldValues }> = [];
+    for (const given of input.records) {
+      const values = Object.fromEntries(
+        Object.entries(given).flatMap(([key, value]) =>
+          holdsData(value)
+            ? [
+                [
+                  key,
+                  typeof value === "string" && key === collection.primaryKeyFieldId
+                    ? value.trim()
+                    : value,
+                ],
+              ]
+            : [],
+        ),
+      );
+      const problem = recordProblem(collection, values);
+      if (problem !== null)
+        return yield* new Refused({ reason: "invalid_record", detail: problem });
+      for (const { field, recordKey } of foreignKeys(collection.fields, values)) {
+        yield* find(caller, field.collectionId);
+        if ((yield* records.get(field.collectionId, recordKey)) === null)
+          return yield* new Refused({
+            reason: "invalid_link",
+            detail: `${field.id}: collection ${field.collectionId} holds no record ${recordKey}.`,
+          });
+      }
+      prepared.push({ key: recordKeyOf(collection, values)!, values });
+    }
+    const saved = yield* records.transaction(
+      Effect.forEach(prepared, ({ key, values }) =>
+        Effect.gen(function* () {
+          const before = yield* records.get(collection.id, key);
+          const relinked = relinkProblem(collection.fields, before?.values ?? {}, values);
+          if (relinked !== null)
+            return yield* new Refused({ reason: "invalid_link", detail: relinked });
+          yield* settleFiles(collection, caller.id, before?.values ?? {}, values);
+          const now = yield* DateTime.now;
+          return yield* records.save({
+            collectionId: collection.id,
+            key,
+            values,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }),
+      ),
+    );
+    return yield* Effect.forEach(saved, viewOf);
   });
 
   return {
@@ -379,54 +435,11 @@ const make = Effect.gen(function* () {
     }),
 
     /** Adds the record or replaces the one with its key. */
-    saveRecord: Effect.fnUntraced(function* (caller: Caller, input: Payload<"saveRecord">) {
-      const collection = yield* requireWritable(caller, input.collectionId);
-      const values = Object.fromEntries(
-        Object.entries(input.values).flatMap(([key, value]) =>
-          holdsData(value)
-            ? [
-                [
-                  key,
-                  typeof value === "string" && key === collection.primaryKeyFieldId
-                    ? value.trim()
-                    : value,
-                ],
-              ]
-            : [],
-        ),
-      );
-      const problem = recordProblem(collection, values);
-      if (problem !== null)
-        return yield* new Refused({ reason: "invalid_record", detail: problem });
-      for (const { field, recordKey } of foreignKeys(collection.fields, values)) {
-        yield* find(caller, field.collectionId);
-        if ((yield* records.get(field.collectionId, recordKey)) === null)
-          return yield* new Refused({
-            reason: "invalid_link",
-            detail: `${field.id}: collection ${field.collectionId} holds no record ${recordKey}.`,
-          });
-      }
-      const key = recordKeyOf(collection, values)!;
-      const saved = yield* records.transaction(
-        Effect.gen(function* () {
-          const before = yield* records.get(collection.id, key);
-          const relinked = relinkProblem(collection.fields, before?.values ?? {}, values);
-          if (relinked !== null)
-            return yield* new Refused({ reason: "invalid_link", detail: relinked });
-          yield* settleFiles(collection, caller.id, before?.values ?? {}, values);
-          const now = yield* DateTime.now;
-          const savedRecord = yield* records.save({
-            collectionId: collection.id,
-            key,
-            values,
-            createdAt: now,
-            updatedAt: now,
-          });
-          return savedRecord;
-        }),
-      );
-      return yield* viewOf(saved);
-    }),
+    saveRecord: (caller: Caller, { collectionId, values }: Payload<"saveRecord">) =>
+      saveRecords(caller, { collectionId, records: [values] }).pipe(
+        Effect.map((saved) => saved[0]!),
+      ),
+    saveRecords,
 
     /**
      * Removes the record and lets go of its files, as saving it does; refused while a record of a

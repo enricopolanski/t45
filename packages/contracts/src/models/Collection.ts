@@ -288,6 +288,17 @@ export const ACCESS_TOKENS = {
   actorIdFieldId: "actor_id",
 } as const;
 
+/**
+ * The collection T45 ships with, empty, whose records are automation runs' reports: each, keyed by
+ * its run's chat id, is the Markdown recap the run wrote of what it did and found. The run itself
+ * tells when it started, what started it and on which step.
+ */
+export const RUN_REPORTS = {
+  collectionId: "run-reports",
+  runIdFieldId: "run_id",
+  contentFieldId: "content",
+} as const;
+
 /** Admins and the members a collection lists see and edit its records. */
 export const canEditRecords = (
   actor: { readonly id: string; readonly role: Role },

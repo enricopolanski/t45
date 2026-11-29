@@ -1,5 +1,8 @@
 import { CAPABILITIES_DIR, Capability } from "@t45/contracts/models/Capability";
-import { EXTRACTION_SAVING_CAPABILITY_ID } from "@t45/contracts/resources/AgentTools";
+import {
+  DOCUMENT_EXTRACTION_CAPABILITY_ID,
+  EXTRACTION_SAVING_CAPABILITY_ID,
+} from "@t45/contracts/resources/AgentTools";
 
 const stepEnvironment = {
   T45_SERVER_URL: "{{serverUrl}}",
@@ -9,7 +12,7 @@ const stepEnvironment = {
 };
 
 export const documentExtraction = Capability.make({
-  id: "document-extraction",
+  id: DOCUMENT_EXTRACTION_CAPABILITY_ID,
   name: "Document extraction",
   description:
     "Reads the text and images of the attached PDFs and saves extracted records to the step in one batch.",
@@ -47,7 +50,8 @@ export const documentReading = Capability.make({
 
 /**
  * The saving half: saves the articles another run read to the step's records field in one batch,
- * and reads the product categories and their fields.
+ * and reads the product categories and their fields. It gets the fields and the reference files in
+ * its prompt, and no tool but its own: it never reads the documents again.
  */
 export const extractionSaving = Capability.make({
   id: EXTRACTION_SAVING_CAPABILITY_ID,
@@ -55,7 +59,13 @@ export const extractionSaving = Capability.make({
   description:
     "Saves extracted articles, with their review entries, to the step's records field in one batch, and reads product categories and their fields.",
   requiredContext: ["stepId"],
-  environment: stepEnvironment,
+  environment: {
+    ...stepEnvironment,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({
+      plugins: [`file://${CAPABILITIES_DIR}/document-extraction`],
+    }),
+    T45_DOCUMENT_MODE: "save",
+  },
   mcpServers: {
     extraction: {
       type: "local",
