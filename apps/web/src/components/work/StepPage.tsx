@@ -17,6 +17,7 @@ import {
   CalendarIcon,
   CheckIcon,
   CircleCheckIcon,
+  CircleDotIcon,
   CircleIcon,
   CircleStopIcon,
   CircleXIcon,
@@ -36,6 +37,7 @@ import { api, runtime } from "../../rpc/api";
 import { appAtomRegistry } from "../../state/atomRegistry";
 import { stepAutomationList } from "../../state/agents";
 import { useApiQuery } from "../../state/rpc";
+import { useIsAdmin } from "../../state/session";
 import { describeFailure } from "../../lib/failures";
 import { attachmentUrl } from "../../lib/attachmentUrl";
 import { cn } from "../../lib/utils";
@@ -74,11 +76,7 @@ import {
   stepActions,
   stepNameParts,
 } from "./workLogic";
-import {
-  formatChatTimestampTooltip,
-  formatDurationLabel,
-  formatRelativeTimeLabel,
-} from "../../timestampFormat";
+import { formatDurationLabel, formatRelativeTimeLabel } from "../../timestampFormat";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { stepViews, workChanged } from "../../state/work";
 
@@ -100,9 +98,12 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
   // Set once Mark done is tried; from then on, what's missing shows and clears as it's filled.
   const [triedDone, setTriedDone] = useState(false);
   const [isConfirmingCalculation, setIsConfirmingCalculation] = useState(false);
-  // The tab the viewer picked; until then the step shows its progress while one of its automations
-  // runs or once it's completed, and its data otherwise.
-  const [pickedTab, setPickedTab] = useState<"progress" | "data" | null>(null);
+  // The tab the viewer picked, for the step and the reports it had then: another step or a new
+  // report shows its default tab again.
+  const [picked, setPicked] = useState<{
+    readonly key: string;
+    readonly tab: "progress" | "data";
+  } | null>(null);
   const navigate = useNavigate();
 
   const act: StepAct = async (run, quiet = false) => {
@@ -151,9 +152,16 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
   const actions = stepActions(view.ticket, view.step, view.canCancelTicket);
   const step = { stepId: view.step.id };
   const isHistorical = view.completedStep !== undefined;
-  const isAutomationRunning = view.automations.some(
-    (automation) => automation.runs[0]?.status === "running",
-  );
+  const runs = view.automations.flatMap((automation) => automation.runs);
+  const tabKey = [
+    view.step.id,
+    ...runs.flatMap((run) => (run.report === null ? [] : [run.chatId])),
+  ].join(" ");
+  const setPickedTab = (tab: "progress" | "data") => setPicked({ key: tabKey, tab });
+  // A completed step, or one its automations have worked on, opens on its progress.
+  const tab =
+    (picked?.key === tabKey ? picked.tab : null) ??
+    (isHistorical || runs.length > 0 ? "progress" : "data");
   const writes = view.ticket.status.type === "open" && !isHistorical;
   const incomplete = view.subSteps.filter((step) => step.status.type !== "completed");
   const reviewFields = view.recordReviews.flatMap((review) => {
@@ -392,10 +400,7 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
         )}
         <div className="flex min-w-0 flex-col gap-5">
           <ItemHeader view={view} />
-          <Tabs
-            value={pickedTab ?? (isHistorical || isAutomationRunning ? "progress" : "data")}
-            onValueChange={setPickedTab}
-          >
+          <Tabs value={tab} onValueChange={setPickedTab}>
             <TabsList variant="underline" aria-label={t("Item sections")}>
               <TabsTab variant="underline" value="progress">
                 {t("Progress")}
@@ -405,20 +410,12 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
               </TabsTab>
             </TabsList>
             <StepStepper view={view} rootId={rootId} />
-            {isHistorical ? (
-              <div className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-4 py-3 text-sm">
-                <p>
-                  <span className="font-medium">{t("Read-only")}</span> {t("· Completed")}{" "}
-                  {formatChatTimestampTooltip(view.step.status.at)}
-                </p>
-                {view.completedStep === "legacy" ? (
-                  <p className="text-muted-foreground">
-                    {t(
-                      "This step was completed before snapshots were available. Linked records show current collection data.",
-                    )}
-                  </p>
-                ) : null}
-              </div>
+            {view.completedStep === "legacy" ? (
+              <p className="rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+                {t(
+                  "This step was completed before snapshots were available. Linked records show current collection data.",
+                )}
+              </p>
             ) : null}
             {error && <ErrorText text={error} />}
             <TabsPanel value="progress">
@@ -479,9 +476,10 @@ const stepperStatus = {
     marker: "bg-success/16 text-success-foreground",
     text: "text-success-foreground",
   },
+  // An automation running on the step shows a spinning loader instead.
   working: {
     label: "In progress",
-    Icon: LoaderCircleIcon,
+    Icon: CircleDotIcon,
     marker: "bg-info/16 text-info-foreground",
     text: "text-info-foreground",
   },
@@ -515,7 +513,7 @@ function StepStepper({ view, rootId }: { readonly view: StepView; readonly rootI
   return (
     <nav aria-label={t("Item steps")} className="card min-w-0 px-6 py-5">
       <ol className="flex flex-wrap gap-3">
-        {steps.map(({ id, name, status }) => {
+        {steps.map(({ id, name, status, isAutomationRunning }) => {
           const isSelected = id === rootId;
           const label = stepNameParts.exec(name);
           const state =
@@ -542,7 +540,11 @@ function StepStepper({ view, rootId }: { readonly view: StepView; readonly rootI
                     appearance.marker,
                   )}
                 >
-                  <appearance.Icon className="size-4.5" />
+                  {state === "working" && isAutomationRunning ? (
+                    <LoaderCircleIcon className="size-4.5 animate-spin" />
+                  ) : (
+                    <appearance.Icon className="size-4.5" />
+                  )}
                 </span>
                 <span className="flex min-w-0 flex-col gap-0.5">
                   {label === null ? null : (
@@ -631,6 +633,27 @@ export const RUN_STATUSES = {
   stopped: { label: "Stopped", Icon: CircleStopIcon, tone: "text-muted-foreground" },
 } as const;
 
+/** A run's number, opening its page: only admins look into runs. */
+function RunLink({
+  stepId,
+  chatId,
+  number,
+  className,
+}: {
+  readonly stepId: string;
+  readonly chatId: string;
+  readonly number: number;
+  readonly className: string;
+}) {
+  const isAdmin = useIsAdmin();
+  if (!isAdmin) return null;
+  return (
+    <Link to="/my-work/$stepId/runs/$chatId" params={{ stepId, chatId }} className={className}>
+      #{number}
+    </Link>
+  );
+}
+
 /** The step's automation runs, newest first, each numbered on its automation; and what a run is called. */
 function useStepRuns(view: StepView) {
   const t = useTranslation();
@@ -669,13 +692,12 @@ function StepProgress({ view }: { readonly view: StepView }) {
       <MarkdownText text={reported.report} />
       <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <span>{titleOf(reported.automation.id, reported.phase)}</span>
-        <Link
-          to="/my-work/$stepId/runs/$chatId"
-          params={{ stepId: view.step.id, chatId: reported.chatId }}
+        <RunLink
+          stepId={view.step.id}
+          chatId={reported.chatId}
+          number={reported.number}
           className="hover:text-foreground hover:underline"
-        >
-          #{reported.number}
-        </Link>
+        />
         {formatRelativeTimeLabel(reported.endedAt ?? reported.startedAt, now)}
       </p>
     </section>
@@ -713,13 +735,12 @@ function StepRunTimeline({ view }: { readonly view: StepView }) {
                 <div className={cn("flex min-w-0 flex-1 flex-col gap-1", !isLast && "pb-4.5")}>
                   <p className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold">{titleOf(automation.id, run.phase)}</span>
-                    <Link
-                      to="/my-work/$stepId/runs/$chatId"
-                      params={{ stepId: view.step.id, chatId: run.chatId }}
+                    <RunLink
+                      stepId={view.step.id}
+                      chatId={run.chatId}
+                      number={number}
                       className="text-muted-foreground hover:text-foreground hover:underline"
-                    >
-                      #{number}
-                    </Link>
+                    />
                     {run.status === "running" && <Badge variant="info">{t("Running")}</Badge>}
                   </p>
                   {run.endedAt === null ? (
@@ -810,13 +831,12 @@ function StepAutomations({
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="font-semibold">{titleOf(automation.id, run.phase)}</span>{" "}
-                    <Link
-                      to="/my-work/$stepId/runs/$chatId"
-                      params={{ stepId: view.step.id, chatId: run.chatId }}
+                    <RunLink
+                      stepId={view.step.id}
+                      chatId={run.chatId}
+                      number={number}
                       className="text-xs text-muted-foreground hover:text-foreground hover:underline"
-                    >
-                      #{number}
-                    </Link>
+                    />
                   </span>
                   {run.status === "running"
                     ? automation.canStop && (

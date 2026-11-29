@@ -81,6 +81,18 @@ export const CollectionOperations = RpcGroup.make(
     success: Schema.NullOr(CollectionRecordView),
     error: CollectionErrors,
   }),
+  /** The records with these primary key values; keys the collection holds no record for are left out. */
+  Rpc.make("getRecords", {
+    payload: {
+      collectionId: StringId,
+      keys: Schema.Array(TrimmedNonEmptyString).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(100),
+      ),
+    },
+    success: Schema.Array(CollectionRecordView),
+    error: CollectionErrors,
+  }),
   Rpc.make("getRecordExtensions", {
     payload: { collectionId: StringId, key: TrimmedNonEmptyString },
     success: Schema.Array(
