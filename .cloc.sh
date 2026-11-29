@@ -1,1 +1,0 @@
-cloc --vcs=git --exclude-dir=e2e,test --not-match-f='\.(test|spec|testkit)\.|worker-configuration\.d\.ts|routeTree\.gen\.ts|pnpm-lock\.yaml' --exclude-lang=Markdown,JSON,YAML,SVG,diff,Cucumber
