@@ -363,6 +363,14 @@ const make = Effect.gen(function* () {
       return record === null ? null : yield* viewOf(record);
     }),
 
+    getRecords: Effect.fnUntraced(function* (caller: Caller, input: Payload<"getRecords">) {
+      yield* find(caller, input.collectionId);
+      return yield* Effect.forEach(
+        yield* records.listByKeys(input.collectionId, input.keys),
+        viewOf,
+      );
+    }),
+
     getRecordExtensions: Effect.fnUntraced(function* (
       caller: Caller,
       input: Payload<"getRecordExtensions">,

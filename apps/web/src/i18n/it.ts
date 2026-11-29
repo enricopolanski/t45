@@ -90,7 +90,6 @@ export const it = {
   "The step marks itself done and the ticket moves on as soon as its fields are complete and every record review is confirmed, by a person or an automation.":
     "Lo step si completa da solo e il ticket va avanti appena i suoi campi sono completi e ogni review è confermata, da una persona o da un'automazione.",
   " · {0} postponed": " · {0} rinviati",
-  "· Completed": "· Completato",
   "· keyed by": "· chiave",
   "· Source record": "· Record di origine",
   "· Version": "· Versione",

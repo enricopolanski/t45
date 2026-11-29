@@ -360,6 +360,8 @@ export const StepView = Schema.Struct({
       Schema.Struct({
         ...StepNameView.fields,
         status: Schema.Literals(["working", "blocked", "completed"]),
+        /** Whether one of its automations is running on it now. */
+        isAutomationRunning: Schema.Boolean,
       }),
     ),
   ),

@@ -1960,13 +1960,23 @@ const make = Effect.gen(function* () {
     const isCompleted = forPage && step.status.type === "completed";
     const snapshot = isCompleted ? yield* tickets.completedSteps.get(step.id) : null;
     const { assignee, ...contents } = snapshot ?? (yield* stepContents(work, step, forPage));
-    const stepNavigation = work.ticket.steps
-      .filter(
+    const stepNavigation = yield* Effect.forEach(
+      work.ticket.steps.filter(
         (other) =>
           other.parentStepId === null &&
           (canSeeStep(access, work.ticket, other) || canBrowseHistory(work, access, other)),
-      )
-      .map((other) => ({ id: other.id, name: nameOf(work, other), status: other.status.type }));
+      ),
+      (other) =>
+        Effect.map(
+          other.status.type === "working" ? stepRuns(work, other) : Effect.succeed([]),
+          (runs) => ({
+            id: other.id,
+            name: nameOf(work, other),
+            status: other.status.type,
+            isAutomationRunning: runs.some((run) => run.status === "running"),
+          }),
+        ),
+    );
     const history = yield* commandLog.listForStep(work.ticket.id, step.id);
     const historyAutomations = yield* automations.listByIds([
       ...new Set(
