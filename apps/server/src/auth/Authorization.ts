@@ -1,21 +1,22 @@
 import {
+  AccessDenied,
   AdminOnly as AdminOnlyMiddleware,
   Authorization as AuthorizationMiddleware,
-  CurrentUser,
   CurrentActor,
-} from "@t45/contracts/Authorization";
+} from "@t45/contracts/auth/Authorization";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
-import { AccessDenied } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Cookies from "effect/http/Cookies";
 import * as Headers from "effect/http/Headers";
 import { RpcSchema } from "effect/rpc";
 
-import { ChatService } from "../chats/ChatService.ts";
+import { AgentRepository } from "../agents/AgentRepository.ts";
 import { UserService } from "../org/UserService.ts";
+import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
 
 /** What an execution token reaches; each operation checks what the agent may do with it. */
 const isAgentOperation = (tag: string) =>
@@ -29,11 +30,12 @@ export const Authorization = {
     AuthorizationMiddleware,
     Effect.gen(function* () {
       const sessions = yield* UserService;
-      const chats = yield* ChatService;
+      const bearerActor = yield* makeBearerActor;
       const authenticate = (headers: Headers.Headers) =>
         Effect.gen(function* () {
+          // TODO: Why is this defaulted to an empty string?
           const cookie = Option.getOrElse(Headers.get(headers, "cookie"), () => "");
-          const token = Cookies.parseHeader(cookie)[sessions.cookieName];
+          const token = Cookies.parseHeader(cookie)[SESSION_COOKIE_NAME];
           if (token === undefined) return yield* denied;
           const session = yield* sessions.authenticate(token).pipe(
             Effect.catchTags({
@@ -41,13 +43,17 @@ export const Authorization = {
             }),
           );
           if (session.state !== "active") return yield* denied;
-          return session;
+          return { id: session.userId, role: session.role, sessionId: session.sessionId };
         });
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
         if (headers.authorization !== undefined) {
-          if (!isAgentOperation(rpc._tag)) return Effect.fail(denied);
-          return chats.authenticateAgent(headers.authorization.replace(/^Bearer /, "")).pipe(
-            Effect.catchTags({ NotFound: () => Effect.fail(denied) }),
+          if (RpcSchema.isStreamSchema(rpc.successSchema)) return Effect.fail(denied);
+          return bearerActor(headers.authorization).pipe(
+            Effect.filterOrFail(Predicate.isNotNull, () => denied),
+            Effect.filterOrFail(
+              (actor) => !("chatId" in actor) || isAgentOperation(rpc._tag),
+              () => denied,
+            ),
             Effect.flatMap((actor) => Effect.provideService(effect, CurrentActor, actor)),
           );
         }
@@ -76,11 +82,19 @@ export const Authorization = {
   ),
 };
 
+/** The current actor when it is a person; an agent, however it signed in, is refused. */
+export const CurrentUser = Effect.gen(function* () {
+  const actor = yield* CurrentActor;
+  if ((yield* (yield* AgentRepository).get(actor.id)) !== null)
+    return yield* new AccessDenied({ message: "This operation requires a member." });
+  return actor;
+});
+
 export const AdminOnly = {
   layer: Layer.succeed(
     AdminOnlyMiddleware,
     AdminOnlyMiddleware.of((effect) =>
-      Effect.flatMap(CurrentUser, (currentUser) =>
+      Effect.flatMap(CurrentActor, (currentUser) =>
         currentUser.role === "admin"
           ? effect
           : Effect.fail(new AccessDenied({ message: "Only admins can do that." })),

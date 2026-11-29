@@ -6,9 +6,10 @@ import {
   parseModelReference,
   Refused,
 } from "@t45/contracts/models/Agent";
+import { lastAdminRefusal } from "@t45/contracts/models/User";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Agents, AgentSummary } from "@t45/contracts/resources/Agents";
-import { Authorization, CurrentUser } from "@t45/contracts/Authorization";
+import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -19,6 +20,7 @@ import * as Struct from "effect/Struct";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
+import { UserRepository } from "../org/UserRepository.ts";
 import { CommandLogRepository } from "../persistence/CommandLogRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { AgentRepository } from "./AgentRepository.ts";
@@ -74,6 +76,7 @@ const decodeAnthropicModels = HttpClientResponse.schemaBodyJson(
 
 export const layer = Agents.middleware(Authorization).toLayer(
   Effect.gen(function* () {
+    const users = yield* UserRepository;
     const agents = yield* AgentRepository;
     const skills = yield* SkillRepository;
     const capabilities = yield* CapabilityRepository;
@@ -82,10 +85,11 @@ export const layer = Agents.middleware(Authorization).toLayer(
     const commandLog = yield* CommandLogRepository;
     const httpClient = yield* HttpClient.HttpClient;
     const crypto = yield* Crypto.Crypto;
+    const currentMember = Effect.map(CurrentActor, ({ id, role }) => ({ userId: id, role }));
 
     /** An agent the member doesn't manage is as good as missing. */
     const find = Effect.fnUntraced(function* (agentId: string) {
-      const member = yield* CurrentUser;
+      const member = yield* currentMember;
       const agent = yield* agents.get(agentId);
       if (agent === null || !canManage(agent, member)) return yield* new NotFound();
       return agent;
@@ -133,6 +137,8 @@ export const layer = Agents.middleware(Authorization).toLayer(
                 ),
               })),
             ),
+            // Anthropic failing to answer leaves the OpenCode Go models offered.
+            Effect.orElseSucceed(() => []),
           ),
     });
     const models = yield* Effect.all([openCodeGoModels, anthropicModels], {
@@ -178,7 +184,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
     return Agents.of({
       "agents.list": () =>
         Effect.gen(function* () {
-          const member = yield* CurrentUser;
+          const member = yield* currentMember;
           return (yield* agents.list)
             .filter((agent) => canUse(agent, member.userId) || canManage(agent, member))
             .map((agent) => Struct.pick(agent, Struct.keys(AgentSummary.fields)));
@@ -188,7 +194,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
           Effect.map((models) => ({ models, reason: null })),
           Effect.orElseSucceed(() => ({
             models: [],
-            reason: "OpenCode Go or Anthropic did not answer.",
+            reason: "OpenCode Go did not answer.",
           })),
         ),
       "agents.get": ({ agentId }) => find(agentId),
@@ -205,6 +211,8 @@ export const layer = Agents.middleware(Authorization).toLayer(
                 if ((yield* workflows.listAttaching(automation.id)).length > 0)
                   return yield* new Refused({ reason: "attached_to_workflow" });
               }
+              const refusal = lastAdminRefusal(yield* users.list, yield* agents.list, current.id);
+              if (refusal !== null) return yield* new Refused({ reason: refusal });
               return { ...current, status: "archived" as const, updatedAt: yield* DateTime.now };
             }),
           );
@@ -219,18 +227,19 @@ export const layer = Agents.middleware(Authorization).toLayer(
           return yield* save({
             id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
             ...draft,
-            creatorUserId: (yield* CurrentUser).userId,
+            creatorUserId: (yield* CurrentActor).id,
             isPublished: false,
             status: "active",
+            role: "member",
             createdAt: now,
             updatedAt: now,
           });
         }),
       "agents.publish": ({ agentId }) =>
         Effect.gen(function* () {
-          const { userId } = yield* CurrentUser;
+          const { id } = yield* CurrentActor;
           const agent = yield* agents.get(agentId);
-          if (agent === null || agent.creatorUserId !== userId) return yield* new NotFound();
+          if (agent === null || agent.creatorUserId !== id) return yield* new NotFound();
           // The log entry commits with the publication it records.
           const published = yield* agents
             .modify(
@@ -240,8 +249,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
                 const now = yield* DateTime.now;
                 yield* commandLog.append({
                   command: "agents.publish",
-                  userId,
-                  agentId: null,
+                  actorId: id,
                   chatId: null,
                   details: { agentId: current.id },
                   createdAt: now,
@@ -259,6 +267,19 @@ export const layer = Agents.middleware(Authorization).toLayer(
           yield* requireSkills(draft.skills);
           yield* requireCapabilities(draft.capabilities);
           return yield* save({ ...agent, ...draft, updatedAt: yield* DateTime.now });
+        }),
+      "agents.changeRole": ({ agentId, role }) =>
+        Effect.gen(function* () {
+          const changed = yield* agents.modify(
+            agentId,
+            Effect.fnUntraced(function* (current) {
+              if (current.role === role) return current;
+              const refusal = lastAdminRefusal(yield* users.list, yield* agents.list, current.id);
+              if (refusal !== null) return yield* new Refused({ reason: refusal });
+              return { ...current, role, updatedAt: yield* DateTime.now };
+            }),
+          );
+          return changed ?? (yield* new NotFound());
         }),
     });
   }),

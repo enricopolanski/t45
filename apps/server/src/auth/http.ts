@@ -1,20 +1,27 @@
 import { TrimmedNonEmptyString } from "@t45/contracts/models/primitives";
-import { type AuthFailure, AuthSessionState } from "@t45/contracts/resources/Session";
+import { type AuthFailure, AuthSessionState } from "@t45/contracts/auth/Session";
+import { ACCESS_TOKENS } from "@t45/contracts/models/Collection";
+import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
+import { AgentRepository } from "../agents/AgentRepository.ts";
 import { ChatService } from "../chats/ChatService.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { UserService } from "../org/UserService.ts";
+import { makeActiveActor } from "./Authentication.ts";
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
   pragma: "no-cache",
 } as const;
 
+export const SESSION_COOKIE_NAME = "t45_session";
 const SESSION_COOKIE_OPTIONS = { httpOnly: true, path: "/", sameSite: "lax" } as const;
 
 const AUTH_FAILURE_STATUS = {
@@ -36,7 +43,7 @@ const failed = (cause: unknown) =>
 const readSession = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const sessions = yield* UserService;
-  const token = request.cookies[sessions.cookieName];
+  const token = request.cookies[SESSION_COOKIE_NAME];
   if (!token) return null;
   return yield* sessions
     .authenticate(token)
@@ -90,6 +97,7 @@ const loginRoute = HttpRouter.add(
       Effect.option,
     );
     if (Option.isNone(token)) return refuse("invalid_credential");
+    // TODO: Can origin be even not here?
     const origin = (yield* HttpServerRequest.HttpServerRequest).headers.origin;
     const sessions = yield* UserService;
     return yield* sessions
@@ -101,7 +109,7 @@ const loginRoute = HttpRouter.add(
         Effect.flatMap((login) =>
           HttpServerResponse.setCookie(
             HttpServerResponse.empty({ headers: CREDENTIAL_RESPONSE_HEADERS }),
-            sessions.cookieName,
+            SESSION_COOKIE_NAME,
             login.token,
             { ...SESSION_COOKIE_OPTIONS, expires: DateTime.toDate(login.expiresAt) },
           ),
@@ -130,7 +138,7 @@ const logoutRoute = HttpRouter.add(
         Effect.andThen(
           HttpServerResponse.expireCookie(
             HttpServerResponse.empty({ headers: CREDENTIAL_RESPONSE_HEADERS }),
-            sessions.cookieName,
+            SESSION_COOKIE_NAME,
             SESSION_COOKIE_OPTIONS,
           ),
         ),
@@ -142,17 +150,45 @@ const logoutRoute = HttpRouter.add(
 
 export const layer = Layer.mergeAll(sessionRoute, loginRoute, logoutRoute);
 
-/** The uploader's identity; uploads use the same credentials as workflow RPCs. */
-export const uploader = Effect.gen(function* () {
+/**
+ * Who a Bearer token signs in, or null: the agent of the running chat the token executes, or the
+ * actor named by the access tokens record keyed by its hash. The record's actor must be active.
+ */
+export const makeBearerActor = Effect.gen(function* () {
+  const chats = yield* ChatService;
+  const records = yield* CollectionRecordRepository;
+  const crypto = yield* Crypto.Crypto;
+  const activeActor = yield* makeActiveActor;
+  const agents = yield* AgentRepository;
+  return Effect.fnUntraced(function* (authorization: string) {
+    const token = authorization.replace(/^Bearer /, "");
+    const execution = yield* Effect.option(chats.authenticateAgent(token));
+    if (Option.isSome(execution)) {
+      const agent = yield* agents.get(execution.value.agentId);
+      return agent === null
+        ? null
+        : { id: agent.id, role: agent.role, chatId: execution.value.chatId };
+    }
+    const tokenHash = yield* crypto
+      .digest("SHA-256", new TextEncoder().encode(token))
+      .pipe(Effect.map(Base64Url.encode), Effect.orDie);
+    const record = yield* records.get(ACCESS_TOKENS.collectionId, tokenHash);
+    const actorId = record?.values[ACCESS_TOKENS.actorIdFieldId];
+    return typeof actorId === "string" ? yield* activeActor(actorId) : null;
+  });
+});
+
+/**
+ * Authenticates a raw route for an active member session or an active actor's Bearer token; a
+ * running chat's execution token only uploads.
+ */
+export const actor = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.authorization !== undefined) {
-    const chats = yield* ChatService;
-    return yield* chats
-      .authenticateAgent(request.headers.authorization.replace(/^Bearer /, ""))
-      .pipe(
-        Effect.map((actor) => actor.agentId),
-        Effect.catchTags({ NotFound: () => Effect.succeed(refuse("unauthenticated")) }),
-      );
+    const signedIn = yield* (yield* makeBearerActor)(request.headers.authorization);
+    return signedIn !== null && (!("chatId" in signedIn) || request.method === "POST")
+      ? signedIn.id
+      : refuse("unauthenticated");
   }
   const user = yield* member;
   return HttpServerResponse.isHttpServerResponse(user) ? user : user.userId;

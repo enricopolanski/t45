@@ -1,5 +1,5 @@
 import { useTranslation } from "~/i18n/locale";
-import { canEditRecords, type Collection } from "@t45/contracts/models/Collection";
+import { ACCESS_TOKENS, canEditRecords, type Collection } from "@t45/contracts/models/Collection";
 import { defaultValues } from "@t45/contracts/models/Field";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
@@ -16,6 +16,7 @@ import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import { WorkFrame } from "../work/WorkFrame";
+import { AccessTokenForm } from "./AccessTokenForm";
 import { RecordCards } from "./RecordDisplay";
 import { RecordCount, RecordFilterBar, RecordPager, useRecordSearch } from "./RecordSearch";
 import { RecordDialog, RecordTable } from "./Records";
@@ -161,6 +162,9 @@ export function CollectionPage({
           </label>
         ) : null}
       </div>
+      {canEdit && collectionId === ACCESS_TOKENS.collectionId ? (
+        <AccessTokenForm actorId={viewer.userId} onCreated={refresh} />
+      ) : null}
       <RecordFilterBar
         collection={collection}
         filters={filters}

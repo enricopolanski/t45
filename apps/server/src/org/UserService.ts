@@ -13,15 +13,18 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { AgentRepository } from "../agents/AgentRepository.ts";
 import * as Authentication from "../auth/Authentication.ts";
 import { UserRepository } from "./UserRepository.ts";
 
 type Target = { readonly userId: string };
 type RoleChange = Target & { readonly role: Role };
 
+// TODO: Use more JSDocs and more types, etc
 const make = Effect.gen(function* () {
   const authentication = yield* Authentication.make;
   const sql = yield* SqlClient.SqlClient;
+  const agents = yield* AgentRepository;
   const users = yield* UserRepository;
 
   const transaction = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -38,8 +41,9 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const requireAnotherAdmin = (user: User) =>
-    users.list.pipe(Effect.flatMap((everyone) => refuse(lastAdminRefusal(everyone, user))));
+  const requireAnotherAdmin = Effect.fnUntraced(function* (user: User) {
+    yield* refuse(lastAdminRefusal(yield* users.list, yield* agents.list, user.id));
+  });
 
   /** Stores the user's next value, stamped with the time of the change. */
   const save = (user: User, upload?: Uint8Array | null) =>

@@ -13,7 +13,6 @@ import {
   type Chat,
 } from "@t45/contracts/models/Chat";
 import type { ChatOrigin, Trigger } from "@t45/contracts/models/ChatOrigin";
-import type { Role } from "@t45/contracts/models/User";
 import { StringId } from "@t45/contracts/models/primitives";
 import {
   type ChatEvent,
@@ -55,7 +54,6 @@ import * as DateTime from "effect/DateTime";
 
 export interface Member {
   readonly userId: StringId;
-  readonly role: Role;
 }
 
 type ChatRpc = RpcGroup.Rpcs<typeof Chats>;
@@ -403,9 +401,8 @@ const make = Effect.gen(function* () {
       const chatId = executions.chatForToken(token);
       if (chatId === null) return yield* notFound();
       const chat = yield* repository.get(chatId);
-      const origin = yield* repository.origins.get(chatId);
-      if (chat?.status !== "running" || origin === null) return yield* notFound();
-      return { chatId, agentId: chat.agentId, origin };
+      if (chat?.status !== "running") return yield* notFound();
+      return { chatId, agentId: chat.agentId };
     }),
     listTargets: (member: Member) =>
       Effect.gen(function* () {
@@ -540,6 +537,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const chat = yield* readableChat(member, input.chatId);
         const sessionId = yield* sessionOf(chat, input.sessionId);
+        if (input.before === undefined) return yield* pageOf(chat.id, sessionId, null);
         const before = yield* repository.message(chat.id, sessionId, input.before);
         if (before === null) return yield* notFound();
         return yield* pageOf(chat.id, sessionId, before.ordinal);

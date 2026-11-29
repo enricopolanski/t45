@@ -18,7 +18,8 @@ import {
   Report,
 } from "../models/Chat.ts";
 import { StringId, Title } from "../models/primitives.ts";
-import { AccessDenied, NotFound } from "./errors.ts";
+import { AccessDenied } from "../auth/Authorization.ts";
+import { NotFound } from "./errors.ts";
 
 /**
  * What T45 keeps in the native user message an input becomes, under its `metadata`: the input as
@@ -130,8 +131,9 @@ export const ReportProgress = Rpc.make("chats.report", {
 
 export const Chats = RpcGroup.make(
   Rpc.make("listTargets", { success: Schema.Array(ChatTarget), error: AccessDenied }),
+  /** The page of a session's messages before `before`, its newest page when `before` is absent. */
   Rpc.make("getHistory", {
-    payload: { chatId: ChatId, sessionId: SessionId, before: SessionMessage.ID },
+    payload: { chatId: ChatId, sessionId: SessionId, before: Schema.optional(SessionMessage.ID) },
     success: ChatHistory,
     error: ChatErrors,
   }),

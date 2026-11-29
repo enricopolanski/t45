@@ -3,7 +3,7 @@ import * as Struct from "effect/Struct";
 
 import { type Agent, canUse } from "./Agent.ts";
 import { makeId, StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
-import { canManageUsers, type Role, type State } from "./User.ts";
+import type { Role } from "./User.ts";
 
 export const AutomationId = makeId("AutomationId");
 export type AutomationId = typeof AutomationId.Type;
@@ -45,15 +45,12 @@ export class Automation extends Schema.Opaque<Automation>()(
   }),
 ) {}
 
-/** Whether `member` may run an automation of `agent` now: an active admin who can use the agent. */
+/** Whether `actor` may run an automation of `agent` now: an admin who can use the agent. */
 export const canRun = (
-  member: { readonly userId: string; readonly role: Role; readonly state: State },
+  actor: { readonly id: string; readonly role: Role },
   agent: Pick<Agent, "status" | "creatorUserId" | "isPublished"> | null,
 ) =>
-  canManageUsers(member) &&
-  agent !== null &&
-  agent.status === "active" &&
-  canUse(agent, member.userId);
+  actor.role === "admin" && agent !== null && agent.status === "active" && canUse(agent, actor.id);
 
 const REFUSALS = {
   agent_unavailable:

@@ -50,8 +50,10 @@ export const layer = Layer.effectDiscard(
       yield* capabilities.saveAll(builtIns.capabilities);
       const now = yield* DateTime.now;
       for (const preset of builtIns.agents) {
+        const existing = yield* agents.get(preset.id);
         yield* agents.save({
           ...preset,
+          role: existing?.role ?? "member",
           creatorUserId: null,
           isPublished: true,
           status: "active",

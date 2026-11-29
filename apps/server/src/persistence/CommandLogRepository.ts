@@ -6,14 +6,12 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-/** One successful command: who ran it, on whose authority, and what it acted on. */
+/** One successful command: who ran it, and what it acted on. */
 export interface CommandLogEntry {
   /** The command's RPC name. */
   readonly command: string;
-  /** The user on whose authority the command ran. */
-  readonly userId: string | null;
-  /** The agent whose execution ran it; null when the user ran it themselves. */
-  readonly agentId: string | null;
+  /** The actor who ran the command. */
+  readonly actorId: string | null;
   readonly chatId: ChatId | null;
   readonly workflowId?: string | undefined;
   readonly projectId?: string | undefined;
@@ -35,19 +33,19 @@ const make = Effect.gen(function* () {
     append: (entry: CommandLogEntry) =>
       sql`INSERT INTO command_log (command, user_id, agent_id, chat_id, workflow_id, project_id,
             ticket_id, step_id, details, created_at)
-          VALUES (${entry.command}, ${entry.userId}, ${entry.agentId}, ${entry.chatId},
+          VALUES (${entry.command}, ${entry.actorId}, ${null}, ${entry.chatId},
             ${entry.workflowId ?? null}, ${entry.projectId ?? null}, ${entry.ticketId ?? null},
             ${entry.stepId ?? null}, ${JSON.stringify(entry.details)},
             ${DateTime.formatIso(entry.createdAt)})`.pipe(Effect.asVoid, Effect.orDie),
     /** What was done on one step of a ticket, oldest first: who, when and which command. */
     listForStep: (ticketId: string, stepId: string) =>
       sql<
-        Pick<CommandLogEntry, "command" | "userId" | "agentId"> & {
+        Pick<CommandLogEntry, "command" | "actorId"> & {
           readonly details: string;
           readonly createdAt: string;
         }
       >`
-          SELECT command, user_id AS "userId", agent_id AS "agentId", details, created_at AS "createdAt"
+          SELECT command, COALESCE(agent_id, user_id) AS "actorId", details, created_at AS "createdAt"
           FROM command_log WHERE ticket_id = ${ticketId} AND step_id = ${stepId} ORDER BY id`.pipe(
         Effect.map((rows) =>
           rows.map((row) => ({

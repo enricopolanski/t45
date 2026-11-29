@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { FilesByPath, StringId, TrimmedNonEmptyString } from "./primitives.ts";
-import type { Role } from "./User.ts";
+import { Role } from "./User.ts";
 
 export class AgentModel extends Schema.Opaque<AgentModel>()(
   Schema.Struct({
@@ -52,6 +52,7 @@ export class Agent extends Schema.Opaque<Agent>()(
     /** A new agent is private to its creator. Publishing shares it with everyone, for good. */
     isPublished: Schema.Boolean,
     status: Schema.Literals(["active", "archived"]),
+    role: Role,
     createdAt: Schema.DateTimeUtcFromString,
     updatedAt: Schema.DateTimeUtcFromString,
   }),
@@ -82,6 +83,7 @@ const REFUSALS = {
   built_in: "T45 manages this agent, so it can't be changed or archived.",
   attached_to_workflow:
     "A workflow step runs an automation of this agent, so it can't be archived. Give that automation another agent first.",
+  last_admin_protected: "An organization must keep at least one active admin.",
 };
 export type Refusal = keyof typeof REFUSALS;
 

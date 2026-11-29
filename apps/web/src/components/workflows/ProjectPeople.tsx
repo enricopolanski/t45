@@ -387,6 +387,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
                   }
                   placeholder={t("Add a member")}
                   disabled={busy}
+                  canPickAgents
                 />
               </div>
               {renderDefault(
