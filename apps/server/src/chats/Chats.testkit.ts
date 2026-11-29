@@ -65,6 +65,7 @@ const seedPresets = Effect.gen(function* () {
       creatorUserId: null,
       isPublished: true,
       status: "active",
+      role: "member",
       createdAt: now,
       updatedAt: now,
     });
@@ -175,13 +176,13 @@ export const seedChat = (chat: {
                     ticketId: ticket.id,
                     stepId: chat.stepId,
                     automationId: AutomationId.make(chat.id),
-                    effectiveUserId: "fixture",
+                    startedByActorId: "fixture",
                     isAutomatic: false,
                   }
                 : {
                     type: "manual",
                     automationId: AutomationId.make("fixture"),
-                    effectiveUserId: "fixture",
+                    startedByActorId: "fixture",
                   },
           },
     );

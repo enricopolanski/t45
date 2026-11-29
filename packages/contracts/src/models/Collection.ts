@@ -18,7 +18,7 @@ import {
   RecordTableColumns as CollectionColumnOrder,
   valuesProblem,
 } from "./Field.ts";
-import type { Role, State } from "./User.ts";
+import type { Role } from "./User.ts";
 import { StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
 
 export { CollectionColumnOrder };
@@ -278,17 +278,26 @@ export class CollectionRecord extends Schema.Opaque<CollectionRecord>()(
   }),
 ) {}
 
+/**
+ * The collection T45 ships with, empty, whose records let outside tools such as an MCP client act
+ * as an actor: each is keyed by the SHA-256 of a token the tool sends as `Authorization: Bearer`.
+ */
+export const ACCESS_TOKENS = {
+  collectionId: "access-tokens",
+  tokenHashFieldId: "token_hash",
+  actorIdFieldId: "actor_id",
+} as const;
+
 /** Admins and the members a collection lists see and edit its records. */
 export const canEditRecords = (
-  user: { readonly id: string; readonly role: Role; readonly state: State },
+  actor: { readonly id: string; readonly role: Role },
   collection: Pick<Collection, "memberUserIds">,
-) =>
-  user.state === "active" && (user.role === "admin" || collection.memberUserIds.includes(user.id));
+) => actor.role === "admin" || collection.memberUserIds.includes(actor.id);
 
 export const canReadRecords = (
-  user: Parameters<typeof canEditRecords>[0],
+  actor: Parameters<typeof canEditRecords>[0],
   collection: Pick<Collection, "memberUserIds" | "isPublished">,
-) => user.state === "active" && (collection.isPublished || canEditRecords(user, collection));
+) => collection.isPublished || canEditRecords(actor, collection);
 
 /** A record's key: its primary key's value, trimmed; null when it has none. */
 export const recordKeyOf = (

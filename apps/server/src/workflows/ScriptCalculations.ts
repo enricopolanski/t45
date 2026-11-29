@@ -156,9 +156,12 @@ export const makeScriptCalculations = Effect.gen(function* () {
       const field = getInputField(steps, input);
       if (field?.type !== "records" || (input.records.includeProposals && !field.isReviewed))
         return false;
-      const collection = yield* collectionAccess
-        .requireReadable(actorId, field.collectionId)
-        .pipe(Effect.catchTags({ NotFound: () => Effect.succeed(null) }));
+      const collection = yield* collectionAccess.requireReadable(actorId, field.collectionId).pipe(
+        Effect.catchTags({
+          NotFound: () => Effect.succeed(null),
+          AccessDenied: () => Effect.succeed(null),
+        }),
+      );
       if (
         collection === null ||
         !input.records.fields.every((id) => collection.fields.some((field) => field.id === id))

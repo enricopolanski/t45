@@ -403,6 +403,7 @@ export function CollectionEditor({
             }
             placeholder={t("Add a member")}
             disabled={busy}
+            canPickAgents
           />
         </section>
       ) : null}

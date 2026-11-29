@@ -5,7 +5,9 @@ import * as Struct from "effect/Struct";
 
 import { Agent, AgentModel, Refused } from "../models/Agent.ts";
 import { StringId } from "../models/primitives.ts";
-import { AccessDenied, NotFound } from "./errors.ts";
+import { Role } from "../models/User.ts";
+import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
+import { NotFound } from "./errors.ts";
 
 class SaveAgentRequest extends Schema.Opaque<SaveAgentRequest>()(
   Schema.Struct(
@@ -35,6 +37,7 @@ export const AgentSummary = Schema.Struct(
     "creatorUserId",
     "isPublished",
     "status",
+    "role",
   ]),
 );
 export type AgentSummary = typeof AgentSummary.Type;
@@ -57,4 +60,9 @@ export const Agents = RpcGroup.make(
     success: Agent,
     error: AgentErrors,
   }),
+  Rpc.make("changeRole", {
+    payload: { agentId: StringId, role: Role },
+    success: Agent,
+    error: Schema.Union([Refused, NotFound]),
+  }).middleware(AdminOnly),
 ).prefix("agents.");

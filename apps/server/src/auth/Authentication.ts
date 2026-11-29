@@ -1,5 +1,5 @@
 import { StringId } from "@t45/contracts/models/primitives";
-import { AuthSessionId } from "@t45/contracts/resources/Session";
+import { AuthSessionId } from "@t45/contracts/auth/Authorization";
 import { Locale, Role, State } from "@t45/contracts/models/User";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
+import { AgentRepository } from "../agents/AgentRepository.ts";
 import * as ServerConfig from "../config.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 
@@ -152,6 +153,18 @@ export const layer = Layer.unwrap(
 
 const SESSION_TTL = Duration.days(30);
 
+/** The person or agent with the id as the actor they act as, or null when they are not active. */
+export const makeActiveActor = Effect.gen(function* () {
+  const users = yield* UserRepository;
+  const agents = yield* AgentRepository;
+  return Effect.fnUntraced(function* (id: string) {
+    const user = yield* users.get(id);
+    if (user !== null) return user.state === "active" ? { id, role: user.role } : null;
+    const agent = yield* agents.get(id);
+    return agent?.status === "active" ? { id, role: agent.role } : null;
+  });
+});
+
 const SessionRow = Schema.Struct({
   sessionId: AuthSessionId,
   userId: StringId,
@@ -169,16 +182,10 @@ const decodeRevoked = Schema.decodeUnknownEffect(
 const makeSessions = Effect.gen(function* () {
   const crypto = yield* Crypto.Crypto;
   const sql = yield* SqlClient.SqlClient;
-  const stateDir = yield* ServerConfig.stateDir;
   const revocations = yield* PubSub.unbounded<AuthSessionId>();
 
   const sha256 = (value: string) =>
     crypto.digest("SHA-256", new TextEncoder().encode(value)).pipe(Effect.map(Base64Url.encode));
-
-  // Cookies are scoped by host, not port, so every server that can be live on
-  // one hostname (parallel dev servers) needs its own cookie name, or signing in
-  // to one signs you out of the others.
-  const cookieName = `t45_session_${(yield* sha256(stateDir)).slice(0, 12)}`;
 
   const publishRevoked = Effect.fnUntraced(function* (rows: ReadonlyArray<unknown>) {
     const revoked = yield* decodeRevoked(rows);
@@ -238,7 +245,6 @@ const makeSessions = Effect.gen(function* () {
     `.pipe(Effect.flatMap(publishRevoked), Effect.orDie);
 
   return {
-    cookieName,
     issue,
     authenticate,
     revoke,
@@ -253,6 +259,20 @@ export const make = Effect.gen(function* () {
   const users = yield* UserRepository;
   const sql = yield* SqlClient.SqlClient;
 
+  const getOrRegisterUser = (identity: ValidatedIdentity, now: DateTime.Utc) =>
+    users.get(identity.subject).pipe(
+      Effect.andThen((maybeUser) =>
+        maybeUser
+          ? Effect.succeed(maybeUser)
+          : users.register({
+              id: identity.subject,
+              email: identity.email,
+              displayName: identity.name?.trim() || identity.email.trim() || identity.subject,
+              createdAt: now,
+            }),
+      ),
+    );
+
   const loginWithIdentityToken = Effect.fnUntraced(function* (
     input: Parameters<IdentityTokenValidator["Service"]["validate"]>[0],
   ) {
@@ -264,20 +284,15 @@ export const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const now = yield* DateTime.now;
-          const user =
-            (yield* users.get(identity.subject)) ??
-            (yield* users.register({
-              id: identity.subject,
-              email: identity.email,
-              displayName: identity.name?.trim() || identity.email.trim() || identity.subject,
-              createdAt: now,
-            }));
+          const user = yield* getOrRegisterUser(identity, now);
 
           if (user.state === "deactivated") {
             return yield* new UserDeactivatedError({ userId: user.id });
           }
 
-          // Sign-in refreshes the email; the name and avatar stay the user's.
+          // The external provider (GitHub, Google, Azure Entra, etc) tell us the email of the user.
+          // If the user changed email on those platforms, we also update it here.
+          // But we keep the other information unchanged.
           if (user.email !== identity.email) {
             yield* users.update({
               ...user,

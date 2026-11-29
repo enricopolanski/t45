@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import type { Agent } from "./Agent.ts";
 import { Avatar } from "./Avatar.ts";
 import { StringId, TrimmedNonEmptyString } from "./primitives.ts";
 
@@ -46,11 +47,17 @@ export const reactivationRefusal = (user: Pick<User, "state">) => stateRefusal(u
 /** The organization must keep another active admin before this one loses access or their role. */
 export const lastAdminRefusal = (
   users: ReadonlyArray<Pick<User, "id" | "role" | "state">>,
-  target: Pick<User, "id" | "role" | "state">,
-) =>
-  canManageUsers(target) && !users.some((user) => user.id !== target.id && canManageUsers(user))
+  agents: ReadonlyArray<Pick<Agent, "id" | "role" | "status">>,
+  targetId: string,
+) => {
+  const activeAdminIds = [
+    ...users.filter(canManageUsers),
+    ...agents.filter((agent) => agent.status === "active" && agent.role === "admin"),
+  ].map(({ id }) => id);
+  return activeAdminIds.length === 1 && activeAdminIds[0] === targetId
     ? ("last_admin_protected" as const)
     : null;
+};
 
 const REFUSALS = {
   invalid_member_state: "This user's state does not allow this action.",

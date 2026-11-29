@@ -47,7 +47,8 @@ import {
   WorkflowVersion,
 } from "../models/Workflow.ts";
 import { Refused as ChatRefused } from "../models/Chat.ts";
-import { AccessDenied, NotFound } from "./errors.ts";
+import { AccessDenied } from "../auth/Authorization.ts";
+import { NotFound } from "./errors.ts";
 
 export const WorkflowErrors = Schema.Union([WorkflowRefused, NotFound, AccessDenied]);
 
@@ -409,11 +410,10 @@ export const StepView = Schema.Struct({
   history: Schema.Array(
     Schema.Struct({
       command: Schema.String,
-      /** Who ran it, or on whose authority an agent did. */
-      userId: Schema.NullOr(StringId),
-      agentId: Schema.NullOr(StringId),
+      /** Who ran it. */
+      actorId: Schema.NullOr(StringId),
       fieldKey: Schema.NullOr(TrimmedNonEmptyString),
-      /** Whether entering the step ran it, on the authority of its assignee. */
+      /** Whether entering the step ran it. */
       isAutomatic: Schema.Boolean,
       automation: Schema.NullOr(Schema.Struct({ id: AutomationId, title: TrimmedNonEmptyString })),
       createdAt: Schema.DateTimeUtcFromString,

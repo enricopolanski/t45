@@ -14,6 +14,10 @@
 
 - [ ] Define how to prevent duplicate workflow actions when pending inputs are replayed after a new input starts a failed chat, or server startup recovers a running chat. Replacing the generated conversation does not undo committed workflow changes, and new tool-call IDs can bypass the existing receipt ledger. Workflow assistant writes now deduplicate a repeated request ID transactionally; a replay where the agent chooses new IDs, and step receipts keyed by native call IDs, still need a policy.
 
+## Access tokens
+
+- [ ] Improve how a new token is handed over. It shows once, as a small line above the Access tokens table, and is easy to miss: in the first real try the person opened the record looking for it and pasted the Token hash instead, which is also 43 characters and can't sign in.
+
 ## Real-VM verification
 
 - [ ] Exercise the workflow assistant inside a real microVM on a machine with KVM: confirm that the MCP process runs in `/work`, a reply written through `sandbox.write` wakes its filesystem watcher, and all five operations return confirmed results. Local bundled-tool checks do not verify guest filesystem notifications.

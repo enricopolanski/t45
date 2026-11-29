@@ -1,5 +1,4 @@
-import { Authorization, CurrentActor, CurrentUser } from "@t45/contracts/Authorization";
-import { AccessDenied } from "@t45/contracts/resources/errors";
+import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { Chats } from "@t45/contracts/resources/Chats";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -9,28 +8,29 @@ import { ChatService } from "./ChatService.ts";
 export const layer = Chats.middleware(Authorization).toLayer(
   Effect.gen(function* () {
     const chats = yield* ChatService;
+    const currentMember = Effect.map(CurrentActor, ({ id }) => ({ userId: id }));
     const asMember =
       <I, A, E>(
-        call: (input: I, member: Effect.Success<typeof CurrentUser>) => Effect.Effect<A, E>,
+        call: (input: I, member: Effect.Success<typeof currentMember>) => Effect.Effect<A, E>,
       ) =>
       (input: I) =>
-        Effect.flatMap(CurrentUser, (member) => call(input, member));
+        Effect.flatMap(currentMember, (member) => call(input, member));
 
     return Chats.of({
       "chats.report": ({ message }) =>
         Effect.gen(function* () {
           const actor = yield* CurrentActor;
-          if (!("chatId" in actor))
+          if (actor.chatId === undefined)
             return yield* new AccessDenied({
               message: "Only a running agent can report progress.",
             });
           yield* chats.report(actor.chatId, message);
         }),
-      "chats.listTargets": () => Effect.flatMap(CurrentUser, chats.listTargets),
+      "chats.listTargets": () => Effect.flatMap(currentMember, chats.listTargets),
       "chats.watchList": () =>
-        Stream.unwrap(Effect.map(CurrentUser, (member) => chats.subscribe(member))),
+        Stream.unwrap(Effect.map(currentMember, (member) => chats.subscribe(member))),
       "chats.watch": (input) =>
-        Stream.unwrap(Effect.map(CurrentUser, (member) => chats.open(input, member))),
+        Stream.unwrap(Effect.map(currentMember, (member) => chats.open(input, member))),
       "chats.getHistory": asMember(chats.history),
       "chats.getMessage": asMember(chats.message),
       "chats.send": asMember(chats.send),

@@ -5,7 +5,7 @@ import {
   AutomationId,
   type Phase,
 } from "@t45/contracts/models/Automation";
-import { Authorization, CurrentUser } from "@t45/contracts/Authorization";
+import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Automations } from "@t45/contracts/resources/Automations";
 import * as Crypto from "effect/Crypto";
@@ -46,8 +46,8 @@ export const layer = Automations.middleware(Authorization).toLayer(
       );
     /** Admins get no exception: the agent they pick must be theirs to use. */
     const requireUse = (agent: Agent | null) =>
-      Effect.flatMap(CurrentUser, ({ userId }) =>
-        agent === null || canUse(agent, userId)
+      Effect.flatMap(CurrentActor, ({ id }) =>
+        agent === null || canUse(agent, id)
           ? Effect.void
           : Effect.fail(new Refused({ reason: "agent_unavailable" })),
       );
@@ -64,7 +64,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
     /** Finds the automation the caller may run now. */
     const findRunnable = Effect.fnUntraced(function* (id: AutomationId) {
       const automation = yield* found(yield* automations.get(id));
-      if (!canRun(yield* CurrentUser, yield* agents.get(automation.agentId)))
+      if (!canRun(yield* CurrentActor, yield* agents.get(automation.agentId)))
         return yield* new Refused({ reason: "agent_unavailable" });
       return automation;
     });
@@ -78,7 +78,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
           .map(({ trigger, ...run }) => ({
             ...run,
             stepId: trigger.type === "step" ? trigger.stepId : null,
-            ranBy: trigger.effectiveUserId,
+            ranBy: trigger.startedByActorId,
             isAutomatic: trigger.type === "step" && trigger.isAutomatic,
             phase: trigger.type === "step" ? (trigger.phase ?? 1) : 1,
           })),
@@ -111,11 +111,11 @@ export const layer = Automations.middleware(Authorization).toLayer(
         ),
       "automations.listForSteps": () =>
         Effect.gen(function* () {
-          const { userId } = yield* CurrentUser;
+          const { id } = yield* CurrentActor;
           const available = new Set<string>();
           for (const agent of yield* agents.list) {
             if (
-              canUse(agent, userId) &&
+              canUse(agent, id) &&
               canWorkSteps(agent, yield* capabilities.listForAgent(agent.id))
             )
               available.add(agent.id);
@@ -160,7 +160,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
                 ...phaseAgents,
               ];
               if (settings.agentId !== saved.agentId) yield* requireUse(agent);
-              const { userId } = yield* CurrentUser;
+              const { id: actorId } = yield* CurrentActor;
               for (const workflow of changed.length > 0 ? yield* workflows.listAttaching(id) : [])
                 for (const each of changed) {
                   if (
@@ -168,7 +168,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
                     !canAttachAgent(
                       each,
                       workflow,
-                      userId,
+                      actorId,
                       yield* capabilities.listForAgent(each.id),
                     )
                   )
@@ -191,7 +191,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
               {
                 type: "manual",
                 automationId: automation.id,
-                effectiveUserId: (yield* CurrentUser).userId,
+                startedByActorId: (yield* CurrentActor).id,
               },
               automation.agentId,
               { title: automation.title, input: { text: automation.prompt, attachments: [] } },

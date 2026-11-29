@@ -1,5 +1,6 @@
 import { translate } from "~/i18n/locale";
 import { useAtomValue } from "@effect/atom-react";
+import type { Role } from "@t45/contracts/models/User";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
@@ -50,6 +51,12 @@ export const agentActions = {
     mutate(api("agents.archive", { agentId }), agentsList, translate("Couldn't archive the agent")),
   publish: (agentId: string) =>
     mutate(api("agents.publish", { agentId }), agentsList, translate("Couldn't publish the agent")),
+  changeRole: (agentId: string, role: Role) =>
+    mutate(
+      api("agents.changeRole", { agentId, role }),
+      agentsList,
+      translate("Couldn't update the role"),
+    ),
 };
 
 export const saveAgent = (agentId: string | null, draft: ApiInput<"agents.create">) =>

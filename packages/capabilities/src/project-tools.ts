@@ -21,17 +21,8 @@ serve({
       "workflows.getTicket",
       "Read a visible ticket, including its steps, values and IDs.",
     ),
-    rpcTool(
-      "create_ticket",
-      "workflows.startTicket",
-      "Start a ticket using the member's permissions.",
-      project,
-    ),
-    rpcTool(
-      "set_field",
-      "workflows.setStepField",
-      "Set a field on an actionable step using the member's permissions.",
-    ),
+    rpcTool("create_ticket", "workflows.startTicket", "Start a ticket.", project),
+    rpcTool("set_field", "workflows.setStepField", "Set a field on an actionable step."),
     rpcTool(
       "propose_value",
       "workflows.proposeStepField",

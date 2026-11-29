@@ -89,7 +89,7 @@ describe("chats", () => {
           {
             type: "manual",
             automationId: AutomationId.make("fixture"),
-            effectiveUserId: "fixture",
+            startedByActorId: "fixture",
           },
           agentId,
           {
@@ -128,7 +128,7 @@ describe("chats", () => {
             {
               type: "manual",
               automationId: AutomationId.make("fixture"),
-              effectiveUserId: "fixture",
+              startedByActorId: "fixture",
             },
             agentId,
             {
@@ -247,7 +247,7 @@ describe("chats", () => {
         alice,
       );
       const runId = yield* chats.startAutomation(
-        { type: "manual", automationId: AutomationId.make("fixture"), effectiveUserId: "fixture" },
+        { type: "manual", automationId: AutomationId.make("fixture"), startedByActorId: "fixture" },
         agentId,
         {
           title: "Inbox digest",

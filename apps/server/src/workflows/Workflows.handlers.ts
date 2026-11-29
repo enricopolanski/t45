@@ -1,13 +1,14 @@
-import { Authorization, CurrentActor, CurrentUser } from "@t45/contracts/Authorization";
+import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { Workflows } from "@t45/contracts/resources/Workflows";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
+import { CurrentUser } from "../auth/Authorization.ts";
 import { WorkflowService } from "./WorkflowService.ts";
 
 const asViewer = <A, E, R>(run: (actorId: string) => Effect.Effect<A, E, R>) =>
-  Effect.flatMap(CurrentUser, (user) => run(user.userId));
-const caller = Effect.map(CurrentActor, (actor) => ("userId" in actor ? actor.userId : actor));
+  Effect.flatMap(CurrentUser, ({ id }) => run(id));
+const caller = Effect.map(CurrentActor, ({ id }) => id);
 
 export const layer = Workflows.middleware(Authorization).toLayer(
   Effect.gen(function* () {

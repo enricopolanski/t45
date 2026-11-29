@@ -46,7 +46,7 @@ export const layer = Layer.effect(
           'isConversational', json(CASE WHEN is_conversational THEN 'true' ELSE 'false' END),
           'creatorUserId', creator_user_id,
           'isPublished', json(CASE WHEN is_published THEN 'true' ELSE 'false' END),
-          'status', status, 'createdAt', created_at, 'updatedAt', updated_at) AS agent
+          'status', status, 'role', role, 'createdAt', created_at, 'updatedAt', updated_at) AS agent
         FROM agents WHERE ${where} ORDER BY name COLLATE NOCASE`.pipe(
         Effect.flatMap((rows) => decodeAgents(rows.map((row) => row.agent))),
         Effect.orDie,
@@ -67,17 +67,17 @@ export const layer = Layer.effect(
         const row = yield* encodeAgent(agent).pipe(Effect.orDie);
         yield* requireNameFree(row);
         yield* sql`INSERT INTO agents (id, name, instructions, model, files, network,
-            is_conversational, creator_user_id, is_published, status, created_at,
+            is_conversational, creator_user_id, is_published, status, role, created_at,
             updated_at)
           VALUES (${row.id}, ${row.name}, ${row.instructions}, ${row.model}, ${row.files},
             ${row.permissions.network},
             ${row.isConversational}, ${row.creatorUserId}, ${row.isPublished}, ${row.status},
-            ${row.createdAt}, ${row.updatedAt})
+            ${row.role}, ${row.createdAt}, ${row.updatedAt})
           ON CONFLICT (id) DO UPDATE SET name = excluded.name,
             instructions = excluded.instructions, model = excluded.model, files = excluded.files,
             network = excluded.network,
             is_conversational = excluded.is_conversational, is_published = excluded.is_published,
-            status = excluded.status, updated_at = excluded.updated_at`;
+            status = excluded.status, role = excluded.role, updated_at = excluded.updated_at`;
         yield* sql`DELETE FROM agent_skills WHERE agent_id = ${agent.id}`;
         for (const skillId of new Set(agent.skills)) {
           yield* sql`INSERT INTO agent_skills (agent_id, skill_id) VALUES (${agent.id}, ${skillId})`;

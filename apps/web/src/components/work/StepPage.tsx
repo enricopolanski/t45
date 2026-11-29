@@ -569,7 +569,7 @@ function StepHistory({ view }: { readonly view: StepView }) {
         {summarizeHistory(view.history, t).map((entry, at) => (
           // oxlint-disable-next-line react/no-array-index-key -- The log only grows at its end.
           <li key={at} className="flex flex-col gap-0.5">
-            <ActorName actor={entry.agentId ?? entry.userId} />
+            <ActorName actor={entry.actorId} />
             <span className="text-xs text-muted-foreground">
               {entry.label} · {formatRelativeTimeLabel(entry.createdAt, now)}
             </span>

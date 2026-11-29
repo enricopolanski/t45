@@ -12,8 +12,8 @@ import {
   AutomationId,
   Phase,
 } from "../models/Automation.ts";
-import { AdminOnly } from "../Authorization.ts";
-import { AccessDenied, NotFound } from "./errors.ts";
+import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
+import { NotFound } from "./errors.ts";
 
 const Settings = Struct.pick(Automation.fields, [
   "title",

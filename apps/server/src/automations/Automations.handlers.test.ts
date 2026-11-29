@@ -1,9 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
-import { AuthSessionId } from "@t45/contracts/resources/Session";
-
-import { Authorization, CurrentActor } from "@t45/contracts/Authorization";
+import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { Automations } from "@t45/contracts/resources/Automations";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -85,12 +83,7 @@ const clientAs = (role: "admin" | "member") =>
     Effect.provide(
       Layer.merge(
         Layer.succeed(Authorization)((effect) =>
-          Effect.provideService(effect, CurrentActor, {
-            sessionId: AuthSessionId.make(`${role}-session`),
-            userId: `user-${role}`,
-            role,
-            state: "active",
-          }),
+          Effect.provideService(effect, CurrentActor, { id: `user-${role}`, role }),
         ),
         AdminOnly.layer,
       ),
@@ -112,7 +105,11 @@ it.effect("Run now posts the prompt to a new chat", () =>
     });
     const { chatId } = yield* nextRun();
     assert.deepEqual(yield* runOf(chatId), {
-      origin: { type: "manual", automationId: AutomationId.make("report"), effectiveUserId: ADMIN },
+      origin: {
+        type: "manual",
+        automationId: AutomationId.make("report"),
+        startedByActorId: ADMIN,
+      },
       agentId: CLERK,
       title: "Automation report",
       inputs: [{ text: "Run report", attachments: [] }],
