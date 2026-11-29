@@ -1080,7 +1080,6 @@ export const de = {
     "Schreibe eine eigene Antwort oder lasse das Feld leer, um die Auswahl zu verwenden",
   "Unable to render diagram: {0}": "Diagramm konnte nicht angezeigt werden: {0}",
   Unassigned: "Nicht zugewiesen",
-  Unconfirmed: "Unbestätigt",
   "Unavailable automation": "Automatisierung nicht verfügbar",
   "Unavailable context, {0}": "Kontext nicht verfügbar, {0}",
   Unblock: "Freigeben",

@@ -1083,7 +1083,6 @@ export const it = {
     "Scrivi una risposta o lascia il campo vuoto per usare l’opzione selezionata",
   "Unable to render diagram: {0}": "Impossibile visualizzare il diagramma: {0}",
   Unassigned: "Senza assegnatario",
-  Unconfirmed: "Da confermare",
   "Unavailable automation": "Automazione non disponibile",
   "Unavailable context, {0}": "Contesto non disponibile, {0}",
   Unblock: "Sblocca",
