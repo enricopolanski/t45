@@ -537,6 +537,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const chat = yield* readableChat(member, input.chatId);
         const sessionId = yield* sessionOf(chat, input.sessionId);
+        if (input.before === undefined) return yield* pageOf(chat.id, sessionId, null);
         const before = yield* repository.message(chat.id, sessionId, input.before);
         if (before === null) return yield* notFound();
         return yield* pageOf(chat.id, sessionId, before.ordinal);

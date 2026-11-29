@@ -131,8 +131,9 @@ export const ReportProgress = Rpc.make("chats.report", {
 
 export const Chats = RpcGroup.make(
   Rpc.make("listTargets", { success: Schema.Array(ChatTarget), error: AccessDenied }),
+  /** The page of a session's messages before `before`, its newest page when `before` is absent. */
   Rpc.make("getHistory", {
-    payload: { chatId: ChatId, sessionId: SessionId, before: SessionMessage.ID },
+    payload: { chatId: ChatId, sessionId: SessionId, before: Schema.optional(SessionMessage.ID) },
     success: ChatHistory,
     error: ChatErrors,
   }),
