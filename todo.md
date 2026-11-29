@@ -18,6 +18,10 @@
 
 - [ ] Improve how a new token is handed over. It shows once, as a small line above the Access tokens table, and is easy to miss: in the first real try the person opened the record looking for it and pasted the Token hash instead, which is also 43 characters and can't sign in.
 
+## Anthropic model list: failed connections
+
+- [ ] Find out why the server's request to `https://api.anthropic.com/v1/models` sometimes fails with `fetch failed` / `AggregateError` from `internalConnectMultiple`, often on the first request after a server start. Seen in dev on WSL, where `curl -6` to api.anthropic.com fails while IPv4 connects in about 20 ms, so Node's address-family fallback is the first suspect. Until then, a failed fetch only leaves the Anthropic models out of the agent editor, for the 5 minutes the model list is cached.
+
 ## Real-VM verification
 
 - [ ] Exercise the workflow assistant inside a real microVM on a machine with KVM: confirm that the MCP process runs in `/work`, a reply written through `sandbox.write` wakes its filesystem watcher, and all five operations return confirmed results. Local bundled-tool checks do not verify guest filesystem notifications.
