@@ -6,7 +6,7 @@ import { CalculationEdits, CalculationPreview, CalculationReview } from "./Calcu
 import {
   type Field,
   FieldPathSegment,
-  type FieldValues,
+  FieldValues,
   hasDistinctIds,
   StepFieldReference,
   valuesProblem,
@@ -43,6 +43,17 @@ export const formatCalculatorLabel = (
   );
 };
 
+/** Record fields people fill in or correct on the step, one record of a records input at a time. */
+export const CalculatorItems = Schema.Struct({
+  /** The records input, by its name among the calculator's inputs. */
+  input: TrimmedNonEmptyString,
+  /** Top-level fields of the input's records, each a field the input passes to the script. */
+  fields: Schema.UniqueArray(FieldPathSegment),
+  /** Paths, `field` or `group.field`, a record is complete without. */
+  optional: Schema.optionalKey(Schema.UniqueArray(TrimmedNonEmptyString)),
+});
+export type CalculatorItems = typeof CalculatorItems.Type;
+
 export const StepCalculator = Schema.Struct({
   id: TrimmedNonEmptyString,
   version: NonNegativeInt,
@@ -55,6 +66,7 @@ export const StepCalculator = Schema.Struct({
   previewColumns: Schema.optionalKey(StepPreviewColumns),
   exportTemplateId: Schema.optionalKey(AttachmentId),
   exportAutomationId: Schema.optionalKey(StringId),
+  items: Schema.optionalKey(CalculatorItems),
 });
 export type StepCalculator = typeof StepCalculator.Type;
 
@@ -209,9 +221,19 @@ export const applyScriptResultValues = (
   ...outputs,
 });
 
+export const ItemExclusion = Schema.Struct({
+  reason: TrimmedNonEmptyString,
+  userId: StringId,
+  at: Schema.DateTimeUtcFromString,
+});
+
 export const StepCalculation = Schema.Struct({
   rows: Schema.Record(FieldPathSegment, CalculationEdits),
   approvedRevision: Schema.optionalKey(TrimmedNonEmptyString),
+  /** What people entered per record key, in place of the record's values of the same fields. */
+  items: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, FieldValues)),
+  /** Records people chose to leave out of the calculation, by key. */
+  excludedItems: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, ItemExclusion)),
 });
 
 export const CalculationResult = Schema.Struct({

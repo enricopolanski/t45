@@ -72,6 +72,10 @@ const Section = Schema.Struct({
 export type CalculationSection = typeof Section.Type;
 
 export const CalculationReview = Schema.Struct({
+  /** Points for the whole calculation that don't hold up approval. */
+  notices: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ label: Schema.String, lines: Schema.Array(Schema.String) })),
+  ),
   sections: Schema.Array(Section),
   canApprove: Schema.Boolean,
   approvalLabel: Schema.optionalKey(Schema.String),

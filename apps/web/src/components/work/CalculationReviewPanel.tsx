@@ -24,6 +24,7 @@ import {
 } from "../ui/dialog";
 import { Field } from "../ui/field";
 import { Input } from "../ui/input";
+import { CalculationItems } from "./CalculationItems";
 import { CardFold } from "./CardFold";
 import { StepResultHistory, formatStepResultValue } from "./StepResultHistory";
 
@@ -225,10 +226,13 @@ function ResultRow({
 export function CalculationReviewPanel({
   view,
   editable,
+  fileExport,
   onChanged,
 }: {
   readonly view: StepView;
   readonly editable: boolean;
+  /** The step's file export, shown beside approval when the step completes records one at a time. */
+  readonly fileExport?: ((isDisabled: boolean) => React.ReactNode) | undefined;
   readonly onChanged: () => void;
 }) {
   const t = useTranslation();
@@ -243,6 +247,7 @@ export function CalculationReviewPanel({
       </p>
     );
   const { ticket, step } = view;
+  const { labels } = review;
   async function approve(revision: string) {
     if (busy) return;
     setBusy(true);
@@ -279,56 +284,77 @@ export function CalculationReviewPanel({
     );
   }
 
+  function renderSection(section: CalculationSection) {
+    const visible = section.rows.filter(({ isVisible }) => isVisible);
+    const additional = section.rows.filter(({ isVisible }) => !isVisible);
+    return (
+      <CardFold title={section.label} key={section.key}>
+        <div className="flex justify-end">
+          <StepResultHistory
+            ticketId={ticket.id}
+            stepDefinitionId={step.stepDefinitionId}
+            resultKey={section.key}
+            labels={labels}
+            label={section.label}
+            showLabel
+          />
+        </div>
+        {section.forms.map((form) => (
+          <div key={JSON.stringify([form.rowId, form.editors.map(({ id }) => id)])}>
+            {renderForm(form)}
+          </div>
+        ))}
+        {section.cards.map((card) => (
+          <ResultCard key={card.label} card={card} />
+        ))}
+        {visible.map((row) => (
+          <ResultRow key={row.id} row={row} renderForm={renderForm} />
+        ))}
+        {visible.length === 0 && section.emptyRowsLabel && (
+          <p className="text-sm text-muted-foreground">{section.emptyRowsLabel}</p>
+        )}
+        {editable && additional.length > 0 && section.additionalRowsLabel && (
+          <details>
+            <summary className="w-fit cursor-pointer text-sm font-medium text-primary">
+              {section.additionalRowsLabel}
+            </summary>
+            {additional.map((row) => (
+              <ResultRow key={row.id} row={row} renderForm={renderForm} />
+            ))}
+          </details>
+        )}
+      </CardFold>
+    );
+  }
+
+  const pending = result.isPending && (
+    <p role="status" className="text-sm text-muted-foreground">
+      {t("Calculating results…")}
+    </p>
+  );
+  if (review.items !== undefined)
+    return (
+      <div className="flex min-w-0 flex-col gap-4">
+        {error && <ErrorText text={error} />}
+        {pending}
+        <CalculationItems
+          view={view}
+          items={review.items}
+          result={result}
+          isEditable={editable}
+          isBusy={busy}
+          onApprove={() => void approve(result.revision)}
+          fileExport={fileExport}
+          renderSection={renderSection}
+          onChanged={onChanged}
+        />
+      </div>
+    );
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {error && <ErrorText text={error} />}
-      {result.isPending && (
-        <p role="status" className="text-sm text-muted-foreground">
-          {t("Calculating results…")}
-        </p>
-      )}
-      {result.sections.map((section) => {
-        const visible = section.rows.filter(({ isVisible }) => isVisible);
-        const additional = section.rows.filter(({ isVisible }) => !isVisible);
-        return (
-          <CardFold title={section.label} key={section.key}>
-            <div className="flex justify-end">
-              <StepResultHistory
-                ticketId={ticket.id}
-                stepDefinitionId={step.stepDefinitionId}
-                resultKey={section.key}
-                labels={review.labels}
-                label={section.label}
-                showLabel
-              />
-            </div>
-            {section.forms.map((form) => (
-              <div key={JSON.stringify([form.rowId, form.editors.map(({ id }) => id)])}>
-                {renderForm(form)}
-              </div>
-            ))}
-            {section.cards.map((card) => (
-              <ResultCard key={card.label} card={card} />
-            ))}
-            {visible.map((row) => (
-              <ResultRow key={row.id} row={row} renderForm={renderForm} />
-            ))}
-            {visible.length === 0 && section.emptyRowsLabel && (
-              <p className="text-sm text-muted-foreground">{section.emptyRowsLabel}</p>
-            )}
-            {editable && additional.length > 0 && section.additionalRowsLabel && (
-              <details>
-                <summary className="w-fit cursor-pointer text-sm font-medium text-primary">
-                  {section.additionalRowsLabel}
-                </summary>
-                {additional.map((row) => (
-                  <ResultRow key={row.id} row={row} renderForm={renderForm} />
-                ))}
-              </details>
-            )}
-          </CardFold>
-        );
-      })}
+      {pending}
+      {result.sections.map(renderSection)}
       {editable && (
         <section className="card space-y-3 p-4">
           {result.approvalLabel && (

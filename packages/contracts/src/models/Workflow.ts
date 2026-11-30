@@ -788,6 +788,8 @@ const REFUSALS = {
   file_export_failed: "The file couldn't be generated.",
   invalid_calculator_edit: "These changes do not fit a calculation row.",
   calculation_not_ready: "The current result is not ready to approve.",
+  invalid_calculated_item: "These values do not fit this record's fields on the step.",
+  calculated_items_incomplete: "Complete or exclude every record before approving the calculation.",
   calculation_changed:
     "The calculation has changed. Review the current results before sending them.",
   invalid_automations:

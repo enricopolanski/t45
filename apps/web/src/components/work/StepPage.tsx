@@ -251,6 +251,22 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
       for (const { fieldKey, attachmentId } of uploaded)
         await api("workflows.attachStepFile", { ...step, attachmentId, fieldKey });
     });
+  const exportButton = (isDisabled = false) => (
+    <Button
+      type="button"
+      className="self-end"
+      disabled={busy || isDisabled}
+      onClick={() =>
+        void act(async () => {
+          const file = await api("workflows.exportStepResult", step);
+          window.location.assign(attachmentUrl(file));
+        })
+      }
+    >
+      <FileChartColumnIncreasing aria-hidden />
+      {view.fileExport?.label ?? t("Download file")}
+    </Button>
+  );
   // The workflow's step this one is, or sits in, shown among all the others.
   const rootId = view.parents[0]?.id ?? view.step.id;
   const recordStatus = (field: FieldView) => {
@@ -300,24 +316,19 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
           defaultOpen={false}
         />
       )}
-      {view.fileExport !== undefined && actions.canEditFields && (
-        <Button
-          type="button"
-          className="self-end"
-          disabled={busy}
-          onClick={() =>
-            void act(async () => {
-              const file = await api("workflows.exportStepResult", step);
-              window.location.assign(attachmentUrl(file));
-            })
-          }
-        >
-          <FileChartColumnIncreasing aria-hidden />
-          {view.fileExport.label ?? t("Download file")}
-        </Button>
-      )}
+      {view.fileExport !== undefined &&
+        actions.canEditFields &&
+        view.calculatedReview?.items === undefined &&
+        exportButton()}
       {view.calculatedReview && (
-        <CalculationReviewPanel view={view} editable={actions.canEditFields} onChanged={refresh} />
+        <CalculationReviewPanel
+          view={view}
+          editable={actions.canEditFields}
+          fileExport={
+            view.fileExport !== undefined && actions.canEditFields ? exportButton : undefined
+          }
+          onChanged={refresh}
+        />
       )}
       {isHistorical ? (
         <ReadOnlyStepFieldCard

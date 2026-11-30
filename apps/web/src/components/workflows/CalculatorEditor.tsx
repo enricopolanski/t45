@@ -1,4 +1,8 @@
-import { isScriptOutputField, type StepCalculator } from "@t45/contracts/models/StepCalculator";
+import {
+  type CalculatorItems,
+  isScriptOutputField,
+  type StepCalculator,
+} from "@t45/contracts/models/StepCalculator";
 import type { Collection } from "@t45/contracts/models/Collection";
 import { isSameInput, type StepInput } from "@t45/contracts/models/Workflow";
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
@@ -119,16 +123,42 @@ export function CalculatorEditor({
                 ? collections.find(({ id }) => id === field.collectionId)
                 : undefined;
             const records = input?.records;
+            const items = binding.items?.input === name ? binding.items : undefined;
+            // Records people complete on the step take only fields passed to the calculation.
+            const withItems = (next: StepCalculator, changed: CalculatorItems | undefined) => {
+              const { items: _, ...rest } = next;
+              return changed === undefined ? rest : { ...rest, items: changed };
+            };
             const setRecordInput = (records: NonNullable<typeof input>["records"]) => {
               if (source === undefined) return;
-              changeBinding({
-                ...binding,
-                inputs: {
-                  ...binding.inputs,
-                  [name]: records === undefined ? source.input : { ...source.input, records },
-                },
-              });
+              const passed = records?.fields ?? [];
+              changeBinding(
+                withItems(
+                  {
+                    ...binding,
+                    inputs: {
+                      ...binding.inputs,
+                      [name]: records === undefined ? source.input : { ...source.input, records },
+                    },
+                  },
+                  items === undefined || records === undefined
+                    ? binding.items?.input === name
+                      ? undefined
+                      : binding.items
+                    : {
+                        ...items,
+                        fields: items.fields.filter((id) => passed.includes(id)),
+                        optional: (items.optional ?? []).filter((path) =>
+                          passed.includes(path.split(".", 1)[0]!),
+                        ),
+                      },
+                ),
+              );
             };
+            const setItems = (changed: CalculatorItems | undefined) =>
+              changeBinding(withItems(binding, changed));
+            const toggle = (list: ReadonlyArray<string>, id: string, isOn: boolean) =>
+              isOn ? [...list, id] : list.filter((other) => other !== id);
             return (
               <div key={`input-${name}`} className="flex min-w-0 flex-col gap-2">
                 <Field size="xs" label={t("Calculation input {0}", name)}>
@@ -194,6 +224,89 @@ export function CalculatorEditor({
                             ))}
                           </div>
                         </fieldset>
+                        {binding.review && (
+                          <label className="flex items-center gap-2 text-xs">
+                            <Checkbox
+                              checked={items !== undefined}
+                              disabled={disabled}
+                              onCheckedChange={(checked) =>
+                                setItems(checked ? { input: name, fields: [] } : undefined)
+                              }
+                            />
+                            {t("People complete these records on the step")}
+                          </label>
+                        )}
+                        {items !== undefined && (
+                          <fieldset disabled={disabled} className="space-y-1">
+                            <legend className="text-xs text-muted-foreground">
+                              {t("Fields people fill in")}
+                            </legend>
+                            <div className="max-h-48 overflow-y-auto rounded-md border p-2">
+                              {collection.fields
+                                .filter(({ id }) => records.fields.includes(id))
+                                .map((recordField) => {
+                                  const isFilled = items.fields.includes(recordField.id);
+                                  const optional = items.optional ?? [];
+                                  const children =
+                                    recordField.type === "group" ? recordField.fields : [];
+                                  const optionalBox = (path: string, label: string) => (
+                                    <label
+                                      key={path}
+                                      className="flex min-h-7 items-center gap-2 ps-6 text-xs"
+                                    >
+                                      <Checkbox
+                                        checked={optional.includes(path)}
+                                        onCheckedChange={(checked) =>
+                                          setItems({
+                                            ...items,
+                                            optional: toggle(optional, path, checked),
+                                          })
+                                        }
+                                      />
+                                      <span className="truncate">
+                                        {t("{0} is optional", label)}
+                                      </span>
+                                    </label>
+                                  );
+                                  return (
+                                    <div key={recordField.id}>
+                                      <label className="flex min-h-7 items-center gap-2 text-xs">
+                                        <Checkbox
+                                          checked={isFilled}
+                                          onCheckedChange={(checked) =>
+                                            setItems({
+                                              ...items,
+                                              fields: toggle(items.fields, recordField.id, checked),
+                                              optional: optional.filter(
+                                                (path) =>
+                                                  checked ||
+                                                  path.split(".", 1)[0] !== recordField.id,
+                                              ),
+                                            })
+                                          }
+                                        />
+                                        <span className="truncate">
+                                          {recordField.label || recordField.id}
+                                        </span>
+                                      </label>
+                                      {isFilled && [
+                                        optionalBox(
+                                          recordField.id,
+                                          recordField.label || recordField.id,
+                                        ),
+                                        ...children.map((child) =>
+                                          optionalBox(
+                                            `${recordField.id}.${child.id}`,
+                                            child.label || child.id,
+                                          ),
+                                        ),
+                                      ]}
+                                    </div>
+                                  );
+                                })}
+                            </div>
+                          </fieldset>
+                        )}
                         {field?.isReviewed && (
                           <label className="flex items-center gap-2 text-xs">
                             <Checkbox

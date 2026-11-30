@@ -254,6 +254,8 @@ type EditorProps = RecordAssociationProps & {
   /** Shows a linked record as it was just saved. */
   readonly onRecordSaved?: () => void;
   readonly wrapEntryText?: boolean;
+  /** Shows a repeatable group of plain fields as a table only, without switching to forms. */
+  readonly isTableOnly?: boolean;
   readonly recordStatus?:
     | ((field: FieldView) => ((record: FieldView["records"][number]) => ReactNode) | undefined)
     | undefined;
@@ -334,7 +336,9 @@ const storedText = (field: FieldView) =>
       ? String(field.value).slice(0, 10)
       : field.type === "number" && typeof field.value === "number"
         ? // A number input takes a decimal point; the browser shows it in the viewer's language.
-          field.decimals === undefined
+          // padded to the field's decimals, never rounding away digits the value holds.
+          field.decimals === undefined ||
+          Number(field.value.toFixed(field.decimals)) !== field.value
           ? String(field.value)
           : field.value.toFixed(field.decimals)
         : String(field.value);
@@ -995,7 +999,7 @@ function RemoveEntry({
  */
 function EntriesEditor(props: EditorProps) {
   const t = useTranslation();
-  const { field, missing, onSave, onAddFileEntries } = props;
+  const { field, missing, onSave, onAddFileEntries, isTableOnly } = props;
   const isTable = field.rowFields.every((child) => child.type !== "group");
   const [shown, setShown] = useState(isTable ? "table" : "form");
   const [isDragActive, setIsDragActive] = useState(false);
@@ -1045,7 +1049,7 @@ function EntriesEditor(props: EditorProps) {
             {entries.length === 1 ? t("1 entry") : t("{0} entries", entries.length)}
           </span>
           {/* A group of files only is a list of files: there's no form to switch to. */}
-          {isTable && addFiles === undefined ? (
+          {isTable && addFiles === undefined && !isTableOnly ? (
             <TabsList size="sm" aria-label={t("Show {0} as", field.label)} className="ml-auto">
               <TabsTab size="sm" value="table">
                 {t("Table")}
