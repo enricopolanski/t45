@@ -10,6 +10,8 @@ export const PhaseNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** What started an automation's run. */
 export const Trigger = Schema.Union([
+  /** The automation's schedule or webhook, with nobody starting it. */
+  Schema.Struct({ type: Schema.Literals(["schedule", "webhook"]), automationId: AutomationId }),
   Schema.Struct({
     type: Schema.Literal("manual"),
     automationId: AutomationId,

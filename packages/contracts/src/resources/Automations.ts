@@ -22,6 +22,7 @@ const Settings = Struct.pick(Automation.fields, [
   "stepContext",
   "firstPhaseTitle",
   "nextPhases",
+  "schedule",
 ]);
 const Errors = Schema.Union([AutomationRefused, NotFound, AccessDenied]);
 
@@ -30,7 +31,8 @@ export const AutomationRun = Schema.Struct({
   chatId: ChatId,
   /** The step it ran on; null for a run started from settings. */
   stepId: Schema.NullOr(StringId),
-  ranBy: StringId,
+  /** Null when its schedule or webhook started it. */
+  ranBy: Schema.NullOr(StringId),
   /** Whether entering its step started it, rather than a member. */
   isAutomatic: Schema.Boolean,
   /** Which of its automation's phases it ran, from 1. */

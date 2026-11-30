@@ -8,7 +8,7 @@ import { ChatService } from "./ChatService.ts";
 export const layer = Chats.middleware(Authorization).toLayer(
   Effect.gen(function* () {
     const chats = yield* ChatService;
-    const currentMember = Effect.map(CurrentActor, ({ id }) => ({ userId: id }));
+    const currentMember = Effect.map(CurrentActor, ({ id, role }) => ({ userId: id, role }));
     const asMember =
       <I, A, E>(
         call: (input: I, member: Effect.Success<typeof currentMember>) => Effect.Effect<A, E>,

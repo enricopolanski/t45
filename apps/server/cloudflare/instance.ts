@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node-shared/NodeCrypto";
 import { DurableObject } from "cloudflare:workers";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import {
   HttpServerRequest,
 } from "effect/http";
 
+import { Schedules, Wakeups } from "../src/automations/Schedules.ts";
 import * as BuiltIns from "../src/BuiltIns.ts";
 import { ChatRepository } from "../src/chats/ChatRepository.ts";
 import { Restarts } from "../src/chats/Restarts.ts";
@@ -109,11 +111,11 @@ const ownApi = (own: { handler?: Handler }) =>
  */
 const WAKE_INTERVAL_MS = 30_000;
 
-const armAlarm = (state: DurableObjectState) =>
-  Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    yield* Effect.promise(() => state.storage.setAlarm(now + WAKE_INTERVAL_MS));
-    yield* Effect.logDebug("Armed the wake alarm", { inMs: WAKE_INTERVAL_MS });
+/** The object has one alarm, for running chats and scheduled runs: it keeps the earliest. */
+const wakeBy = (state: DurableObjectState, at: number) =>
+  Effect.promise(async () => {
+    const alarm = await state.storage.getAlarm();
+    if (alarm === null || alarm > at) await state.storage.setAlarm(at);
   });
 
 /**
@@ -122,11 +124,14 @@ const armAlarm = (state: DurableObjectState) =>
  */
 const restarts = (state: DurableObjectState) =>
   Layer.succeed(Restarts, {
-    whileRunning: Effect.promise(() => state.storage.getAlarm()).pipe(
-      Effect.flatMap((alarm) => (alarm === null ? armAlarm(state) : Effect.void)),
+    whileRunning: Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) => wakeBy(state, now + WAKE_INTERVAL_MS)),
     ),
     continuesRunning: false,
   });
+
+const wakeups = (state: DurableObjectState) =>
+  Layer.succeed(Wakeups, { wakeBy: (at) => wakeBy(state, DateTime.toEpochMillis(at)) });
 
 const configOf = (env: Env, name: string) =>
   ConfigProvider.fromUnknown({
@@ -160,6 +165,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
             Files.blobs(env.ATTACHMENTS),
             ownApi(own),
             restarts(state),
+            wakeups(state),
           ),
         ),
         Layer.provideMerge(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, Path.layer)),
@@ -185,7 +191,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
 /** One T45 instance: its database, live watches and background work, behind its API. */
 export class InstanceObject extends DurableObject<Env> {
   private readonly own: { handler?: Handler } = {};
-  private services: Context.Context<ChatRepository> | undefined;
+  private services: Context.Context<ChatRepository | Schedules> | undefined;
 
   private started: Promise<void> | undefined;
 
@@ -213,15 +219,25 @@ export class InstanceObject extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  /** Waking up started the instance, which settled the runs it held; wakes again while one runs. */
+  /**
+   * Waking up started the instance, which settled the runs it held. It starts the scheduled runs
+   * now due, then wakes again for the next, or sooner while a chat runs.
+   */
   override async alarm() {
     if (!(await this.ready())) return;
     const state = this.ctx;
     await Effect.runPromise(
       Effect.gen(function* () {
+        const nextRun = yield* (yield* Schedules).runDue;
         const running = yield* (yield* ChatRepository).owed;
-        yield* Effect.logDebug("Woke on the alarm", { running: running.length });
-        if (running.length > 0) yield* armAlarm(state);
+        const now = yield* Clock.currentTimeMillis;
+        const wakes = [
+          ...(nextRun === null ? [] : [DateTime.toEpochMillis(nextRun)]),
+          ...(running.length > 0 ? [now + WAKE_INTERVAL_MS] : []),
+        ];
+        yield* Effect.logDebug("Woke on the alarm", { running: running.length, nextRun });
+        if (wakes.length > 0)
+          yield* Effect.promise(() => state.storage.setAlarm(Math.min(...wakes)));
       }).pipe(Effect.provideContext(this.services!)),
     );
   }

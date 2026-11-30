@@ -23,6 +23,7 @@ import { ChatService } from "../chats/ChatService.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import { AutomationRepository } from "./AutomationRepository.ts";
+import { Schedules } from "./Schedules.ts";
 
 export const layer = Automations.middleware(Authorization).toLayer(
   Effect.gen(function* () {
@@ -34,6 +35,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
     const agents = yield* AgentRepository;
     const capabilities = yield* CapabilityRepository;
     const workflows = yield* WorkflowRepository;
+    const schedules = yield* Schedules;
 
     const found = <A>(value: A | null) =>
       value === null ? Effect.fail(new NotFound()) : Effect.succeed(value);
@@ -78,7 +80,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
           .map(({ trigger, ...run }) => ({
             ...run,
             stepId: trigger.type === "step" ? trigger.stepId : null,
-            ranBy: trigger.startedByActorId,
+            ranBy: "startedByActorId" in trigger ? trigger.startedByActorId : null,
             isAutomatic: trigger.type === "step" && trigger.isAutomatic,
             phase: trigger.type === "step" ? (trigger.phase ?? 1) : 1,
           })),
@@ -132,13 +134,13 @@ export const layer = Automations.middleware(Authorization).toLayer(
           yield* requireUse(yield* requireActiveAgent(settings.agentId));
           yield* requirePhases(settings.nextPhases);
           const now = yield* DateTime.now;
-          const automation: Automation = {
+          const automation = yield* schedules.withSchedule({
             ...settings,
             id: AutomationId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie)),
             isArchived: false,
             createdAt: now,
             updatedAt: now,
-          };
+          });
           yield* automations.save(automation);
           return automation;
         }),
@@ -174,12 +176,16 @@ export const layer = Automations.middleware(Authorization).toLayer(
                   )
                     return yield* new Refused({ reason: "attached_agent_unfit" });
                 }
-              // The settings replace the saved ones, so leaving out the first phase's title clears it.
-              return {
-                ...Struct.omit(saved, ["firstPhaseTitle"]),
-                ...settings,
-                updatedAt: yield* DateTime.now,
-              };
+              // The settings replace the saved ones, so leaving out the first phase's title or the
+              // schedule clears it.
+              return yield* schedules.withSchedule(
+                {
+                  ...Struct.omit(saved, ["firstPhaseTitle", "schedule"]),
+                  ...settings,
+                  updatedAt: yield* DateTime.now,
+                },
+                saved,
+              );
             }),
           )
           .pipe(Effect.flatMap(found)),

@@ -133,7 +133,7 @@ function Fact({ label, children }: { readonly label: string; readonly children: 
 }
 
 /** The run's history, as one of three views of its chat. */
-function RunHistory({ chatId }: { readonly chatId: ChatId }) {
+export function RunHistory({ chatId }: { readonly chatId: ChatId }) {
   const t = useTranslation();
   const session = useChatSessionSummary(chatSessionKey(chatId));
   const reportText = useReportText();

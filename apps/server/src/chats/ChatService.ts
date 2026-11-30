@@ -52,11 +52,13 @@ import * as ChatRepository from "./ChatRepository.ts";
 import * as PromptService from "./PromptService.ts";
 
 import { replaceComposerContextReferences } from "@t45/core/composerContextReferences";
+import type { Role } from "@t45/contracts/models/User";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 
 export interface Member {
   readonly userId: StringId;
+  readonly role: Role;
 }
 
 type ChatRpc = RpcGroup.Rpcs<typeof Chats>;
@@ -251,7 +253,7 @@ const make = Effect.gen(function* () {
 
   const liveChat = (chatId: ChatId) =>
     repository.get(chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
-  const access = (member: Member, chatId: ChatId) =>
+  const access = (member: Pick<Member, "userId">, chatId: ChatId) =>
     Effect.gen(function* () {
       const origin = yield* origins.get(chatId);
       if (origin?.kind !== "conversation" || origin.ownerUserId !== member.userId) return null;
@@ -260,8 +262,9 @@ const make = Effect.gen(function* () {
   const memberChat = (member: Member, chatId: ChatId) =>
     access(member, chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
   /**
-   * A chat someone reads: their own, or an automation's run on a step they see. The run shows its
-   * agent's setup, so it reads only to those who can use that agent, as running it does.
+   * A chat someone reads: their own, an automation's run on a step they see, or, for an admin, a
+   * run off any step. The run shows its agent's setup, so it reads only to those who can use that
+   * agent, as running it does.
    */
   const readableChat = (member: Member, chatId: ChatId) =>
     Effect.gen(function* () {
@@ -271,10 +274,11 @@ const make = Effect.gen(function* () {
       const agent = yield* agents.get(chat.agentId);
       const { trigger } = origin;
       const isReadable =
-        trigger.type === "step" &&
         agent !== null &&
         canUse(agent, member.userId) &&
-        (yield* projectAccess.seesStep(member.userId, trigger.ticketId, trigger.stepId));
+        (trigger.type === "step"
+          ? yield* projectAccess.seesStep(member.userId, trigger.ticketId, trigger.stepId)
+          : member.role === "admin");
       return isReadable ? chat : yield* notFound();
     });
   const summaryOf = (chat: Chat, agentName: string | null) =>

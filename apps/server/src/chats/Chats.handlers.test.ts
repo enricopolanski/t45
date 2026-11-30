@@ -116,13 +116,17 @@ it.effect("answers NotFound for a deleted chat, even to its owner", () =>
   }).pipe(Effect.scoped, Effect.provide(Fixture.layer)),
 );
 
-it.effect("keeps automation chats internal for members and admins", () =>
+it.effect("shows an automation run off any step to admins only", () =>
   Effect.gen(function* () {
     yield* seed;
     const member = yield* clientFor("user-alice", "member");
     assert.deepStrictEqual(yield* refusalsFor(member, automation), allNotFound);
 
     const admin = yield* clientFor("admin01", "admin");
-    assert.deepStrictEqual(yield* refusalsFor(admin, automation), allNotFound);
+    const history = yield* admin["chats.getHistory"]({
+      chatId: automation,
+      sessionId: rootSessionId(automation),
+    });
+    assert.isFalse(history.hasEarlier);
   }).pipe(Effect.scoped, Effect.provide(Fixture.layer)),
 );
