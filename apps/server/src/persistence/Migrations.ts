@@ -35,6 +35,7 @@ import Migration0028 from "./Migrations/028_AccessTokens.ts";
 import Migration0029 from "./Migrations/029_RunReports.ts";
 import Migration0030 from "./Migrations/030_AgentSummarizer.ts";
 import Migration0031 from "./Migrations/031_RunReportLanguages.ts";
+import Migration0032 from "./Migrations/032_CollectionRecordText.ts";
 
 /**
  * Append only. The migrator skips every id up to the highest a database has recorded, so a
@@ -69,6 +70,7 @@ const migrations = [
   [29, "RunReports", Migration0029],
   [30, "AgentSummarizer", Migration0030],
   [31, "RunReportLanguages", Migration0031],
+  [32, "CollectionRecordText", Migration0032],
 ] as const;
 
 class PremigrationDatabaseError extends Schema.TaggedError<PremigrationDatabaseError>()(
