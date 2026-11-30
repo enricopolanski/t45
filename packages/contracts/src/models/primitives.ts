@@ -22,6 +22,13 @@ export const TrimmedNonEmptyString = TrimmedString.check(isNonEmptyAfterTrimming
 
 export const Title = TrimmedNonEmptyString.check(Schema.isMaxLength(200));
 
+/** A text in the languages besides English that T45 speaks. */
+export const Translations = Schema.Struct({
+  de: TrimmedNonEmptyString,
+  it: TrimmedNonEmptyString,
+});
+export type Translations = typeof Translations.Type;
+
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** Relative file paths that cannot collide with the runner's generated files and folders. */

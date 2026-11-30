@@ -18,6 +18,7 @@ import {
   canSeeStep,
   changedLayouts,
   isLayoutChangeOnly,
+  mentions,
   setLayouts,
   completeTicketStep,
   currentStep,
@@ -1162,4 +1163,16 @@ it("requires confirmation for completion and comparison unless the review makes 
     }),
     "step_incomplete",
   );
+});
+
+describe("mentioning an automation in a comment", () => {
+  it("takes @ and its title in any case, as a word of its own", () => {
+    assert.isTrue(mentions("@assistant create 1/6/12 units", "Assistant"));
+    assert.isTrue(mentions("Hi @Pricing assistant, what's missing?", "Pricing assistant"));
+    assert.isTrue(mentions("(@Assistant)", "Assistant"));
+    assert.isFalse(mentions("@assistants, all of you", "Assistant"));
+    assert.isFalse(mentions("mail me at me@assistant.dev", "Assistant"));
+    assert.isFalse(mentions("the assistant did it", "Assistant"));
+    assert.isTrue(mentions("@Cost (v2) check", "Cost (v2)"));
+  });
 });

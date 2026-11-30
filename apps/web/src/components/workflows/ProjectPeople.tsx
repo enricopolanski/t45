@@ -197,6 +197,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
   const triggerItems = [
     { value: "on_demand", label: t("On demand") },
     { value: "step_entry", label: t("On step entry") },
+    { value: "mention", label: t("When a comment mentions it") },
   ] as const;
   const renderAutomations = (step: StepDefinition, stepPath: string) =>
     step.automationIds.length === 0 ? null : (
@@ -217,8 +218,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
                 items={triggerItems}
                 disabled={busy}
                 onValueChange={(trigger) => {
-                  if (trigger === "on_demand" || trigger === "step_entry")
-                    void setAutomationTrigger(step.id, automationId, trigger);
+                  if (trigger !== null) void setAutomationTrigger(step.id, automationId, trigger);
                 }}
               >
                 <SelectTrigger

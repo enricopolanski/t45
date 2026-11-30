@@ -24,7 +24,7 @@ import {
   rowIds,
   valuesProblem,
 } from "./Field.ts";
-import { NonNegativeInt, StringId, TrimmedNonEmptyString } from "./primitives.ts";
+import { NonNegativeInt, StringId, Translations, TrimmedNonEmptyString } from "./primitives.ts";
 import {
   CalculatorInput,
   CalculatorLabels,
@@ -290,9 +290,19 @@ export const isPreviousStep = (
   return previous >= 0 && previous < steps.findIndex(({ id }) => id === stepId);
 };
 
-/** What starts an automation attached to a step: a member on demand, or also each ticket entering the step. */
-export const AutomationTrigger = Schema.Literals(["on_demand", "step_entry"]);
+/**
+ * What starts an automation attached to a step: a member on demand, or also each ticket entering
+ * the step, or a person's comment on the step that mentions it as `@` and its title.
+ */
+export const AutomationTrigger = Schema.Literals(["on_demand", "step_entry", "mention"]);
 export type AutomationTrigger = typeof AutomationTrigger.Type;
+
+/** Whether a comment mentions the automation titled `title`: `@` and the title, in any case. */
+export const mentions = (body: string, title: string) =>
+  new RegExp(
+    `(?<![\\p{L}\\p{N}_])@${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`,
+    "iu",
+  ).test(body);
 
 /** What starts one automation attached to a step of the workflow, by the step's definition id. */
 export const StepAutomationTrigger = Schema.Struct({
@@ -737,7 +747,10 @@ export class Comment extends Schema.Opaque<Comment>()(
   Schema.Struct({
     id: StringId,
     author: StringId,
+    /** As its author wrote it: an agent writes it in English. */
     body: Schema.String,
+    /** An agent's comment in the other languages T45 speaks; a person's is as they wrote it. */
+    translations: Schema.optionalKey(Translations),
     createdAt: Schema.DateTimeUtcFromString,
     stepId: StringId,
   }),
@@ -776,6 +789,8 @@ const REFUSALS = {
   proposals_pending: "Approve or discard every proposal before marking this step done.",
   invalid_record_review: "This record's review could not be confirmed.",
   reason_required: "Give a reason.",
+  comment_untranslated:
+    "Write the comment in English as body, and give it in German and Italian as translations.",
   invalid_field_value: "That value doesn't fit the field.",
   field_reviewed:
     "Agents only propose this field's value, saying why it fits and why not: use propose_value.",

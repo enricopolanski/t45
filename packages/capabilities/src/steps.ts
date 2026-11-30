@@ -4,7 +4,7 @@ export const stepOperations = Capability.make({
   id: "step-operations",
   name: "Step operations",
   description:
-    "Reads a workflow step, fills fields, proposes values for reviewed fields and comments on its work.",
+    "Reads a workflow step and works on it as its members do, entering values, records and items, proposing values for reviewed fields and commenting. A person reviews proposals and approves a calculated result.",
   requiredContext: ["stepId"],
   mcpServers: {
     step: {

@@ -25,6 +25,7 @@ import { Refused as UserRefused } from "@t45/contracts/models/User";
 import {
   type AutomationSkipReason,
   automationTriggerOf,
+  mentions,
   stepInTicket,
   childSteps,
   ancestorSteps,
@@ -208,6 +209,29 @@ const handoffText = (handoff: Handoff | undefined) =>
   handoff === undefined
     ? ""
     : `Phase ${handoff.phase} of the automation "${handoff.title}" ran on this step just before you, and answered:\n\n${handoff.answer}`;
+
+/** A person's comment that mentioned the automation, which its run answers. */
+interface Request {
+  readonly author: string;
+  readonly isAssignee: boolean;
+  /** Whether the step or its ticket is done, so nothing on it changes. */
+  readonly isClosed: boolean;
+  readonly body: string;
+}
+const requestText = (request: Request | undefined) =>
+  request === undefined
+    ? ""
+    : [
+        `${request.author}${request.isAssignee ? ", who has this step," : ""} mentioned you in a comment on this step:`,
+        request.body,
+        ...(request.isClosed
+          ? ["This step is closed: nothing on it changes any more, so answer only."]
+          : []),
+        "Help them as your task says, doing what it asks or answering it, also about what they do on this step: they see the step as you do, and work on it as its instructions and fields say. The step's tools let you do what they can do. Keep to what they asked: the rest of the step, and what you can't do beyond it, is not your reply's business unless they ask. Once done, reply to them with step_comment, saying what you did, what of it is left for a person, or answering them.",
+      ].join("\n\n");
+/** What only a person does on a step, for agents to prepare and hand over rather than try. */
+const FOR_PEOPLE =
+  "A person alone approves or discards proposals, sets fields marked isReviewed and approves a calculated result: prepare what you can, then say what is left for them.";
 
 /** A ticket with its project and the version of the workflow it runs on. */
 interface Work {
@@ -643,6 +667,7 @@ const make = Effect.gen(function* () {
     step: Step,
     automation: Automation,
     handoff?: Handoff,
+    request?: Request,
   ) {
     if (automation.stepContext === "on_demand") {
       const definition = definitionOf(work, step);
@@ -652,7 +677,9 @@ const make = Effect.gen(function* () {
           automation.prompt,
           "Use step_get_fields to read the input and output values you need. The list below identifies the input and output fields available to you. Use step_propose_value for reviewed fields and step_set_field for other fields.",
           encodeCompactJson(listAutomationFields(work, step)),
+          FOR_PEOPLE,
           handoffText(handoff),
+          requestText(request),
         ]
           .filter(Boolean)
           .join("\n\n"),
@@ -674,7 +701,9 @@ const make = Effect.gen(function* () {
         instructions ? `Instructions for this step:\n${instructions}` : "",
         formatAutomationContext(brief),
         `Your automation: ${automation.prompt}. Other people and automations may work on this step at the same time. Do not wait for their work or unrelated fields and sub-steps to be complete.`,
+        FOR_PEOPLE,
         handoffText(handoff),
+        requestText(request),
       ]
         .filter(Boolean)
         .join("\n\n"),
@@ -779,11 +808,13 @@ const make = Effect.gen(function* () {
     step: Step,
   ) {
     const agent = yield* agents.get(agentId);
+    if (agent === null) return false;
+    const access = yield* accessOf(work, agent.id);
     return (
-      agent !== null &&
       canWorkSteps(agent, yield* capabilities.listForAgent(agent.id)) &&
       canUse(agent, actorId) &&
-      canSeeStep(yield* accessOf(work, agent.id), work.ticket, step)
+      // A done step's agent reads it as people do, to answer about it.
+      (canSeeStep(access, work.ticket, step) || canBrowseHistory(work, access, step))
     );
   });
   /** Whoever runs a step's automation must be able to use its agent. */
@@ -809,6 +840,7 @@ const make = Effect.gen(function* () {
       readonly phase?: number;
     },
     handoff?: Handoff,
+    request?: Request,
   ) {
     yield* chats.startAutomation(
       {
@@ -821,7 +853,7 @@ const make = Effect.gen(function* () {
       automation.agentId,
       {
         title: `${work.ticket.title} · ${nameOf(work, step)}`.slice(0, 200).trim(),
-        input: yield* buildAutomationInput(work, step, automation, handoff),
+        input: yield* buildAutomationInput(work, step, automation, handoff, request),
       },
     );
   });
@@ -1624,7 +1656,10 @@ const make = Effect.gen(function* () {
     );
     if (step !== undefined) {
       const access = ticketAccess(members, work.version, work.ticket);
-      if (!canSeeStep(access, work.ticket, step) && !canBrowseHistory(work, access, step))
+      if (
+        access === null ||
+        (!canSeeStep(access, work.ticket, step) && !canBrowseHistory(work, access, step))
+      )
         return yield* new NotFound();
       return { type: "entered", stepId: step.id, work, binding } as const;
     }
@@ -1941,7 +1976,7 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const stepContents = Effect.fnUntraced(function* (work: Work, step: Step, forPage: boolean) {
+  const stepContents = Effect.fnUntraced(function* (work: Work, step: Step) {
     const definition = definitionOf(work, step);
     const inputs = stepInputFields(work.version.steps, work.ticket, definition);
     const comparisonSources = Object.fromEntries(
@@ -1955,14 +1990,13 @@ const make = Effect.gen(function* () {
       definition,
       assignee: step.assignee,
       comparisonSources,
-      ...(yield* buildInputs(work, step, forPage)),
+      ...(yield* buildInputs(work, step, true)),
       fields: yield* buildStepFieldViews(work, step),
       recordReviews: recordReviewsOf(definition.fields, step),
       subSteps: childSteps(work.ticket, work.version.steps, step).map((child) => ({
         ...child,
         name: nameOf(work, child),
       })),
-      comments: yield* tickets.comments(step.id),
       files: (yield* files.forStep(step.id)).filter((file) => file.fieldKey !== null).map(toFile),
     } satisfies StepSnapshot;
   });
@@ -1974,7 +2008,6 @@ const make = Effect.gen(function* () {
     actorId: string,
     ticketId: string,
     stepId: string,
-    forPage = false,
     interests?: RecordInterests,
   ) {
     const work = yield* loadTicket(ticketId);
@@ -1982,13 +2015,14 @@ const make = Effect.gen(function* () {
     const access = yield* accessOf(work, actorId);
     if (step === null || access === null) return yield* new NotFound();
     const canSee = canSeeStep(access, work.ticket, step);
-    if (!canSee && !(forPage && canBrowseHistory(work, access, step))) return yield* new NotFound();
+    // People and agents read a step alike: a done one through the project's history access too.
+    if (!canSee && !canBrowseHistory(work, access, step)) return yield* new NotFound();
     const parents = ancestorSteps(work.ticket, step).toReversed();
     const root = parents[0] ?? step;
     const isOpen = work.ticket.status.type === "open";
-    const isCompleted = forPage && step.status.type === "completed";
+    const isCompleted = step.status.type === "completed";
     const snapshot = isCompleted ? yield* tickets.completedSteps.get(step.id) : null;
-    const { assignee, ...contents } = snapshot ?? (yield* stepContents(work, step, forPage));
+    const { assignee, ...contents } = snapshot ?? (yield* stepContents(work, step));
     const stepNavigation = yield* Effect.forEach(
       work.ticket.steps.filter(
         (other) =>
@@ -2043,6 +2077,8 @@ const make = Effect.gen(function* () {
         : yield* scripts.exportView(exportWorkflow, definitionOf(work, step));
     return {
       ...contents,
+      // Comments go on after the step is done, so they are never part of its snapshot.
+      comments: yield* tickets.comments(step.id),
       ...preview,
       ...(fileExport === undefined ? {} : { fileExport }),
       ...(Object.keys(associationFields).length === 0 ? {} : { associationFields }),
@@ -2052,7 +2088,7 @@ const make = Effect.gen(function* () {
       ...(review === undefined ? {} : { calculatedReview: review }),
       ticket: work.ticket,
       projectName: work.project.name,
-      ...(forPage ? { stepNavigation } : {}),
+      stepNavigation,
       ...(isCompleted
         ? { completedStep: snapshot === null ? ("legacy" as const) : ("snapshot" as const) }
         : {}),
@@ -2145,6 +2181,9 @@ const make = Effect.gen(function* () {
                 : ("Run again" as const)
               : null,
             canStop: canRun && runs[0]?.status === "running",
+            isMentionable:
+              live.includes(id) &&
+              automationTriggerOf(work.project, step.stepDefinitionId, id) === "mention",
           };
         });
       }),
@@ -2447,8 +2486,15 @@ const make = Effect.gen(function* () {
     });
   }, transaction);
 
+  /** What only a person does on a step; an agent prepares it and says what is left. */
+  const requirePerson = Effect.fnUntraced(function* (actorId: string, message: string) {
+    if ((yield* agents.get(actorId)) !== null) return yield* new AccessDenied({ message });
+  });
+  const PEOPLE_REVIEW =
+    "A person approves or discards proposals: say in a step comment what is left for them to review.";
   /** A member's open proposal on a step they work on, and the field it is for. */
   const loadProposal = Effect.fnUntraced(function* (actorId: string, stepId: string, id: string) {
+    yield* requirePerson(actorId, PEOPLE_REVIEW);
     const { work, step } = yield* loadForCommand(actorId, stepId);
     yield* requireActionable(step);
     const proposal = step.proposals?.find((each) => each.id === id && !each.isDiscarded);
@@ -2507,6 +2553,7 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"reviewProposals">,
   ) {
+    yield* requirePerson(actorId, PEOPLE_REVIEW);
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
     yield* requireActionable(step);
     const field = yield* resolveField(work, step, input.fieldKey);
@@ -2597,7 +2644,7 @@ const make = Effect.gen(function* () {
     });
   }, transaction);
 
-  /** The step's calculation, for a person to fill in or correct a record of its items input. */
+  /** The step's calculation, to fill in or correct a record of its items input. */
   const loadItemCommand = Effect.fnUntraced(function* (
     actorId: string,
     stepId: string,
@@ -2605,8 +2652,6 @@ const make = Effect.gen(function* () {
   ) {
     const { work, step } = yield* loadForCommand(actorId, stepId);
     yield* requireActionable(step);
-    if ((yield* agents.get(actorId)) !== null)
-      return yield* new AccessDenied({ message: "A step member completes the records." });
     const items = yield* scripts.readItems(work.ticket, definitionOf(work, step), step);
     if (items === null || !items.keys.includes(recordKey)) return yield* new NotFound();
     return { work, step, items, calculation: { rows: {}, ...step.calculation } };
@@ -2692,6 +2737,10 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"approveCalculatedStep">,
   ) {
+    yield* requirePerson(
+      actorId,
+      "A person approves the calculated result: say in a step comment that it is ready for them.",
+    );
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
     yield* requireActionable(step);
     const definition = definitionOf(work, step);
@@ -2788,7 +2837,7 @@ const make = Effect.gen(function* () {
     if (entryRefusal !== null) return yield* refuse(entryRefusal);
     const chatId = Option.getOrUndefined(yield* Effect.serviceOption(CurrentActor))?.chatId ?? null;
     yield* stopStepRuns(work, step, undefined, chatId);
-    const snapshot = yield* stepContents(work, step, true);
+    const snapshot = yield* stepContents(work, step);
     const linkedFileIds = (fields: ReadonlyArray<FieldView>): ReadonlyArray<AttachmentId> =>
       fields.flatMap((field) => [
         ...field.records.flatMap((record) => record.files.map(({ id }) => id)),
@@ -2893,16 +2942,52 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"commentOnStep">,
   ) {
-    const { work, step } = yield* loadForCommand(actorId, input.stepId);
+    // Anyone who reads a step comments on it, also once it is done.
+    const { work, step } = yield* loadStepFor(input.stepId);
+    const access = yield* accessOf(work, actorId);
+    if (
+      access === null ||
+      (!canSeeStep(access, work.ticket, step) && !canBrowseHistory(work, access, step))
+    )
+      return yield* new NotFound();
+    const author = yield* users.get(actorId);
+    // People read an agent's comment in their language, as its reports.
+    if (author === null && input.translations === undefined)
+      return yield* refuse("comment_untranslated");
     const commentId = generateId();
     yield* tickets.insertComment(work.ticket.id, {
       id: commentId,
       author: actorId,
       body: input.body,
+      ...(input.translations === undefined ? {} : { translations: input.translations }),
       createdAt: yield* DateTime.now,
       stepId: step.id,
     });
     yield* record("workflows.commentOnStep", actorId, targetOf(work, step), { commentId });
+    // Only a person's comment starts a run, so that no run answers another.
+    if (author === null) return;
+    for (const automationId of definitionOf(work, step).automationIds) {
+      if (automationTriggerOf(work.project, step.stepDefinitionId, automationId) !== "mention")
+        continue;
+      const automation = yield* automations.get(automationId);
+      if (automation === null || !mentions(input.body, automation.title)) continue;
+      yield* startStepRun(
+        work,
+        step,
+        yield* requireStepAutomation(automationId, actorId, work, step),
+        { startedByActorId: actorId, isAutomatic: false },
+        undefined,
+        {
+          author: author.displayName,
+          isAssignee: step.assignee === actorId,
+          isClosed: work.ticket.status.type !== "open" || !isActionable(step),
+          body: input.body,
+        },
+      );
+      yield* record("workflows.runStepAutomation", actorId, targetOf(work, step), {
+        automationId,
+      });
+    }
   }, transaction);
   const attachStepFile = Effect.fnUntraced(function* (
     actorId: string,
@@ -3252,7 +3337,7 @@ const make = Effect.gen(function* () {
           const interests: RecordInterests = new Map();
           return tickets.watch(
             ticket,
-            transaction(getStep(actorId, ticket.id, stepId, true, interests)),
+            transaction(getStep(actorId, ticket.id, stepId, interests)),
             observeRecords(interests),
           );
         }),

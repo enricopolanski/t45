@@ -1,6 +1,5 @@
 import type { Model, OpenCode, Session, SessionMessage } from "@opencode/client/effect";
-import { ReportTranslations } from "@t45/contracts/models/Chat";
-import { TrimmedNonEmptyString } from "@t45/contracts/models/primitives";
+import { Translations, TrimmedNonEmptyString } from "@t45/contracts/models/primitives";
 import { type ExecutionUpdate, isSettled } from "@t45/contracts/resources/Runner";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -18,7 +17,7 @@ export const isSummarizerSession = (info: Session.Info) => info.metadata?.[SUMMA
 const STEP_CHARS = 400;
 
 const Update = Schema.fromJsonString(
-  Schema.Struct({ en: TrimmedNonEmptyString, ...ReportTranslations.fields }),
+  Schema.Struct({ en: TrimmedNonEmptyString, ...Translations.fields }),
 );
 const decodeUpdate = Schema.decodeUnknownOption(Update);
 

@@ -9,6 +9,9 @@ import { WorkflowService } from "./WorkflowService.ts";
 const asViewer = <A, E, R>(run: (actorId: string) => Effect.Effect<A, E, R>) =>
   Effect.flatMap(CurrentUser, ({ id }) => run(id));
 const caller = Effect.map(CurrentActor, ({ id }) => id);
+/** For what a step's agents do as its people do; the service refuses them what only a person does. */
+const asActor = <A, E, R>(run: (actorId: string) => Effect.Effect<A, E, R>) =>
+  Effect.flatMap(caller, run);
 
 export const layer = Workflows.middleware(Authorization).toLayer(
   Effect.gen(function* () {
@@ -60,17 +63,17 @@ export const layer = Workflows.middleware(Authorization).toLayer(
       "workflows.watchStepPreview": (input) =>
         Stream.unwrap(asViewer((id) => Effect.succeed(workflows.watchStepPreview(id, input)))),
       "workflows.setCalculatedStepRow": (input) =>
-        asViewer((id) => workflows.setCalculatedStepRow(id, input)),
+        asActor((id) => workflows.setCalculatedStepRow(id, input)),
       "workflows.setCalculatedItem": (input) =>
-        asViewer((id) => workflows.setCalculatedItem(id, input)),
+        asActor((id) => workflows.setCalculatedItem(id, input)),
       "workflows.excludeCalculatedItem": (input) =>
-        asViewer((id) => workflows.excludeCalculatedItem(id, input)),
+        asActor((id) => workflows.excludeCalculatedItem(id, input)),
       "workflows.approveCalculatedStep": (input) =>
-        asViewer((id) => workflows.approveCalculatedStep(id, input)),
+        asActor((id) => workflows.approveCalculatedStep(id, input)),
       "workflows.setRecordAssociation": (input) =>
-        asViewer((id) => workflows.setRecordAssociation(id, input)),
+        asActor((id) => workflows.setRecordAssociation(id, input)),
       "workflows.removeAssociatedRecord": (input) =>
-        asViewer((id) => workflows.removeAssociatedRecord(id, input)),
+        asActor((id) => workflows.removeAssociatedRecord(id, input)),
       "workflows.getStepFields": (input) =>
         Effect.flatMap(caller, (actor) => workflows.readStepFields(actor, input)),
       "workflows.watchStep": ({ stepId }) =>
@@ -79,12 +82,9 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         Effect.flatMap(caller, (actor) => workflows.setStepField(actor, input)),
       "workflows.proposeStepField": (input) =>
         Effect.flatMap(caller, (actor) => workflows.proposeStepField(actor, input)),
-      "workflows.approveProposal": (input) =>
-        asViewer((id) => workflows.approveProposal(id, input)),
-      "workflows.discardProposal": (input) =>
-        asViewer((id) => workflows.discardProposal(id, input)),
-      "workflows.reviewProposals": (input) =>
-        asViewer((id) => workflows.reviewProposals(id, input)),
+      "workflows.approveProposal": (input) => asActor((id) => workflows.approveProposal(id, input)),
+      "workflows.discardProposal": (input) => asActor((id) => workflows.discardProposal(id, input)),
+      "workflows.reviewProposals": (input) => asActor((id) => workflows.reviewProposals(id, input)),
       "workflows.setProposalFilters": (input) =>
         Effect.flatMap(caller, (actor) => workflows.setProposalFilters(actor, input)),
       "workflows.confirmRecordEntry": (input) =>
@@ -97,8 +97,8 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         asViewer((id) => workflows.stopStepAutomation(id, input)),
       "workflows.setStepAssignee": (input) =>
         asViewer((id) => workflows.setStepAssignee(id, input)),
-      "workflows.blockStep": (input) => asViewer((id) => workflows.blockStep(id, input)),
-      "workflows.unblockStep": ({ stepId }) => asViewer((id) => workflows.unblockStep(id, stepId)),
+      "workflows.blockStep": (input) => asActor((id) => workflows.blockStep(id, input)),
+      "workflows.unblockStep": ({ stepId }) => asActor((id) => workflows.unblockStep(id, stepId)),
       "workflows.commentOnStep": (input) =>
         Effect.flatMap(caller, (actor) => workflows.commentOnStep(actor, input)),
       "workflows.attachStepFile": (input) =>

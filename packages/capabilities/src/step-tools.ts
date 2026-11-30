@@ -45,7 +45,7 @@ serve({
     rpcTool(
       "propose_value",
       "workflows.proposeStepField",
-      "Propose a value for a field marked isReviewed, which set_field refuses: a member approves or discards it. Give the value as set_field takes it, but one record's key at a time for a records field; whyYes and whyNo in a sentence or two each, saying why it fits and what doesn't; and score, from 0 to 100, how well it fits. For a record that applies to multiple input records, include their keys in sourceRecordKeys. When the field has comparisonSources, give comparison with the sourceRecordKey and one assessment for every listed criterionId. Include the candidate value and precise source evidence for each judgment, with sourceUrl when available. Mark decisive criteria isImportant. For unknown, conflicting or incomplete evidence, including unknown test conditions, use missing and explain which evidence is unavailable. A value already proposed, discarded or held is refused: get_step lists the proposals.",
+      "Propose a value for a field marked isReviewed, which set_field refuses: a person approves or discards it, never an agent. Give the value as set_field takes it, but one record's key at a time for a records field; whyYes and whyNo in a sentence or two each, saying why it fits and what doesn't; and score, from 0 to 100, how well it fits. For a record that applies to multiple input records, include their keys in sourceRecordKeys. When the field has comparisonSources, give comparison with the sourceRecordKey and one assessment for every listed criterionId. Include the candidate value and precise source evidence for each judgment, with sourceUrl when available. Mark decisive criteria isImportant. For unknown, conflicting or incomplete evidence, including unknown test conditions, use missing and explain which evidence is unavailable. A value already proposed, discarded or held is refused: get_step lists the proposals.",
       step,
     ),
     rpcTool(
@@ -61,9 +61,46 @@ serve({
       step,
     ),
     rpcTool(
+      "set_item",
+      "workflows.setCalculatedItem",
+      "On a calculated step whose calculatedReview has items, enter one record's values as a step member does: recordKey is one of the records of the input items.fieldId, fieldId one of items.fields, and values the field's values as set_field takes them, keyed fieldId or fieldId.rowId.childId (a repeatable group is fieldId set to its row ids, then each row's child fields). They replace that field of the record for the calculation; null goes back to the record's own value. items.edits holds what was entered so far, items.definitions the fields' types.",
+      step,
+    ),
+    rpcTool(
+      "exclude_item",
+      "workflows.excludeCalculatedItem",
+      "Leave one record of a calculated step's items out of the final calculation, with the reason a step member gives; reason null takes it back in.",
+      step,
+    ),
+    rpcTool(
+      "set_calculation_row",
+      "workflows.setCalculatedStepRow",
+      "Correct one row of a calculated step's result where its sections offer editors, as a step member does: rowId, the result's current revision from calculatedReview.result, and values by the editors' keys; null clears one.",
+      step,
+    ),
+    rpcTool(
+      "link_record",
+      "workflows.setRecordAssociation",
+      "Link a record in a records field, as a step member does, naming the input records it is for in sourceRecordKeys; associationFields lists the choices.",
+      step,
+    ),
+    rpcTool(
+      "unlink_record",
+      "workflows.removeAssociatedRecord",
+      "Remove a linked record from a records field.",
+      step,
+    ),
+    rpcTool(
+      "block",
+      "workflows.blockStep",
+      "Mark the step blocked, with the reason, when it can't go on until something outside it changes.",
+      step,
+    ),
+    rpcTool("unblock", "workflows.unblockStep", "Mark a blocked step as working again.", step),
+    rpcTool(
       "comment",
       "workflows.commentOnStep",
-      "Post a Markdown comment on your step: a question or your result. Use short paragraphs separated by blank lines, lists and labelled source links, with real newlines in the saved text, not literal backslash-n sequences. Do not wrap the comment in a code fence, and do not use it for progress updates.",
+      "Post a Markdown comment on your step: a question or your result. Write body in English and give the same comment in German and Italian as translations de and it; each person reads it in their language. Use short paragraphs separated by blank lines, lists and labelled source links, with real newlines in the saved text, not literal backslash-n sequences. Do not wrap the comment in a code fence, and do not use it for progress updates.",
       step,
     ),
     {

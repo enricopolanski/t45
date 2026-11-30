@@ -756,6 +756,7 @@ export const de = {
   of: "von",
   "On demand": "Bei Bedarf",
   "On step entry": "Bei Schrittbeginn",
+  "When a comment mentions it": "Wenn ein Kommentar sie erwähnt",
   "Once the workflow is saved, every ticket shows the new layout, without a new version.":
     "Nach dem Speichern des Workflows zeigen alle Tickets das neue Layout. Eine neue Version ist dafür nicht nötig.",
   "Only the project's admins cancel tickets.": "Die Projektadmins können Tickets abbrechen.",
@@ -1206,6 +1207,7 @@ export const de = {
   Wrap: "Zeilenumbruch",
   "Wrap lines": "Zeilen umbrechen",
   "Write a comment (Markdown supported)": "Kommentar schreiben (Markdown wird unterstützt)",
+  "Ask in your comment:": "In deinem Kommentar fragen:",
   "Write custom answer": "Eigene Antwort schreiben",
   "Write Markdown…": "Markdown schreiben…",
   "Written to .opencode/skills/ in every chat's folder.":
