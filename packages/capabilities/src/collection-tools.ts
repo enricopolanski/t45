@@ -83,7 +83,7 @@ serve({
     rpcTool(
       "search",
       "collections.searchRecords",
-      "Find records: each word of text appears, ignoring case, in one of fields, or of the fields the collection's layout searches when left out; filters match top-level fields' values exactly (a multiple-choice select: records whose list holds that option), or a number or date field within a {min, max} range, all of them. Records come in key order, up to limit (25 when left out); hasMore says whether more follow from offset + limit; matchCount counts the matching records and totalCount all of them.",
+      "Find records: each word of text appears, ignoring case, in one of fields, or of the fields the collection's layout searches when left out; filters match top-level fields' values exactly (a multiple-choice select: records whose list holds that option), or a number or date field within a {min, max} range, all of them. Records come in key order, up to limit (25 when left out); hasMore says whether more follow from offset + limit; matchCount counts the matching records and totalCount all of them. recordFields keeps each record's values to those fields, such as its title and description, so a broad search stays short; read a record you consider in full with get_record.",
     ),
     rpcTool(
       "field_values",

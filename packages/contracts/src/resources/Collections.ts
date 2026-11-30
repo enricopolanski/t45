@@ -115,6 +115,8 @@ export const CollectionOperations = RpcGroup.make(
       limit: Schema.optionalKey(
         NonNegativeInt.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
       ),
+      /** The fields each record answers its values of; all of them without it, none when empty. */
+      recordFields: Schema.optionalKey(Schema.Array(FieldPathSegment)),
     },
     success: Schema.Struct({
       records: Schema.Array(CollectionRecordView),
