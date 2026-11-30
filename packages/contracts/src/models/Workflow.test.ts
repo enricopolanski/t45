@@ -674,6 +674,16 @@ describe("proposing a value", () => {
     ],
   };
 
+  it("keeps the step from being done while a proposal waits for review", () => {
+    const reviewing = definition("reviewing01", [], { fields: [listings, brand] });
+    assert.equal(stepCompletionRefusal(reviewing, ticket, reviewed), "proposals_pending");
+    const decided = {
+      ...reviewed,
+      proposals: [proposal("proposal2", "f_listings", "B0GONE", { isDiscarded: true })],
+    };
+    assert.isNull(stepCompletionRefusal(reviewing, ticket, decided));
+  });
+
   it("takes one record's key at a time, never one proposed, discarded or already linked", () => {
     assert.isNull(proposalRefusal(reviewed, listings, "f_listings", "B0NEW"));
     assert.include(proposalRefusal(reviewed, listings, "f_listings", ["B0NEW"])!, "one record");
