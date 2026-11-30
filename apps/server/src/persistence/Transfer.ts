@@ -19,6 +19,12 @@ export interface TableShape {
   readonly key: ReadonlyArray<string>;
 }
 
+/**
+ * The collection text index's tables. The server indexes the records again after an import, which
+ * a fill state that came along would stop.
+ */
+const REBUILT = new Set(["collection_record_text", "collection_record_text_state"]);
+
 export const quoteName = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
 /** The columns a row of `table` travels with: its rowid first when it has one. */
@@ -59,8 +65,17 @@ export const shapesOf = (query: (sql: string) => ReadonlyArray<Record<string, un
       AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'
       AND name != '__miniflare_do_name'`,
   ) as ReadonlyArray<{ type: string; name: string; sql: string }>;
+  // Virtual tables keep their data in shadow tables named after them, which they create themselves.
+  const virtualTables = entries
+    .filter((entry) => entry.type === "table" && /^CREATE\s+VIRTUAL\s+TABLE/iu.test(entry.sql))
+    .map((entry) => entry.name);
+  const isShadow = (name: string) =>
+    virtualTables.some((virtual) => name.startsWith(`${virtual}_`));
+  // Indexes rebuilt from the records after an import: created empty, never carried over.
+  const isRebuilt = (entry: { type: string; name: string }) =>
+    entry.type === "table" && (virtualTables.includes(entry.name) || REBUILT.has(entry.name));
   const tables = entries
-    .filter((entry) => entry.type === "table")
+    .filter((entry) => entry.type === "table" && !isShadow(entry.name) && !isRebuilt(entry))
     .map((entry): TableShape => {
       const info = query(`PRAGMA table_info(${quoteName(entry.name)})`) as ReadonlyArray<{
         name: string;
@@ -75,10 +90,11 @@ export const shapesOf = (query: (sql: string) => ReadonlyArray<Record<string, un
         : ["rowid"];
       return { name: entry.name, sql: entry.sql, columns: info.map((column) => column.name), key };
     });
-  // Indexes before views, views before the triggers that may read them, each in the source's order.
-  const order = ["index", "view", "trigger"];
+  // Rebuilt tables first, then indexes, views before the triggers that may read them, each in the
+  // source's order.
+  const order = ["table", "index", "view", "trigger"];
   const ddl = entries
-    .filter((entry) => entry.type !== "table")
+    .filter((entry) => (entry.type !== "table" || isRebuilt(entry)) && !isShadow(entry.name))
     .toSorted((a, b) => order.indexOf(a.type) - order.indexOf(b.type))
     .map(({ name, sql }) => ({ name, sql }));
   return { tables, ddl };

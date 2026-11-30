@@ -2,6 +2,7 @@ import { CollectionRecord, type RecordFilters } from "@t45/contracts/models/Coll
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
@@ -32,6 +33,16 @@ const encodeRecord = Schema.encodeEffect(
     values: Schema.fromJsonString(CollectionRecord.fields.values),
   }),
 );
+
+/** The fewest letters of a word the trigram text index finds. */
+const TRIGRAM = 3;
+/** How many records one transaction of the background indexing reads: other requests wait for it. */
+const INDEX_BATCH = 500;
+/**
+ * How many batches one run indexes; runs come a minute apart. A Durable Object resets past its CPU
+ * time per event, so a large collection is indexed over many short runs, not in one.
+ */
+const INDEX_BATCHES_PER_RUN = 20;
 
 /** Which records a search finds: all must hold. */
 export interface RecordSearch {
@@ -152,19 +163,40 @@ export const layer = Layer.effect(
       ]);
     const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
-    const searchSource = (collectionId: string, fields: ReadonlyArray<string> | null) => {
+    /**
+     * The records a search reads its fields from. `indexedWords`, when given, are words the
+     * collection's text index looks up first: only the records holding all of them are read.
+     */
+    const searchSource = (
+      collectionId: string,
+      fields: ReadonlyArray<string> | null,
+      indexedWords: ReadonlyArray<string> = [],
+    ) => {
       if (fields === null) return sql`collection_records`;
+      const indexed =
+        indexedWords.length === 0
+          ? sql``
+          : // CROSS JOIN keeps the index first: the planner otherwise looks up every record in it.
+            sql`AND key IN (SELECT text.key FROM collection_record_text_index
+              CROSS JOIN collection_record_text text ON text.id = collection_record_text_index.rowid
+              WHERE collection_record_text_index MATCH ${indexedWords
+                .map((word) => `"${word.replaceAll('"', '""')}"`)
+                .join(" AND ")}
+                AND text.collection_id = ${collectionId})`;
       const missingFields = sql`
         SELECT value FROM json_each(${JSON.stringify(fields)})
         EXCEPT SELECT field_id FROM collection_search_fields WHERE collection_id = ${collectionId}
       `;
-      // Coverage and record values must be read from the same layout snapshot.
+      // Coverage and record values must be read from the same layout snapshot. Coverage limits each
+      // side to all or none of its rows: as a WHERE term, the records' side still read every record.
       return sql`(
-        SELECT collection_id, key, field_values FROM collection_record_search
-        WHERE collection_id = ${collectionId} AND NOT EXISTS (${missingFields})
+        SELECT * FROM (SELECT collection_id, key, field_values FROM collection_record_search
+          WHERE collection_id = ${collectionId} ${indexed}
+          LIMIT CASE WHEN EXISTS (${missingFields}) THEN 0 ELSE -1 END)
         UNION ALL
-        SELECT collection_id, key, field_values FROM collection_records
-        WHERE collection_id = ${collectionId} AND EXISTS (${missingFields})
+        SELECT * FROM (SELECT collection_id, key, field_values FROM collection_records
+          WHERE collection_id = ${collectionId}
+          LIMIT CASE WHEN EXISTS (${missingFields}) THEN -1 ELSE 0 END)
       )`;
     };
     const queryValueCounts = (
@@ -201,6 +233,16 @@ export const layer = Layer.effect(
         projectedFields.add(fieldId);
         if (linkFieldId !== undefined) projectedFields.add(linkFieldId);
       }
+      // The index finds words of three letters or more, once it holds the whole collection; the
+      // search still matches every word itself, so the index only narrows what it reads.
+      const indexedWords = search.words.filter((word) => [...word].length >= TRIGRAM);
+      const [isIndexed] =
+        indexedWords.length === 0
+          ? [false]
+          : yield* sql<{ readonly isComplete: number }>`SELECT is_complete AS "isComplete"
+              FROM collection_record_text_state WHERE collection_id = ${collectionId}`.pipe(
+              Effect.map((rows) => rows.map((row) => row.isComplete === 1)),
+            );
       const source = searchSource(
         collectionId,
         search.words.length === 0
@@ -208,6 +250,7 @@ export const layer = Layer.effect(
           : search.fields === null
             ? null
             : [...projectedFields, ...search.fields],
+        isIndexed === true ? indexedWords : [],
       );
       const ctes: Array<Fragment> = [];
       const choices: Array<Fragment> = [];
@@ -299,6 +342,55 @@ export const layer = Layer.effect(
         filterChoices,
       };
     }, Effect.orDie);
+
+    // The text index holds the records saved since migration 032 through its triggers; this indexes
+    // the others, and a collection's again after its search fields change, a batch at a time.
+    const indexStep = transaction(
+      Effect.gen(function* () {
+        const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
+          SELECT searched.collection_id AS "collectionId", coalesce(state.after_key, '') AS "afterKey"
+          FROM (SELECT DISTINCT collection_id FROM collection_search_fields) searched
+          LEFT JOIN collection_record_text_state state USING (collection_id)
+          WHERE state.is_complete IS NOT 1 LIMIT 1`;
+        if (next === undefined) return false;
+        const { collectionId, afterKey } = next;
+        const keys = yield* sql<{ readonly key: string }>`SELECT key FROM collection_records
+          WHERE collection_id = ${collectionId} AND key > ${afterKey}
+          ORDER BY key LIMIT ${INDEX_BATCH}`;
+        const lastKey = keys.at(-1)?.key ?? afterKey;
+        yield* sql`INSERT INTO collection_record_text (collection_id, key, body)
+          SELECT collection_id, key, body FROM (
+            SELECT record.collection_id, record.key, (
+              SELECT group_concat(item.value, ' ')
+              FROM collection_search_fields field,
+                json_each(record.field_values, '$."' || field.field_id || '"') item
+              WHERE field.collection_id = record.collection_id
+                AND item.type IN ('text', 'integer', 'real')
+            ) AS body
+            FROM collection_records record
+            WHERE record.collection_id = ${collectionId} AND record.key > ${afterKey}
+              AND record.key <= ${lastKey})
+          WHERE body IS NOT NULL
+          ON CONFLICT (collection_id, key) DO UPDATE SET body = excluded.body
+            WHERE body IS NOT excluded.body`;
+        yield* sql`INSERT INTO collection_record_text_state (collection_id, after_key, is_complete)
+          VALUES (${collectionId}, ${lastKey}, ${keys.length < INDEX_BATCH ? 1 : 0})
+          ON CONFLICT (collection_id) DO UPDATE
+            SET after_key = excluded.after_key, is_complete = excluded.is_complete`;
+        return true;
+      }),
+    ).pipe(Effect.orDie);
+    const indexAll = Effect.gen(function* () {
+      for (let batch = 0; batch < INDEX_BATCHES_PER_RUN && (yield* indexStep); batch += 1)
+        yield* Effect.sleep("20 millis");
+    });
+    yield* indexAll.pipe(
+      Effect.catchDefect((cause) =>
+        Effect.logWarning("Indexing collection texts failed", { cause }),
+      ),
+      Effect.repeat(Schedule.spaced("1 minute")),
+      Effect.forkScoped,
+    );
 
     return CollectionRecordRepository.of({
       transaction,
