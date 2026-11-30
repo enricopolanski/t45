@@ -1,17 +1,9 @@
 import type { Proposal } from "@t45/contracts/models/Workflow";
 import type { StepView } from "@t45/contracts/resources/Workflows";
-import {
-  CheckIcon,
-  CircleHelpIcon,
-  EqualApproximatelyIcon,
-  ListFilterIcon,
-  MinusIcon,
-  XIcon,
-} from "lucide-react";
+import { CheckIcon, CircleHelpIcon, EqualApproximatelyIcon, MinusIcon, XIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 import { useTranslation } from "~/i18n/locale";
 import { ExternalUrl } from "../ExternalUrl";
-import { Button } from "../ui/button";
 
 type Assessment = NonNullable<Proposal["comparison"]>["assessments"][number];
 type Source = NonNullable<StepView["comparisonSources"]>[string]["records"][number];
@@ -71,19 +63,15 @@ const states = {
   },
 } as const;
 
-export function ComparisonCriteriaTable({
-  source,
-  assessments,
-  currentValues,
-}: {
-  readonly source: Source;
-  readonly assessments: ReadonlyArray<Assessment>;
-  readonly currentValues: ReadonlyMap<string, string>;
-}) {
-  const t = useTranslation();
-  const [hideEqual, setHideEqual] = useState(false);
-  const [expanded, setExpanded] = useState<string | null>(null);
-  const rows = source.criteria
+type CriterionRow = ReturnType<typeof rankCriteria>[number];
+
+/** Each characteristic of the source with its assessment, differences first. */
+export const rankCriteria = (
+  source: Source,
+  assessments: ReadonlyArray<Assessment>,
+  currentValues: ReadonlyMap<string, string>,
+) =>
+  source.criteria
     .map((criterion) => {
       const assessment = assessments.find((row) => row.criterionId === criterion.id);
       const currentValue = currentValues.get(criterion.id);
@@ -97,114 +85,80 @@ export function ComparisonCriteriaTable({
       return { criterion, assessment, currentValue, state, status, rank };
     })
     .sort((a, b) => a.rank - b.rank);
-  if (!rows.length) return null;
+
+/** The label of an assessment's verdict, as a reviewer reads it. */
+export const criterionStateLabel = (status: Assessment["status"]) => states[status].label;
+
+/**
+ * The characteristics as rows of the comparison table: what the source has, what the proposed
+ * record has, and whether they match, its evidence a click away.
+ */
+export function CriteriaRows({ rows }: { readonly rows: ReadonlyArray<CriterionRow> }) {
+  const t = useTranslation();
+  const [expanded, setExpanded] = useState<string | null>(null);
   return (
-    <section aria-label={t("Key characteristics")} className="overflow-hidden rounded-lg border">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-        <h3 className="font-semibold">{t("Key characteristics")}</h3>
-        {rows.some((row) => row.status === "equal") && (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            aria-pressed={hideEqual}
-            onClick={() => setHideEqual(!hideEqual)}
+    <tbody>
+      {rows.map(({ criterion, assessment, currentValue, state, status }) => {
+        const Icon = state.Icon;
+        const isEqual = status === "equal";
+        const icon = (
+          <span
+            className={`inline-flex size-6 items-center justify-center rounded-full ${state.color}`}
           >
-            <ListFilterIcon />
-            {hideEqual ? t("Show equal values") : t("Hide equal values")}
-          </Button>
-        )}
-      </div>
-      <div className="overflow-x-auto">
-        <table
-          aria-label={t("Key characteristics")}
-          className="w-full min-w-[35rem] border-collapse text-left text-sm"
-        >
-          <thead className="border-y bg-muted/50 text-xs text-muted-foreground">
-            <tr>
-              {[t("Characteristic"), t("Source value"), t("Proposed record"), t("Comparison")].map(
-                (label) => (
-                  <th scope="col" key={label} className="px-4 py-2 font-medium">
-                    {label}
-                  </th>
-                ),
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {rows
-              .filter((row) => !hideEqual || row.status !== "equal")
-              .map(({ criterion, assessment, currentValue, state }) => {
-                const Icon = state.Icon;
-                const badge = (
-                  <span
-                    className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium ${state.color}`}
+            <Icon aria-hidden="true" className="size-3.5" />
+            <span className="sr-only">{t(state.label)}</span>
+          </span>
+        );
+        return (
+          <Fragment key={criterion.id}>
+            <tr className={`border-t align-top ${isEqual ? "" : "bg-warning/6"}`}>
+              <th scope="row" className="p-3 text-left font-medium wrap-anywhere">
+                {criterion.name}
+              </th>
+              <td className="p-3 wrap-anywhere">{criterion.value}</td>
+              <td className="p-3 wrap-anywhere">
+                {(currentValue ?? assessment?.value) || (
+                  <span className="text-muted-foreground">{t("Not provided")}</span>
+                )}
+                {currentValue !== undefined &&
+                  assessment?.value &&
+                  !sameDisplayedValue(assessment.value, currentValue) && (
+                    <div className="mt-1 text-xs text-muted-foreground">
+                      {t("Saved assessment value: {0}", assessment.value)}
+                    </div>
+                  )}
+              </td>
+              <td className="p-3 text-right">
+                {assessment ? (
+                  <button
+                    type="button"
+                    aria-label={t("Evidence for {0}", criterion.name)}
+                    aria-expanded={expanded === criterion.id}
+                    className="cursor-pointer rounded-full"
+                    onClick={() => setExpanded(expanded === criterion.id ? null : criterion.id)}
                   >
-                    <Icon aria-hidden="true" className="size-3.5" />
-                    {t(state.label)}
-                  </span>
-                );
-                return (
-                  <Fragment key={criterion.id}>
-                    <tr className="border-b last:border-b-0 align-top">
-                      <th scope="row" className="w-1/5 px-4 py-2.5 font-medium">
-                        {criterion.name}
-                      </th>
-                      <td className="w-[29%] px-4 py-2.5 wrap-anywhere">{criterion.value}</td>
-                      <td className="px-4 py-2.5 wrap-anywhere">
-                        {(currentValue ?? assessment?.value) || (
-                          <span className="text-muted-foreground">{t("Not provided")}</span>
-                        )}
-                        {currentValue !== undefined &&
-                          assessment?.value &&
-                          !sameDisplayedValue(assessment.value, currentValue) && (
-                            <div className="mt-1 text-xs text-muted-foreground">
-                              {t("Saved assessment value: {0}", assessment.value)}
-                            </div>
-                          )}
-                      </td>
-                      <td className="px-4 py-2">
-                        {assessment ? (
-                          <button
-                            type="button"
-                            aria-label={t("Evidence for {0}", criterion.name)}
-                            aria-expanded={expanded === criterion.id}
-                            className="cursor-pointer rounded-md underline-offset-2 hover:underline"
-                            onClick={() =>
-                              setExpanded(expanded === criterion.id ? null : criterion.id)
-                            }
-                          >
-                            {badge}
-                            <span aria-hidden="true" className="ms-1 text-xs text-muted-foreground">
-                              {expanded === criterion.id ? "▴" : "▾"}
-                            </span>
-                          </button>
-                        ) : (
-                          badge
-                        )}
-                      </td>
-                    </tr>
-                    {expanded === criterion.id && assessment && (
-                      <tr>
-                        <td colSpan={4} className="border-b bg-muted/30 px-4 py-2 text-sm">
-                          <strong>{t("Evidence")}</strong> · {assessment.evidence}
-                          {assessment.sourceUrl && (
-                            <div className="mt-1">
-                              <ExternalUrl href={assessment.sourceUrl}>{t("Source")}</ExternalUrl>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
-          </tbody>
-        </table>
-        {hideEqual && rows.every((row) => row.status === "equal") && (
-          <p className="p-3 text-sm text-muted-foreground">{t("All compared values match.")}</p>
-        )}
-      </div>
-    </section>
+                    {icon}
+                  </button>
+                ) : (
+                  icon
+                )}
+              </td>
+            </tr>
+            {expanded === criterion.id && assessment && (
+              <tr>
+                <td colSpan={4} className="bg-muted/30 px-3 py-2 text-sm">
+                  <strong>{t(state.label)}</strong> · {assessment.evidence}
+                  {assessment.sourceUrl && (
+                    <div className="mt-1">
+                      <ExternalUrl href={assessment.sourceUrl}>{t("Source")}</ExternalUrl>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            )}
+          </Fragment>
+        );
+      })}
+    </tbody>
   );
 }

@@ -93,6 +93,7 @@ import {
   fieldValueProblem,
   fileKeys,
   groupRows,
+  holdsData,
   missingRow,
   resolveFieldPath,
   recordKeys,
@@ -1805,17 +1806,46 @@ const make = Effect.gen(function* () {
       }),
     ).pipe(Stream.changesWith(samePreview));
 
+  /** What the preview of `destination` shows so far; undefined while it shows nothing. */
+  const readPreviewResults = Effect.fnUntraced(function* (work: Work, destination: StepDefinition) {
+    if (destination.calculator?.kind === "script") {
+      // Kept while new inputs are being calculated, so the preview never looks empty meanwhile.
+      const result = yield* scripts.readLatest(work.ticket, destination);
+      return result !== undefined &&
+        (result.snapshot.preview?.rows.length ?? result.snapshot.results.length) > 0
+        ? { updatedAt: result.recordedAt }
+        : undefined;
+    }
+    const inputs = stepInputFields(work.version.steps, work.ticket, destination);
+    const isShowing = (destination.previewFields ?? []).some(({ stepId, fieldId }) => {
+      const values =
+        inputs.find(
+          ({ source, field }) => source.stepDefinitionId === stepId && field.id === fieldId,
+        )?.source.values ?? {};
+      // A group's values are saved under paths that start with its id.
+      return Object.entries(values).some(
+        ([key, value]) => (key === fieldId || key.startsWith(`${fieldId}.`)) && holdsData(value),
+      );
+    });
+    return isShowing ? {} : undefined;
+  });
+
   const previewForStep = Effect.fnUntraced(function* (actorId: string, work: Work, step: Step) {
     if (currentStep(work.ticket)?.id !== step.id) return {};
     const destination = getStepAfter(work.version.steps, step.stepDefinitionId);
     if (destination === undefined) return {};
     const canReadPreview = (yield* memberOf(actorId, work.project.id)).has(destination.id);
-    const configured =
+    const isConfigured =
       canReadPreview &&
       ((destination.previewFields?.length ?? 0) > 0 ||
-        (destination.previewFields === undefined && destination.calculator?.kind === "script"))
-        ? { preview: getPreviewLink(work.ticket, destination, work.version.steps) }
-        : {};
+        (destination.previewFields === undefined && destination.calculator?.kind === "script"));
+    const previewResults = isConfigured ? yield* readPreviewResults(work, destination) : undefined;
+    const configured = isConfigured
+      ? {
+          preview: getPreviewLink(work.ticket, destination, work.version.steps),
+          ...(previewResults === undefined ? {} : { previewResults }),
+        }
+      : {};
     if (!destination.calculator?.review) return configured;
     const changes = yield* scripts.readPreviewChanges(work.ticket, destination);
     return {

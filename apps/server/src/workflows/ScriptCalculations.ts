@@ -684,6 +684,8 @@ export const makeScriptCalculations = Effect.gen(function* () {
     canReadRecordInputs,
     canAttachExport,
     read,
+    /** The latest result, even one older than the current inputs. */
+    readLatest: (ticket: Ticket, destination: StepDefinition) => latest(ticket.id, destination.id),
     readValues,
     readPreview,
     readReview,
