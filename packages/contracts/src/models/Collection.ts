@@ -372,29 +372,35 @@ const isSameField = Schema.toEquivalence(Field);
 const encodeField = Schema.encodeSync(Field);
 const decodeField = Schema.decodeSync(Field);
 
-/** The field as it holds values, leaving out its display settings. */
+/** The field as it holds values, leaving out its name, description, default and display settings. */
 const asHeld = (field: Field): Field =>
   decodeField(
     JSON.parse(
       JSON.stringify(encodeField(field), (key, value: unknown) =>
-        [
-          "isDetailOnly",
-          "isMarkdown",
-          "displayLinkOn",
-          "decimals",
-          "unit",
-          "tones",
-          "layout",
-        ].includes(key)
-          ? undefined
-          : value,
+        // A label can't be empty, so every one reads the same.
+        key === "label"
+          ? "_"
+          : [
+                "description",
+                "defaultValue",
+                "isDetailOnly",
+                "isMarkdown",
+                "displayLinkOn",
+                "decimals",
+                "unit",
+                "tones",
+                "layout",
+              ].includes(key)
+            ? undefined
+            : value,
       ),
     ),
   );
 
 /**
  * Once a collection has records, its fields only grow: every field it had stays as it was, save
- * its display settings and a top-level select's options, and its primary key stays the same.
+ * its name, description, default, display settings and a top-level select's options, and its
+ * primary key stays the same.
  * Fields and options can go only while no record holds them: see `removedFields` and
  * `removedOptions`.
  */

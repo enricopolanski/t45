@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { enteredItemFields, itemStatus, withItemEdits } from "./CalculationItems.ts";
+import { itemStatus, withItemEdits } from "./CalculationItems.ts";
 import type { Field } from "./Field.ts";
 
 const fields: ReadonlyArray<Field> = [
@@ -33,15 +33,35 @@ const record = {
 describe("data people enter per record", () => {
   it("replaces whole fields of the record and keeps the others", () => {
     const edits = { discount: 0.2, units: ["entry-c"], "units.entry-c.quantity": 6 };
-    assert.deepStrictEqual(withItemEdits(record, edits), {
+    assert.deepStrictEqual(withItemEdits(fields, record, edits), {
       cost: 2,
       title: "Tape",
       discount: 0.2,
       units: ["entry-c"],
       "units.entry-c.quantity": 6,
     });
-    assert.deepStrictEqual(enteredItemFields(edits), ["discount", "units"]);
-    assert.strictEqual(withItemEdits(record, undefined), record);
+    assert.deepStrictEqual(withItemEdits(fields, record, undefined), record);
+  });
+
+  it("fills an entry's blank values with their fields' defaults", () => {
+    const defaulted = fields.map((field) =>
+      field.type === "group"
+        ? {
+            ...field,
+            fields: field.fields.map((inner) =>
+              inner.id === "surcharge" ? { ...inner, defaultValue: 4.95 } : inner,
+            ),
+          }
+        : field,
+    );
+    assert.deepStrictEqual(
+      withItemEdits(defaulted, { ...record, "units.entry-b.surcharge": 0 }, undefined),
+      {
+        ...record,
+        "units.entry-a.surcharge": 4.95,
+        "units.entry-b.surcharge": 0,
+      },
+    );
   });
 
   it("is ready once every value that isn't optional is there, in each row too", () => {

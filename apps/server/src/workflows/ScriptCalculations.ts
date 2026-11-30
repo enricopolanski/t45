@@ -316,11 +316,24 @@ export const makeScriptCalculations = Effect.gen(function* () {
             interests,
           );
           // People's entries on the step stand in for the record's values; excluded records drop out.
+          const itemFields =
+            binding.items?.input === name
+              ? ((yield* collections.get(field.collectionId))?.fields ?? [])
+              : [];
           const rows =
             binding.items?.input === name
               ? read.flatMap((row) =>
                   calculation?.excludedItems?.[row.key] === undefined
-                    ? [{ ...row, values: withItemEdits(row.values, calculation?.items?.[row.key]) }]
+                    ? [
+                        {
+                          ...row,
+                          values: withItemEdits(
+                            itemFields,
+                            row.values,
+                            calculation?.items?.[row.key],
+                          ),
+                        },
+                      ]
                     : [],
                 )
               : read;
@@ -720,7 +733,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
           itemStatus(
             config,
             definitions,
-            withItemEdits(record.values, edits[record.key]),
+            withItemEdits(definitions, record.values, edits[record.key]),
             Object.hasOwn(excludedItems, record.key),
           ).status !== "missing",
       ),

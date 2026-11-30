@@ -1,9 +1,4 @@
-import {
-  enteredItemFields,
-  itemStatus,
-  type ItemStatus,
-  withItemEdits,
-} from "@t45/contracts/models/CalculationItems";
+import { itemStatus, type ItemStatus, withItemEdits } from "@t45/contracts/models/CalculationItems";
 import type { CalculationSection } from "@t45/contracts/models/CalculationReview";
 import { type FieldValues, withFieldValue } from "@t45/contracts/models/Field";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
@@ -11,7 +6,7 @@ import type { StepView } from "@t45/contracts/resources/Workflows";
 import { buildFieldViews } from "@t45/core/fieldViews";
 import { InfoIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { useTranslation } from "~/i18n/locale";
+import { useLocale, useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
 import { cn } from "../../lib/utils";
@@ -19,9 +14,184 @@ import { api } from "../../rpc/api";
 import { listImageUrls } from "../collections/RecordDisplay";
 import { formatRecordValue } from "../collections/Records";
 import { Button } from "../ui/button";
+import { Spinner } from "../ui/spinner";
 import { ErrorText } from "../ui/error-text";
-import { FieldInputs } from "./StepFields";
-import { ReasonDialog } from "./ReasonDialog";
+import { CardFold } from "./CardFold";
+import { type EntryResults, FieldInputs, FormGrid, layOutForm } from "./StepFields";
+
+/** A calculated figure in the viewer's language with its unit, or a dash when there is none. */
+export const formatMetric = (
+  metric: CalculationSection["rows"][number]["metrics"][number],
+  locale: string,
+) =>
+  metric.value === null
+    ? "—"
+    : new Intl.NumberFormat(locale, {
+        minimumFractionDigits: metric.decimals,
+        maximumFractionDigits: metric.decimals,
+      }).format(metric.value) + (metric.unit ? " " + metric.unit : "");
+
+/**
+ * The results of the rows that work out a repeatable group's entries, as columns of its table; a
+ * figure a person may type over saves through `save`, and clearing it brings the worked-out one back.
+ */
+const listEntryResults = (
+  rows: ReadonlyArray<CalculationSection["rows"][number]>,
+  locale: string,
+  isPending: boolean,
+  save: (rowId: string, editorId: string, value: number | null) => void,
+) => {
+  const byGroup = new Map<string, Array<{ entryId: string; row: (typeof rows)[number] }>>();
+  for (const row of rows)
+    if (row.entry !== undefined)
+      byGroup.set(row.entry.fieldId, [
+        ...(byGroup.get(row.entry.fieldId) ?? []),
+        { entryId: row.entry.id, row },
+      ]);
+  return new Map(
+    [...byGroup].map(([fieldId, linked]): [string, EntryResults] => {
+      const metrics = [
+        ...new Map(linked.flatMap(({ row }) => row.metrics.map((m) => [m.id, m.label]))),
+      ];
+      return [
+        fieldId,
+        {
+          headers: metrics.map(([, label]) => label),
+          isPending,
+          byEntry: new Map(
+            linked.map(({ entryId, row }) => [
+              entryId,
+              metrics.map(([id]) => {
+                const metric = row.metrics.find((candidate) => candidate.id === id);
+                if (metric === undefined) return { text: "" };
+                const { editor, editorPer = 1 } = metric;
+                const field = row.form.editors.find((candidate) => candidate.id === editor);
+                const decimals = field?.type === "number" ? (field.decimals ?? 10) : 10;
+                return editor === undefined
+                  ? { text: formatMetric(metric, locale) }
+                  : {
+                      text: formatMetric(metric, locale),
+                      typed: {
+                        value: metric.value === null ? "" : metric.value.toFixed(metric.decimals),
+                        onSave: (typed: string) =>
+                          save(
+                            row.id,
+                            editor,
+                            typed === ""
+                              ? null
+                              : Number((Number(typed) / editorPer).toFixed(decimals)),
+                          ),
+                      },
+                    };
+              }),
+            ]),
+          ),
+        },
+      ];
+    }),
+  );
+};
+
+/**
+ * A percentage on a bar laid out by the figure it stands for, which grows from left to right as the
+ * percentage falls: green past the upper band, yellow between the bands and red below the lower,
+ * with its fixed marks and the record's own value of the figure's field marked too. People drag the
+ * knob to see the figure another percentage stands for; letting go enters it in that field, and the
+ * knob follows the worked-out percentage again once it changes.
+ */
+function Meter({
+  meter: { label, value, bands, marks, figure },
+  original,
+  onEnter,
+}: {
+  readonly meter: NonNullable<CalculationSection["meter"]>;
+  /** The record's own value of the figure's field, before anything entered on the step. */
+  readonly original: unknown;
+  readonly onEnter: (fieldId: string, value: number) => void;
+}) {
+  const t = useTranslation();
+  const locale = useLocale();
+  const [dragged, setDragged] = useState<{ basis: number | null; at: number } | null>(null);
+  const at = dragged?.basis === value ? dragged.at : value;
+  const [low, high] = bands ?? [50, 50];
+  const percent = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+  const amount = (shown: number) =>
+    figure === undefined
+      ? ""
+      : `${new Intl.NumberFormat(locale, {
+          minimumFractionDigits: figure.decimals,
+          maximumFractionDigits: figure.decimals,
+        }).format(shown)} ${figure.unit}`;
+  const figureAt = (percentage: number) =>
+    figure === undefined
+      ? 0
+      : Number((figure.atZero * (1 - percentage / 100)).toFixed(figure.decimals));
+  const fixed = [
+    ...(marks ?? []),
+    ...(figure !== undefined && typeof original === "number" && figure.atZero > 0
+      ? [{ label: t("Original: {0}", amount(original)), at: 100 * (1 - original / figure.atZero) }]
+      : []),
+  ].filter((mark) => mark.at >= 0 && mark.at <= 100);
+  const enter = () => {
+    if (figure?.fieldId !== undefined && dragged !== null && dragged.basis === value)
+      onEnter(figure.fieldId, figureAt(dragged.at));
+  };
+  return (
+    <div className="flex flex-col gap-1.5 self-end pb-1 sm:col-span-5">
+      <p className="flex flex-wrap justify-between gap-x-3 text-sm">
+        <span>
+          <span className="font-medium">{label}</span>{" "}
+          <span className="font-semibold tabular-nums">
+            {at === null ? "—" : `${percent.format(at)} %`}
+          </span>
+        </span>
+        {figure === undefined || at === null ? null : (
+          <span>
+            {figure.label}{" "}
+            <span className="font-semibold tabular-nums">{amount(figureAt(at))}</span>
+          </span>
+        )}
+      </p>
+      <div className="relative">
+        <input
+          type="range"
+          aria-label={label}
+          min={0}
+          max={100}
+          step={0.5}
+          disabled={value === null}
+          value={at === null ? 0 : 100 - at}
+          onChange={(event) =>
+            setDragged({ basis: value, at: 100 - Number(event.currentTarget.value) })
+          }
+          onPointerUp={enter}
+          onKeyUp={enter}
+          className="relative z-10 h-3 w-full cursor-pointer appearance-none rounded-full disabled:cursor-default [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-background [&::-moz-range-thumb]:bg-foreground [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-background [&::-webkit-slider-thumb]:bg-foreground [&::-webkit-slider-thumb]:shadow"
+          style={{
+            // Yellow by the lower band, red only well past it.
+            background: `linear-gradient(to right, #86efac 0%, #d9f99d ${100 - high}%, #fde68a ${100 - low}%, #f87171 ${100 - low / 2}%, #991b1b 100%)`,
+          }}
+        />
+        <div aria-hidden className="relative h-9">
+          {fixed.map((mark) => (
+            <span
+              key={mark.label}
+              className="absolute top-0 flex -translate-x-1/2 flex-col items-center text-3xs leading-tight whitespace-nowrap text-muted-foreground"
+              style={{ left: `${100 - mark.at}%` }}
+            >
+              <span className="h-2 w-px bg-foreground/60" />
+              {mark.label}
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Groups and record lists show on their own below; other fields share rows, labels above. */
+const isSetApart = (field: { readonly type: string }) =>
+  field.type === "group" || field.type === "records";
 
 type Review = NonNullable<StepView["calculatedReview"]>;
 type Items = NonNullable<Review["items"]>;
@@ -40,7 +210,7 @@ const listItems = (view: StepView, items: Items) => {
   );
   const display = input?.collection ? resolveRecordDisplay(input.collection) : null;
   return (input?.records ?? []).map((record) => {
-    const values = withItemEdits(record.values, items.edits[record.key]);
+    const values = withItemEdits(items.definitions, record.values, items.edits[record.key]);
     const excluded = items.excludedItems[record.key];
     const title =
       display?.title === undefined
@@ -57,6 +227,7 @@ const listItems = (view: StepView, items: Items) => {
       subtitle,
       image: display === null ? undefined : listImageUrls(display, record)[0],
       values,
+      recordValues: record.values,
       excluded,
       ...itemStatus(items, items.definitions, values, excluded !== undefined),
     };
@@ -193,6 +364,10 @@ function ItemForm({
   item,
   isEditable,
   results,
+  rows,
+  meter,
+  revision,
+  isPending,
   onChanged,
 }: {
   readonly stepId: string;
@@ -200,19 +375,22 @@ function ItemForm({
   readonly item: Item;
   readonly isEditable: boolean;
   readonly results: ReactNode;
+  /** The calculation's rows for this record, whose figures may show in its groups' tables. */
+  readonly rows: CalculationSection["rows"];
+  readonly meter: CalculationSection["meter"];
+  readonly revision: string;
+  readonly isPending: boolean;
   readonly onChanged: () => void;
 }) {
   const t = useTranslation();
+  const locale = useLocale();
   // What was just saved shows until the step's values catch up with it.
   const basis = JSON.stringify(item.values);
   const [saved, setSaved] = useState<{ basis: string; values: FieldValues } | null>(null);
   const values = saved?.basis === basis ? saved.values : item.values;
   const [error, setError] = useState<string | null>(null);
-  const [isExcluding, setIsExcluding] = useState(false);
   const fields = items.definitions;
-  const entered = enteredItemFields(items.edits[item.key]).flatMap((id) =>
-    fields.filter((field) => field.id === id),
-  );
+  const views = buildFieldViews(fields, values, () => null);
   const run = async (call: () => Promise<unknown>) => {
     setError(null);
     try {
@@ -242,10 +420,6 @@ function ItemForm({
       }),
     );
   };
-  const reset = (fieldId: string) =>
-    void run(() =>
-      api("workflows.setCalculatedItem", { stepId, recordKey: item.key, fieldId, values: null }),
-    );
   return (
     <article aria-label={item.title} className="card flex min-w-0 flex-col gap-5 p-4">
       <header className="flex items-start gap-4">
@@ -268,50 +442,65 @@ function ItemForm({
             <ItemStatusText item={item} />
           </p>
         </div>
-        {isEditable && item.excluded === undefined ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="destructive-outline"
-            onClick={() => setIsExcluding(true)}
-          >
-            {t("Exclude from final calculation…")}
-          </Button>
-        ) : null}
       </header>
       {error === null ? null : <ErrorText text={error} />}
       {item.excluded === undefined ? (
         <>
           <fieldset disabled={!isEditable} className="min-w-0">
-            <FieldInputs
-              fields={buildFieldViews(fields, values, () => null)}
-              missing={new Set()}
-              isTableOnly
-              onSave={save}
-              onUpload={() => undefined}
-            />
+            <div className="flex flex-col gap-5">
+              <FormGrid
+                // Figures of a few digits: twice as many columns keeps each box short.
+                className="sm:grid-cols-12"
+                form={layOutForm(
+                  fields.filter((field) => !isSetApart(field)),
+                  undefined,
+                  views,
+                  "",
+                )}
+                missing={new Set()}
+                onSave={save}
+                onUpload={() => undefined}
+              >
+                {meter === undefined ? null : (
+                  <Meter
+                    meter={meter}
+                    original={item.recordValues[meter.figure?.fieldId ?? ""]}
+                    onEnter={(fieldId, value) => save(fieldId, value)}
+                  />
+                )}
+                {isPending ? (
+                  <p
+                    role="status"
+                    className="flex items-center gap-2 self-end py-1.5 text-sm font-medium sm:col-span-4"
+                  >
+                    <Spinner size="md" />
+                    {t("Calculating…")}
+                  </p>
+                ) : null}
+              </FormGrid>
+              <FieldInputs
+                fields={views.filter(isSetApart)}
+                missing={new Set()}
+                isTableOnly
+                entryResults={listEntryResults(
+                  rows,
+                  locale,
+                  isPending,
+                  (rowId, editorId, value) =>
+                    void run(() =>
+                      api("workflows.setCalculatedStepRow", {
+                        stepId,
+                        rowId,
+                        revision,
+                        values: { [editorId]: value },
+                      }),
+                    ),
+                )}
+                onSave={save}
+                onUpload={() => undefined}
+              />
+            </div>
           </fieldset>
-          {entered.length > 0 ? (
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-              {t("Entered here instead of the record's value:")}
-              {entered.map((field) => (
-                <span key={field.id} className="inline-flex items-center gap-1">
-                  {field.label}
-                  {isEditable ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="link"
-                      aria-label={t("Use the record's {0}", field.label)}
-                      onClick={() => reset(field.id)}
-                    >
-                      {t("Undo")}
-                    </Button>
-                  ) : null}
-                </span>
-              ))}
-            </p>
-          ) : null}
           {results}
         </>
       ) : (
@@ -340,16 +529,6 @@ function ItemForm({
           ) : null}
         </div>
       )}
-      <ReasonDialog
-        open={isExcluding}
-        onOpenChange={setIsExcluding}
-        title={t("Exclude {0}", item.title)}
-        placeholder={t("Why is it left out?")}
-        confirmLabel={t("Exclude")}
-        onConfirm={(reason) =>
-          run(() => api("workflows.excludeCalculatedItem", { stepId, recordKey: item.key, reason }))
-        }
-      />
     </article>
   );
 }
@@ -366,7 +545,7 @@ export function CalculationItems({
   isBusy,
   onApprove,
   fileExport,
-  renderSection,
+  renderSectionContent,
   onChanged,
 }: {
   readonly view: StepView;
@@ -376,7 +555,8 @@ export function CalculationItems({
   readonly isBusy: boolean;
   readonly onApprove: () => void;
   readonly fileExport: ((isDisabled: boolean) => ReactNode) | undefined;
-  readonly renderSection: (section: CalculationSection) => ReactNode;
+  /** A section's results without its title, which an item already shows. */
+  readonly renderSectionContent: (section: CalculationSection) => ReactNode;
   readonly onChanged: () => void;
 }) {
   const t = useTranslation();
@@ -407,10 +587,18 @@ export function CalculationItems({
             item={item}
             isEditable={isEditable}
             onChanged={onChanged}
+            rows={result.sections
+              .filter((section) => section.key === item.key)
+              .flatMap(({ rows }) => rows)}
+            meter={result.sections.find((section) => section.key === item.key)?.meter}
+            revision={result.revision}
+            isPending={result.isPending}
             results={result.sections
               .filter((section) => section.key === item.key)
               .map((section) => (
-                <div key={section.key}>{renderSection(section)}</div>
+                <div key={section.key} className="flex flex-col gap-4">
+                  {renderSectionContent(section)}
+                </div>
               ))}
           />
         </div>
@@ -418,7 +606,9 @@ export function CalculationItems({
       {result.sections
         .filter((section) => !keys.has(section.key))
         .map((section) => (
-          <div key={section.key}>{renderSection(section)}</div>
+          <CardFold title={section.label} key={section.key}>
+            {renderSectionContent(section)}
+          </CardFold>
         ))}
     </>
   );

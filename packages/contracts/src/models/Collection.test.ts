@@ -166,6 +166,19 @@ describe("field changes after records exist", () => {
       ),
     );
     assert.isNull(fieldsChangeRefusal(listings, { ...listings, fields: laidOut }));
+    const renamed = decodeFields(
+      encodeFields(fields).map((field) =>
+        field.id === "f_packs"
+          ? {
+              ...field,
+              label: "Bundles",
+              description: "(per box)",
+              fields: [{ id: "f_rolls", label: "Pieces", type: "number" }],
+            }
+          : field,
+      ),
+    );
+    assert.isNull(fieldsChangeRefusal(listings, { ...listings, fields: renamed }));
     assert.strictEqual(
       fieldsChangeRefusal(listings, {
         ...listings,

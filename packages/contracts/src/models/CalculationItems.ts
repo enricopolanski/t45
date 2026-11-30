@@ -3,20 +3,38 @@ import type { CalculatorItems } from "./StepCalculator.ts";
 
 const topLevel = (key: string) => key.split(".", 1)[0]!;
 
-/** The record's values, with each field people entered on the step replacing the record's whole field. */
-export const withItemEdits = (record: FieldValues, edits: FieldValues | undefined): FieldValues => {
-  if (edits === undefined) return record;
-  const entered = new Set(Object.keys(edits).map(topLevel));
-  return {
+/**
+ * The record's values, with each field people entered on the step replacing the record's whole
+ * field, and each entry of a repeatable group of `fields` holding its fields' defaults where blank.
+ */
+export const withItemEdits = (
+  fields: ReadonlyArray<Field>,
+  record: FieldValues,
+  edits: FieldValues | undefined,
+): FieldValues => {
+  const entered = new Set(Object.keys(edits ?? {}).map(topLevel));
+  const values: FieldValues = {
     ...Object.fromEntries(Object.entries(record).filter(([key]) => !entered.has(topLevel(key)))),
     ...edits,
   };
+  const defaults = fields.flatMap((field) =>
+    field.type === "group" && field.repeatable
+      ? groupRows(field, values[field.id]).flatMap((row) =>
+          field.fields.flatMap((inner) => {
+            const key = `${field.id}.${row}.${inner.id}`;
+            return inner.type !== "group" &&
+              inner.type !== "records" &&
+              inner.type !== "foreignKey" &&
+              inner.defaultValue !== undefined &&
+              !holdsData(values[key])
+              ? [[key, inner.defaultValue] as const]
+              : [];
+          }),
+        )
+      : [],
+  );
+  return defaults.length === 0 ? values : { ...values, ...Object.fromEntries(defaults) };
 };
-
-/** The top-level fields people entered on the step. */
-export const enteredItemFields = (edits: FieldValues | undefined) => [
-  ...new Set(Object.keys(edits ?? {}).map(topLevel)),
-];
 
 /**
  * The labels of the values a record still lacks: each field that isn't optional, a repeatable
