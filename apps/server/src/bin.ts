@@ -19,6 +19,7 @@ import * as ServerConfig from "./config.ts";
 import * as HttpServer from "./http.ts";
 import * as ChatDisks from "./chats/ChatDisks.ts";
 import * as Restarts from "./chats/Restarts.ts";
+import * as Schedules from "./automations/Schedules.ts";
 import * as Instance from "./Instance.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as OwnApi from "./runner/OwnApi.ts";
@@ -28,7 +29,8 @@ import * as OwnApi from "./runner/OwnApi.ts";
  * a bucket when one is configured), applies the built-ins file at every start, and answers relayed
  * agent requests over loopback.
  */
-const InstanceDependencies = Instance.Dependencies.pipe(
+const InstanceDependencies = Schedules.layerNodeChecks.pipe(
+  Layer.provideMerge(Instance.Dependencies),
   Layer.provideMerge(SqlitePersistence.layer),
   Layer.provide(
     Layer.mergeAll(
@@ -37,6 +39,7 @@ const InstanceDependencies = Instance.Dependencies.pipe(
       ChatDisks.layerDirectory,
       OwnApi.layerLoopback,
       Restarts.layerNode,
+      Schedules.layerWakeupsNode,
     ),
   ),
 );

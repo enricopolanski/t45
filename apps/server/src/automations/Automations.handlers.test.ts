@@ -17,13 +17,18 @@ import { addAgent, addUser, layer as layerChats } from "../chats/Chats.testkit.t
 import { FakeRunner } from "../runner/FakeRunner.testkit.ts";
 import * as AutomationRepository from "./AutomationRepository.ts";
 import * as AutomationsHandlers from "./Automations.handlers.ts";
+import * as Schedules from "./Schedules.ts";
 
 const at = DateTime.makeUnsafe("2026-09-09T12:00:00.000Z");
 const ADMIN = "user-admin";
 const CLERK = "agent-clerk";
 const RETIRED = "agent-retired";
 
-const layerStore = AutomationRepository.layer.pipe(Layer.provideMerge(layerChats));
+const layerStore = Schedules.layer.pipe(
+  Layer.provideMerge(AutomationRepository.layer),
+  Layer.provideMerge(layerChats),
+  Layer.provide(Schedules.layerWakeupsNode),
+);
 
 const seed = Effect.gen(function* () {
   // Inputs stay pending, so `runOf` reads every input a run got.

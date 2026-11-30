@@ -1,4 +1,4 @@
-import { Automation, type AutomationId, Phase } from "@t45/contracts/models/Automation";
+import { Automation, type AutomationId, Phase, Schedule } from "@t45/contracts/models/Automation";
 import { Title } from "@t45/contracts/models/primitives";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -11,25 +11,32 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { inJsonList } from "../persistence/JsonList.ts";
 
-const Row = Schema.Struct({
-  ...Automation.fields,
-  // A first phase without a title has a null column.
-  firstPhaseTitle: Schema.NullOr(Title).pipe(
+/** An optional value kept in a column that is null without it. */
+const nullable = <S extends Schema.Top>(schema: S) =>
+  Schema.NullOr(schema).pipe(
     Schema.decodeTo(
-      Schema.optionalKey(Title),
+      Schema.optionalKey(Schema.toType(schema)),
       SchemaTransformation.transformOptional({
         decode: Option.flatMap(Option.fromNullishOr),
-        encode: (title) => Option.some(Option.getOrNull(title)),
+        encode: (value) => Option.some(Option.getOrNull(value)),
       }),
     ),
-  ),
+  );
+
+const Row = Schema.Struct({
+  ...Automation.fields,
+  firstPhaseTitle: nullable(Title),
+  schedule: nullable(Schema.fromJsonString(Schedule)),
+  nextRunAt: nullable(Schema.DateTimeUtcFromString),
+  webhookToken: nullable(Schema.String),
   nextPhases: Schema.optionalKey(Schema.fromJsonString(Schema.Array(Phase))),
   isArchived: Schema.BooleanFromBit,
 });
 const encodeAutomation = Schema.encodeEffect(Row);
 const decodeAutomations = Schema.decodeUnknownEffect(Schema.Array(Row));
 const COLUMNS = `id, title, prompt, step_context AS "stepContext",
-  agent_id AS "agentId", first_phase_title AS "firstPhaseTitle", COALESCE(next_phases, '[]') AS "nextPhases", is_archived AS "isArchived",
+  agent_id AS "agentId", first_phase_title AS "firstPhaseTitle", COALESCE(next_phases, '[]') AS "nextPhases", schedule, next_run_at AS "nextRunAt",
+  webhook_token AS "webhookToken", is_archived AS "isArchived",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 const make = Effect.gen(function* () {
@@ -53,12 +60,15 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const row = yield* encodeAutomation(automation);
       yield* sql`INSERT INTO automations (id, title, prompt, step_context, agent_id,
-            first_phase_title, next_phases, created_at, updated_at)
+            first_phase_title, next_phases, schedule, next_run_at, webhook_token, created_at, updated_at)
           VALUES (${row.id}, ${row.title}, ${row.prompt}, ${row.stepContext ?? "included"}, ${row.agentId},
-            ${row.firstPhaseTitle}, ${row.nextPhases ?? null}, ${row.createdAt}, ${row.updatedAt})
+            ${row.firstPhaseTitle}, ${row.nextPhases ?? null}, ${row.schedule}, ${row.nextRunAt},
+            ${row.webhookToken}, ${row.createdAt}, ${row.updatedAt})
           ON CONFLICT (id) DO UPDATE SET title = excluded.title, prompt = excluded.prompt,
             step_context = excluded.step_context, agent_id = excluded.agent_id,
-            first_phase_title = excluded.first_phase_title, next_phases = excluded.next_phases, updated_at = excluded.updated_at`;
+            first_phase_title = excluded.first_phase_title, next_phases = excluded.next_phases,
+            schedule = excluded.schedule, next_run_at = excluded.next_run_at,
+            webhook_token = excluded.webhook_token, updated_at = excluded.updated_at`;
     }).pipe(Effect.orDie);
 
   return {
@@ -79,6 +89,19 @@ const make = Effect.gen(function* () {
         Effect.orDie,
       ),
     save,
+    /** The automations whose schedule is due by `now`. */
+    listDue: (now: DateTime.Utc) =>
+      sql`SELECT ${columns} FROM automations
+          WHERE is_archived = 0 AND next_run_at <= ${DateTime.formatIso(now)}`.pipe(
+        Effect.flatMap(decodeAutomations),
+        Effect.orDie,
+      ),
+    /** When the earliest schedule runs next, if any does. */
+    nextDue: sql<{ readonly at: string | null }>`SELECT MIN(next_run_at) AS at FROM automations
+        WHERE is_archived = 0`.pipe(
+      Effect.map(([row]) => (row?.at == null ? null : DateTime.makeUnsafe(row.at))),
+      Effect.orDie,
+    ),
     /** Reads the automation and writes its change in one transaction; null when there is none. */
     modify: <E, R>(
       id: AutomationId,

@@ -2163,14 +2163,20 @@ const make = Effect.gen(function* () {
         );
         return attached.map((id) => {
           const canRun = isRunnable && live.includes(id);
+          // A step's runs are all started on it.
           const runs = attempts
-            .filter((run) => run.trigger.automationId === id)
-            .map(({ trigger, ...run }) => ({
-              ...run,
-              ranBy: trigger.startedByActorId,
-              isAutomatic: trigger.type === "step" && trigger.isAutomatic,
-              phase: trigger.type === "step" ? (trigger.phase ?? 1) : 1,
-            }))
+            .flatMap(({ trigger, ...run }) =>
+              trigger.type === "step" && trigger.automationId === id
+                ? [
+                    {
+                      ...run,
+                      ranBy: trigger.startedByActorId,
+                      isAutomatic: trigger.isAutomatic,
+                      phase: trigger.phase ?? 1,
+                    },
+                  ]
+                : [],
+            )
             .toReversed();
           return {
             id,

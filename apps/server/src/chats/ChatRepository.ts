@@ -149,6 +149,17 @@ const makeOrigins = Effect.gen(function* () {
         ),
         Effect.orDie,
       ),
+    /** Whether a run of the automation started off any step is still going. */
+    isRunningOffSteps: (automationId: string) =>
+      sql<{ readonly found: number }>`SELECT 1 AS found
+        FROM chat_origins o JOIN chats c ON c.id = o.chat_id
+        WHERE o.trigger IS NOT NULL AND c.status = 'running'
+          AND json_extract(o.trigger, '$.type') <> 'step'
+          AND json_extract(o.trigger, '$.automationId') = ${automationId}
+        LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      ),
     /** Every automation run, on a step or not, newest first. */
     listAutomated: sql`SELECT ${runColumns}
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id

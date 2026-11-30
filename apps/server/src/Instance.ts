@@ -9,6 +9,8 @@ import * as AttachmentsHttp from "./attachments/http.ts";
 import * as Authentication from "./auth/Authentication.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as AutomationRepository from "./automations/AutomationRepository.ts";
+import * as AutomationsHttp from "./automations/http.ts";
+import * as Schedules from "./automations/Schedules.ts";
 import * as CapabilityRepository from "./capabilities/CapabilityRepository.ts";
 import * as ChatRepository from "./chats/ChatRepository.ts";
 import { ChatService } from "./chats/ChatService.ts";
@@ -68,6 +70,7 @@ export const Dependencies = Layer.effect(UserService, UserService.make).pipe(
   Layer.provide(Authentication.layer),
   Layer.provideMerge(WorkflowService.layer),
   Layer.provideMerge(Collections),
+  Layer.provideMerge(Schedules.layer),
   Layer.provideMerge(AutomationRepository.layer),
   Layer.provideMerge(Org),
 );
@@ -77,6 +80,7 @@ export const ApiRoutes = Layer.mergeAll(
   AuthHttp.layer,
   OrgHttp.layer,
   AttachmentsHttp.layer,
+  AutomationsHttp.layer,
   AppRpc.layer,
   HttpServer.sameOrigin,
 );

@@ -1,14 +1,16 @@
-import { useTranslation } from "~/i18n/locale";
-import type { Automation, AutomationId } from "@t45/contracts/models/Automation";
+import { useLocale, useTranslation } from "~/i18n/locale";
+import { type Automation, type AutomationId, webhookPath } from "@t45/contracts/models/Automation";
 import { canUse } from "@t45/contracts/models/Agent";
 import type { AutomationRun, AutomationSummary } from "@t45/contracts/resources/Automations";
 import { Link } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import {
   ArchiveIcon,
+  ArrowLeftIcon,
   BotIcon,
   CalendarIcon,
   CirclePlayIcon,
+  CopyIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlayIcon,
@@ -19,6 +21,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useRowKeys } from "../../hooks/useRowKeys";
 import { describeFailure } from "../../lib/failures";
@@ -28,7 +31,11 @@ import { appAtomRegistry } from "../../state/atomRegistry";
 import { apiWatch, useApiQuery } from "../../state/rpc";
 import { useSession } from "../../state/session";
 import { stepViews } from "../../state/work";
-import { formatDurationLabel, formatRelativeTimeLabel } from "../../timestampFormat";
+import {
+  formatDayAwareTimestamp,
+  formatDurationLabel,
+  formatRelativeTimeLabel,
+} from "../../timestampFormat";
 import { ProgressReport, useReportText } from "../ProgressReport";
 import { Button } from "../ui/button";
 import {
@@ -43,11 +50,13 @@ import {
 } from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { RunHistory } from "../work/RunPage";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { runNumber, runTitle } from "../work/workLogic";
 import {
@@ -56,6 +65,7 @@ import {
   EMPTY_DRAFT,
   settingsFromDraft,
   type DraftState,
+  type WhenDraft,
 } from "./automationsSettings.logic";
 
 const automationList = apiWatch("automations.watch", { idleTtlMs: 0 })(undefined);
@@ -136,6 +146,15 @@ export function AutomationsSettings() {
                 ? t("Showing runs from all automations")
                 : t("Showing runs from this automation")}
             </p>
+            {selected?.schedule !== undefined && (
+              <p className="text-sm text-muted-foreground">
+                {selected.schedule.type === "webhook"
+                  ? t("Runs on each request to its webhook URL")
+                  : selected.nextRunAt === undefined
+                    ? null
+                    : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
+              </p>
+            )}
           </div>
           {selected !== null && (
             <AutomationActions
@@ -234,6 +253,11 @@ function AutomationActions({
 }) {
   const t = useTranslation();
   const { busy, act } = useAction();
+  const path = webhookPath(automation);
+  const { copyToClipboard } = useCopyToClipboard({
+    onCopy: () => toastManager.add({ type: "success", title: t("Webhook URL copied") }),
+    onError: () => reportFailure(t("Couldn't copy to the clipboard"), ""),
+  });
   return (
     <Menu>
       <MenuTrigger
@@ -263,6 +287,12 @@ function AutomationActions({
           <PlayIcon />
           {t("Run now")}
         </MenuItem>
+        {path !== null && (
+          <MenuItem onClick={() => copyToClipboard(new URL(path, window.location.origin).href)}>
+            <CopyIcon />
+            {t("Copy webhook URL")}
+          </MenuItem>
+        )}
         <MenuItem
           variant="destructive"
           onClick={() =>
@@ -334,6 +364,14 @@ function AutomationRunRow({
               <Link
                 to="/my-work/$stepId/runs/$chatId"
                 params={{ stepId: view.step.id, chatId: run.chatId }}
+                className="hover:text-foreground hover:underline"
+              >
+                #{number}
+              </Link>
+            ) : run.stepId === null ? (
+              <Link
+                to="/settings/automations/runs/$chatId"
+                params={{ chatId: run.chatId }}
                 className="hover:text-foreground hover:underline"
               >
                 #{number}
@@ -545,6 +583,8 @@ function AutomationEditorDialog({
               </Select>
             </Field>
 
+            <WhenField when={draft.when} onChange={(when) => patch({ when })} />
+
             {(draft.nextPhases ?? []).length > 0 && (
               <Field label={t("Name of phase {0}", 1)}>
                 <Input
@@ -661,5 +701,156 @@ function AutomationEditorDialog({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+/** JS day numbers (0 = Sunday), Monday first. */
+const WEEK = [1, 2, 3, 4, 5, 6, 0] as const;
+/** A day's short name in the reader's language: 29 November 2026 was a Sunday. */
+const dayName = (locale: string, day: number) =>
+  new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" }).format(
+    Date.UTC(2026, 10, 29 + day),
+  );
+
+/** Whether and when the automation runs by itself, besides by hand and on steps. */
+function WhenField({
+  when,
+  onChange,
+}: {
+  readonly when: WhenDraft;
+  readonly onChange: (when: WhenDraft) => void;
+}) {
+  const t = useTranslation();
+  const locale = useLocale();
+  const types = [
+    { value: "never", label: t("Only by hand and on steps") },
+    { value: "interval", label: t("Every few minutes") },
+    { value: "daily", label: t("At a time of day") },
+    { value: "webhook", label: t("On each request to a webhook URL") },
+  ] as const;
+  const patch = (change: Partial<WhenDraft>) => onChange({ ...when, ...change });
+  return (
+    <Field label={t("Runs by itself")}>
+      <Select
+        value={when.type}
+        items={types}
+        onValueChange={(value) => {
+          const type = types.find((each) => each.value === value)?.value;
+          if (type !== undefined) patch({ type });
+        }}
+      >
+        <SelectTrigger size="sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectPopup>
+          {types.map(({ value, label }) => (
+            <SelectItem key={value} value={value}>
+              {label}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      {when.type === "interval" && (
+        <label className="flex items-center gap-2 text-sm">
+          {t("Every")}
+          <Input
+            type="number"
+            min={1}
+            className="w-24"
+            aria-label={t("Minutes between runs")}
+            value={when.intervalMinutes}
+            onChange={(event) => patch({ intervalMinutes: event.target.value })}
+          />
+          {t("minutes")}
+        </label>
+      )}
+      {when.type === "daily" && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Input
+            type="time"
+            className="w-32"
+            aria-label={t("Time of day")}
+            value={when.timeOfDay}
+            onChange={(event) => patch({ timeOfDay: event.target.value })}
+          />
+          {WEEK.map((day) => (
+            <label key={day} className="flex items-center gap-1.5 text-sm">
+              <Checkbox
+                checked={when.weekdays.includes(day)}
+                onCheckedChange={(checked) =>
+                  patch({
+                    weekdays: checked
+                      ? [...when.weekdays, day]
+                      : when.weekdays.filter((each) => each !== day),
+                  })
+                }
+              />
+              {dayName(locale, day)}
+            </label>
+          ))}
+        </div>
+      )}
+      {when.type === "webhook" && (
+        <p className="text-xs text-muted-foreground">
+          {t(
+            "Once saved, copy its URL from the automation's menu. Each POST to it runs the automation, with the request's body after the prompt.",
+          )}
+        </p>
+      )}
+    </Field>
+  );
+}
+
+/** One run of an automation off any step: how it stands, then its chat, read only. */
+export function AutomationRunPage({ chatId }: { readonly chatId: string }) {
+  const t = useTranslation();
+  const now = useNowMinute();
+  const { data: automations, error } = useApiQuery(automationList);
+  const automation = automations?.find(({ runs }) => runs.some((run) => run.chatId === chatId));
+  const run = automation?.runs.find((each) => each.chatId === chatId);
+  if (automation === undefined || run === undefined || run.stepId !== null) {
+    return (
+      <div className="p-6">
+        {error ? (
+          <ErrorText text={error} />
+        ) : automations === undefined ? (
+          <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
+        ) : (
+          <ErrorText text={t("This run could not be found.")} />
+        )}
+      </div>
+    );
+  }
+  const number = runNumber(
+    automation.runs.filter(({ stepId }) => stepId === null),
+    run,
+  );
+  const { label, Icon, tone } = RUN_STATUSES[run.status];
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+      <Link
+        to="/settings/automations/runs"
+        className="flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+      >
+        <ArrowLeftIcon aria-hidden className="size-4" />
+        {t("Automations")}
+      </Link>
+      <h2 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
+        <span role="img" aria-label={t(label)} className="flex shrink-0">
+          <Icon aria-hidden className={`size-6 ${tone}`} />
+        </span>
+        {runTitle(automation, run.phase)}
+        <span className="font-normal text-muted-foreground">#{number}</span>
+      </h2>
+      <div className="flex gap-4 text-xs text-muted-foreground">
+        <RunDetail Icon={CalendarIcon}>{formatRelativeTimeLabel(run.startedAt, now)}</RunDetail>
+        <RunDetail Icon={TimerIcon}>
+          {run.endedAt === null
+            ? t("In progress")
+            : formatDurationLabel(run.startedAt, run.endedAt)}
+        </RunDetail>
+      </div>
+      <RunHistory chatId={run.chatId} />
+    </div>
   );
 }

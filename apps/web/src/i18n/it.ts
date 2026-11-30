@@ -913,6 +913,23 @@ export const it = {
   "Run again": "Esegui di nuovo",
   "Run automation": "Esegui automazione",
   "Run Automation": "Esegui automazione",
+  "Runs on each request to its webhook URL": "Parte a ogni richiesta al suo URL webhook",
+  "Runs by itself next at {0}": "Parte da sola la prossima volta alle {0}",
+  "Webhook URL copied": "URL webhook copiato",
+  "Copy webhook URL": "Copia URL webhook",
+  "Run it every minute or more, or at a time on at least one day.":
+    "Falla partire al massimo ogni minuto, o a un orario in almeno un giorno.",
+  "Only by hand and on steps": "Solo a mano e nei passaggi",
+  "Every few minutes": "Ogni tot minuti",
+  "At a time of day": "A un orario",
+  "On each request to a webhook URL": "A ogni richiesta a un URL webhook",
+  "Runs by itself": "Parte da sola",
+  Every: "Ogni",
+  "Minutes between runs": "Minuti tra un'esecuzione e l'altra",
+  minutes: "minuti",
+  "Time of day": "Orario",
+  "Once saved, copy its URL from the automation's menu. Each POST to it runs the automation, with the request's body after the prompt.":
+    "Dopo il salvataggio, copia l'URL dal menu dell'automazione. Ogni POST all'URL avvia l'automazione, con il corpo della richiesta dopo il prompt.",
   "Run now": "Esegui ora",
   "Run scripts/read.py <file> and summarize the sheets it prints.":
     "Esegui scripts/read.py <file> e riassumi i fogli che restituisce.",
