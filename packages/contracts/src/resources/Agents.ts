@@ -23,6 +23,10 @@ class SaveAgentRequest extends Schema.Opaque<SaveAgentRequest>()(
     ]),
     /** Off when a new agent leaves it out; unchanged when an update does. */
     hasSummarizer: Schema.optionalKey(Agent.fields.hasSummarizer),
+    /** None when a new agent leaves it out; unchanged when an update does. */
+    fallbackModel: Schema.optionalKey(Agent.fields.fallbackModel),
+    /** `LAST_RESORT_MODEL` when a new agent leaves it out; unchanged when an update does. */
+    lastResortModel: Schema.optionalKey(Agent.fields.lastResortModel),
   }),
 ) {}
 

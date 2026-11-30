@@ -38,6 +38,7 @@ export const layer = Layer.effect(
     const read = (where: Fragment) =>
       sql<{ readonly agent: string }>`SELECT json_object(
           'id', id, 'name', name, 'instructions', instructions, 'model', model,
+          'fallbackModel', fallback_model, 'lastResortModel', last_resort_model,
           'files', json(files),
           'skills', json((SELECT json_group_array(skill_id) FROM agent_skills
             WHERE agent_id = agents.id)),
@@ -68,15 +69,18 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         const row = yield* encodeAgent(agent).pipe(Effect.orDie);
         yield* requireNameFree(row);
-        yield* sql`INSERT INTO agents (id, name, instructions, model, files, network,
-            is_conversational, has_summarizer, creator_user_id, is_published, status, role,
-            created_at, updated_at)
-          VALUES (${row.id}, ${row.name}, ${row.instructions}, ${row.model}, ${row.files},
+        yield* sql`INSERT INTO agents (id, name, instructions, model, fallback_model,
+            last_resort_model, files, network, is_conversational, has_summarizer,
+            creator_user_id, is_published, status, role, created_at, updated_at)
+          VALUES (${row.id}, ${row.name}, ${row.instructions}, ${row.model},
+            ${row.fallbackModel}, ${row.lastResortModel}, ${row.files},
             ${row.permissions.network},
             ${row.isConversational}, ${row.hasSummarizer}, ${row.creatorUserId},
             ${row.isPublished}, ${row.status}, ${row.role}, ${row.createdAt}, ${row.updatedAt})
           ON CONFLICT (id) DO UPDATE SET name = excluded.name,
-            instructions = excluded.instructions, model = excluded.model, files = excluded.files,
+            instructions = excluded.instructions, model = excluded.model,
+            fallback_model = excluded.fallback_model,
+            last_resort_model = excluded.last_resort_model, files = excluded.files,
             network = excluded.network,
             is_conversational = excluded.is_conversational,
             has_summarizer = excluded.has_summarizer, is_published = excluded.is_published,

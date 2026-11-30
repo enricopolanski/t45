@@ -53,6 +53,8 @@ type OutboundPolicy = {
   readonly rootId: string;
   readonly isOpen: boolean;
   readonly provider: AgentSetup["provider"];
+  /** The run's key for the provider, which only the provider's host receives. */
+  readonly providerKey: string;
   /** The hosts the agent's capabilities reach besides the provider. */
   readonly hosts: ReadonlyArray<string>;
   /** Each capability secret with the hosts it goes to. */
@@ -89,12 +91,7 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundPolicy> {
       return new Response(`This agent can't reach ${url.hostname}.\n`, { status: 403 });
     const swaps = [
       ...(isProvider
-        ? [
-            [
-              secretPlaceholder(policy.provider.keyEnv),
-              Reflect.get(this.env, policy.provider.keyEnv),
-            ] as const,
-          ]
+        ? [[secretPlaceholder(policy.provider.keyEnv), policy.providerKey] as const]
         : []),
       ...policy.secrets
         .filter(([, hosts]) => hosts.includes(url.hostname))
@@ -180,6 +177,7 @@ export class Execution extends DurableObject<Env> {
       rootId: request.rootId,
       isOpen,
       provider: agent.provider,
+      providerKey: Redacted.value(request.providerKey),
       hosts: agent.hosts,
       secrets: [...agent.secrets],
     };

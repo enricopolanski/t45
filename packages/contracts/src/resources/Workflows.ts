@@ -201,6 +201,8 @@ export class FieldView extends Schema.Opaque<FieldView>()(
     layout: Schema.optionalKey(Layout),
     /** Whether the text is shown as Markdown; its value stays the original source. */
     isMarkdown: Schema.optionalKey(Schema.Boolean),
+    /** Whether the text is a collection's secret, shown only by its last characters. */
+    isSecret: Schema.optionalKey(Schema.Boolean),
     /** Whether agents only propose its value, for a member to approve. */
     isReviewed: Schema.optionalKey(Schema.Boolean),
     comparisonFields: Schema.optionalKey(ComparisonFields),

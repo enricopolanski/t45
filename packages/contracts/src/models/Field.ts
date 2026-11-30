@@ -67,6 +67,12 @@ const TextField = Schema.Struct({
         "Render this text as Markdown. Write readable paragraphs, lists and links with real newlines; the stored value remains a string.",
     }),
   ),
+  isSecret: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "A secret, such as an API key: written once, then shown to people and agents only as its last characters. Only a collection's top level holds one, never its primary key.",
+    }),
+  ),
 });
 
 /** How many decimal places a number field shows. */
@@ -404,9 +410,23 @@ export const hasValidLinkTargets = (fields: ReadonlyArray<Field>): boolean =>
         fields.some((other) => other.id !== field.id && other.id === field.displayLinkOn),
   );
 
-/** Link fields and multiple-choice selects: a collection's top-level fields only. */
+/** Link fields, multiple-choice selects and secrets: a collection's top-level fields only. */
 export const isCollectionOnly = (field: Field) =>
-  field.type === "foreignKey" || (field.type === "select" && field.isMultiple === true);
+  field.type === "foreignKey" ||
+  (field.type === "select" && field.isMultiple === true) ||
+  isSecretField(field);
+
+/** A secret's value is kept apart from its record, which holds only `secretMask` of it. */
+export const isSecretField = (field: Field) => field.type === "text" && field.isSecret === true;
+
+const SECRET_MASK_PREFIX = "••••";
+
+/** What a record shows of a secret: its last characters. */
+export const secretMask = (secret: string) => `${SECRET_MASK_PREFIX}${secret.slice(-4)}`;
+
+/** Whether a secret field's value is what the record shows of it rather than a new secret. */
+export const isSecretMask = (value: unknown) =>
+  typeof value === "string" && value.startsWith(SECRET_MASK_PREFIX);
 
 /** No group holds a field only a collection's top level holds. */
 const hasCollectionOnlyAtTopLevel = (fields: ReadonlyArray<Field>): boolean =>

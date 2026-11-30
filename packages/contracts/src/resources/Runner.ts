@@ -47,6 +47,8 @@ export const ExecutionRequest = Schema.Struct({
   context: Schema.Record(Schema.String, Schema.String),
   /** Acts for the execution's member on the server; the VM only ever holds a placeholder. */
   toolToken: Schema.Redacted(Schema.String),
+  /** One of the organization's keys for the model's provider; the VM only ever holds a placeholder. */
+  providerKey: Schema.Redacted(Schema.String),
   rootId: Session.ID,
   title: Schema.String,
   /**

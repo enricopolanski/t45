@@ -2,6 +2,7 @@ import { CollectionRecord, type RecordFilters } from "@t45/contracts/models/Coll
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -100,6 +101,17 @@ export class CollectionRecordRepository extends Context.Service<
     /** Adds the record, or replaces the values of the one with its key, keeping its creation. */
     readonly save: (record: CollectionRecord) => Effect.Effect<CollectionRecord>;
     readonly remove: (collectionId: string, key: string) => Effect.Effect<void>;
+    /** Stores a record's secret fields' values apart from it, by field id; null forgets one. */
+    readonly saveSecrets: (
+      collectionId: string,
+      key: string,
+      secrets: Readonly<Record<string, string | null>>,
+    ) => Effect.Effect<void>;
+    /** Each record holding the secret `fieldId`, with its values and that secret, oldest first. */
+    readonly secretsOf: (
+      collectionId: string,
+      fieldId: string,
+    ) => Effect.Effect<ReadonlyArray<CollectionRecord & { readonly secret: Redacted.Redacted }>>;
     /** Reads from one snapshot and commits any writes together. */
     readonly transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   }
@@ -446,6 +458,39 @@ export const layer = Layer.effect(
       remove: (collectionId, key) =>
         sql`DELETE FROM collection_records WHERE collection_id = ${collectionId} AND key = ${key}`.pipe(
           Effect.andThen(publishChange(collectionId, key)),
+          Effect.orDie,
+        ),
+      saveSecrets: (collectionId, key, secrets) =>
+        Effect.forEach(
+          Object.entries(secrets),
+          ([fieldId, value]) =>
+            value === null
+              ? sql`DELETE FROM collection_record_secrets WHERE collection_id = ${collectionId}
+                  AND key = ${key} AND field_id = ${fieldId}`
+              : sql`INSERT INTO collection_record_secrets (collection_id, key, field_id, value)
+                  VALUES (${collectionId}, ${key}, ${fieldId}, ${value})
+                  ON CONFLICT (collection_id, key, field_id) DO UPDATE SET value = excluded.value`,
+          { discard: true },
+        ).pipe(Effect.orDie),
+      secretsOf: (collectionId, fieldId) =>
+        sql<{ readonly record: string; readonly secret: string }>`SELECT ${recordJson} AS record,
+            s.secret
+          FROM collection_records JOIN (SELECT key AS secret_key, value AS secret
+            FROM collection_record_secrets
+            WHERE collection_id = ${collectionId} AND field_id = ${fieldId}) s
+            ON s.secret_key = collection_records.key
+          WHERE collection_id = ${collectionId}
+          ORDER BY created_at, key`.pipe(
+          Effect.flatMap((rows) =>
+            decodeRecords(rows.map((row) => row.record)).pipe(
+              Effect.map((records) =>
+                records.map((record, at) => ({
+                  ...record,
+                  secret: Redacted.make(rows[at]!.secret),
+                })),
+              ),
+            ),
+          ),
           Effect.orDie,
         ),
       save: (record) =>

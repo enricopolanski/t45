@@ -20,7 +20,15 @@ import {
   removedFields,
   removedOptions,
 } from "@t45/contracts/models/Collection";
-import { fileKeys, type FieldValues, foreignKeys, holdsData } from "@t45/contracts/models/Field";
+import {
+  fileKeys,
+  type FieldValues,
+  foreignKeys,
+  holdsData,
+  isSecretField,
+  isSecretMask,
+  secretMask,
+} from "@t45/contracts/models/Field";
 import { resolveRecordSearch } from "@t45/contracts/models/Layout";
 import { AttachmentId } from "@t45/contracts/models/Attachment";
 import {
@@ -197,6 +205,32 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /**
+   * What a record holds of its secret fields: each new secret's mask, the secret itself kept apart.
+   * A mask sent back keeps the secret it shows; a secret left out is forgotten.
+   */
+  const splitSecrets = Effect.fnUntraced(function* (
+    collection: Collection,
+    before: FieldValues,
+    values: FieldValues,
+  ) {
+    const held: Record<string, FieldValues[string]> = { ...values };
+    const secrets: Record<string, string | null> = {};
+    for (const field of collection.fields.filter(isSecretField)) {
+      const value = values[field.id];
+      if (typeof value !== "string") secrets[field.id] = null;
+      else if (!isSecretMask(value)) {
+        secrets[field.id] = value;
+        held[field.id] = secretMask(value);
+      } else if (value !== before[field.id])
+        return yield* new Refused({
+          reason: "invalid_record",
+          detail: `Enter ${field.label} again: a record shows only its last characters.`,
+        });
+    }
+    return { held, secrets };
+  });
+
   /** Adds each record or replaces the one with its key, all in one transaction. */
   const saveRecords = Effect.fnUntraced(function* (caller: Caller, input: Payload<"saveRecords">) {
     const collection = yield* requireWritable(caller, input.collectionId);
@@ -237,14 +271,17 @@ const make = Effect.gen(function* () {
           if (relinked !== null)
             return yield* new Refused({ reason: "invalid_link", detail: relinked });
           yield* settleFiles(collection, caller.id, before?.values ?? {}, values);
+          const { held, secrets } = yield* splitSecrets(collection, before?.values ?? {}, values);
           const now = yield* DateTime.now;
-          return yield* records.save({
+          const saved = yield* records.save({
             collectionId: collection.id,
             key,
-            values,
+            values: held,
             createdAt: now,
             updatedAt: now,
           });
+          yield* records.saveSecrets(collection.id, key, secrets);
+          return saved;
         }),
       ),
     );

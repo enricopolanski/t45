@@ -1,3 +1,4 @@
+import { LAST_RESORT_MODEL } from "@t45/contracts/models/Agent";
 import { BuiltIns } from "@t45/contracts/resources/BuiltIns";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -54,6 +55,8 @@ export const layer = Layer.effectDiscard(
         yield* agents.save({
           ...preset,
           hasSummarizer: existing?.hasSummarizer ?? false,
+          fallbackModel: existing?.fallbackModel ?? null,
+          lastResortModel: existing?.lastResortModel ?? LAST_RESORT_MODEL,
           role: existing?.role ?? "member",
           creatorUserId: null,
           isPublished: true,
