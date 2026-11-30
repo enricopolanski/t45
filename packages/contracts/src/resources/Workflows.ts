@@ -10,7 +10,7 @@ import { PhaseNumber, RunStatus } from "../models/ChatOrigin.ts";
 import { Attachment, AttachmentId } from "../models/Attachment.ts";
 import { NonNegativeInt, StringId, TrimmedNonEmptyString } from "../models/primitives.ts";
 import { Collection } from "../models/Collection.ts";
-import { CalculatorLabels } from "../models/StepCalculator.ts";
+import { CalculatorItems, CalculatorLabels, ItemExclusion } from "../models/StepCalculator.ts";
 import {
   CalculationEdits,
   CalculationPreviewChanges,
@@ -384,6 +384,17 @@ export const StepView = Schema.Struct({
     Schema.Struct({
       outputFields: Schema.Array(FieldPathSegment),
       labels: CalculatorLabels,
+      /** The records people complete one by one: the records are the input `fieldId`'s. */
+      items: Schema.optionalKey(
+        Schema.Struct({
+          ...CalculatorItems.fields,
+          fieldId: FieldPathSegment,
+          /** The definitions of the fields people fill in, as the records' collection has them. */
+          definitions: Schema.Array(Field),
+          edits: Schema.Record(TrimmedNonEmptyString, FieldValues),
+          excludedItems: Schema.Record(TrimmedNonEmptyString, ItemExclusion),
+        }),
+      ),
       result: Schema.NullOr(
         Schema.Struct({
           ...CalculationReview.fields,
@@ -720,6 +731,25 @@ export const Workflows = RpcGroup.make(
       rowId: FieldPathSegment,
       revision: TrimmedNonEmptyString,
       values: CalculationEdits,
+    },
+    error: WorkflowErrors,
+  }),
+  /** Sets what people entered for one field of a record, or with null goes back to the record's. */
+  Rpc.make("setCalculatedItem", {
+    payload: {
+      ...step,
+      recordKey: TrimmedNonEmptyString,
+      fieldId: FieldPathSegment,
+      values: Schema.NullOr(FieldValues),
+    },
+    error: WorkflowErrors,
+  }),
+  /** Leaves a record out of the calculation for a reason, or with null takes it back in. */
+  Rpc.make("excludeCalculatedItem", {
+    payload: {
+      ...step,
+      recordKey: TrimmedNonEmptyString,
+      reason: Schema.NullOr(TrimmedNonEmptyString),
     },
     error: WorkflowErrors,
   }),

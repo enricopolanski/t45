@@ -1811,10 +1811,15 @@ const make = Effect.gen(function* () {
     if (destination.calculator?.kind === "script") {
       // Kept while new inputs are being calculated, so the preview never looks empty meanwhile.
       const result = yield* scripts.readLatest(work.ticket, destination);
-      return result !== undefined &&
-        (result.snapshot.preview?.rows.length ?? result.snapshot.results.length) > 0
-        ? { updatedAt: result.recordedAt }
-        : undefined;
+      // A row only naming its record, every cell still empty, is no result yet.
+      const { preview, results } = result?.snapshot ?? { results: [] };
+      const hasResults =
+        preview === undefined
+          ? results.length > 0
+          : preview.rows.some((row) =>
+              Object.values(row.cells).some(({ values }) => values.length > 0),
+            );
+      return result !== undefined && hasResults ? { updatedAt: result.recordedAt } : undefined;
     }
     const inputs = stepInputFields(work.version.steps, work.ticket, destination);
     const isShowing = (destination.previewFields ?? []).some(({ stepId, fieldId }) => {
@@ -2018,6 +2023,9 @@ const make = Effect.gen(function* () {
             outputFields: Object.values(calculated.outputs),
             labels: calculated.labels ?? {},
             result: yield* scripts.readReview(work.ticket, definitionOf(work, step), step),
+            ...(yield* scripts
+              .readItems(work.ticket, definitionOf(work, step), step)
+              .pipe(Effect.map((items) => (items === null ? {} : { items: items.view })))),
           }
         : undefined;
     const preview = canReadLive ? yield* previewForStep(actorId, work, step) : {};
@@ -2589,6 +2597,97 @@ const make = Effect.gen(function* () {
     });
   }, transaction);
 
+  /** The step's calculation, for a person to fill in or correct a record of its items input. */
+  const loadItemCommand = Effect.fnUntraced(function* (
+    actorId: string,
+    stepId: string,
+    recordKey: string,
+  ) {
+    const { work, step } = yield* loadForCommand(actorId, stepId);
+    yield* requireActionable(step);
+    if ((yield* agents.get(actorId)) !== null)
+      return yield* new AccessDenied({ message: "A step member completes the records." });
+    const items = yield* scripts.readItems(work.ticket, definitionOf(work, step), step);
+    if (items === null || !items.keys.includes(recordKey)) return yield* new NotFound();
+    return { work, step, items, calculation: { rows: {}, ...step.calculation } };
+  });
+
+  const setCalculatedItem = Effect.fnUntraced(function* (
+    actorId: string,
+    input: Payload<"setCalculatedItem">,
+  ) {
+    const { work, step, items, calculation } = yield* loadItemCommand(
+      actorId,
+      input.stepId,
+      input.recordKey,
+    );
+    const definition = items.view.definitions.find(({ id }) => id === input.fieldId);
+    const values = input.values ?? {};
+    if (
+      definition === undefined ||
+      !Object.keys(values).every(
+        (key) => key === input.fieldId || key.startsWith(`${input.fieldId}.`),
+      ) ||
+      valuesProblem([definition], values) !== null
+    )
+      return yield* refuse("invalid_calculated_item");
+    const kept = Object.entries(calculation.items?.[input.recordKey] ?? {}).filter(
+      ([key]) => key !== input.fieldId && !key.startsWith(`${input.fieldId}.`),
+    );
+    const edited = Object.fromEntries([
+      ...kept,
+      // An entered field with nothing in it still stands in for the record's value.
+      ...(input.values === null ? [] : Object.entries({ [input.fieldId]: null, ...values })),
+    ]);
+    const { [input.recordKey]: _previous, ...others } = calculation.items ?? {};
+    putStep(work, {
+      ...step,
+      calculation: {
+        ...calculation,
+        items: Object.keys(edited).length === 0 ? others : { ...others, [input.recordKey]: edited },
+      },
+    });
+    yield* save(work);
+    yield* record("workflows.setCalculatedItem", actorId, targetOf(work, step), {
+      recordKey: input.recordKey,
+      fieldId: input.fieldId,
+    });
+  }, transaction);
+
+  const excludeCalculatedItem = Effect.fnUntraced(function* (
+    actorId: string,
+    input: Payload<"excludeCalculatedItem">,
+  ) {
+    const { work, step, calculation } = yield* loadItemCommand(
+      actorId,
+      input.stepId,
+      input.recordKey,
+    );
+    const { [input.recordKey]: _previous, ...others } = calculation.excludedItems ?? {};
+    putStep(work, {
+      ...step,
+      calculation: {
+        ...calculation,
+        excludedItems:
+          input.reason === null
+            ? others
+            : {
+                ...others,
+                [input.recordKey]: {
+                  reason: input.reason,
+                  userId: actorId,
+                  at: yield* DateTime.now,
+                },
+              },
+      },
+    });
+    yield* save(work);
+    yield* record("workflows.excludeCalculatedItem", actorId, targetOf(work, step), {
+      recordKey: input.recordKey,
+      isExcluded: input.reason !== null,
+    });
+  }, transaction);
+
   const approveCalculatedStep = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"approveCalculatedStep">,
@@ -2602,10 +2701,16 @@ const make = Effect.gen(function* () {
     if (result?.snapshot.inputRevision !== input.revision)
       return yield* refuse("calculation_changed");
     if (!result.snapshot.review?.canApprove) return yield* refuse("calculation_not_ready");
+    const items = yield* scripts.readItems(work.ticket, definition, step);
+    if (items !== null && !items.isComplete) return yield* refuse("calculated_items_incomplete");
     if (step.calculation?.approvedRevision !== input.revision) {
       putStep(work, {
         ...step,
-        calculation: { rows: step.calculation?.rows ?? {}, approvedRevision: input.revision },
+        calculation: {
+          ...step.calculation,
+          rows: step.calculation?.rows ?? {},
+          approvedRevision: input.revision,
+        },
       });
       yield* save(work);
       yield* record("workflows.approveCalculatedStep", actorId, targetOf(work, step), {
@@ -2843,6 +2948,8 @@ const make = Effect.gen(function* () {
     const definition = definitionOf(work, step);
     const calculator = definition.calculator;
     if (calculator?.exportTemplateId === undefined) return yield* new NotFound();
+    const items = yield* scripts.readItems(work.ticket, definition, step);
+    if (items !== null && !items.isComplete) return yield* refuse("calculated_items_incomplete");
     const result = yield* scripts.readExport(work.ticket, definition, step);
     return result ?? (yield* refuse("calculation_pending"));
   });
@@ -3178,6 +3285,8 @@ const make = Effect.gen(function* () {
     }, transaction),
     watchStepPreview,
     setCalculatedStepRow,
+    setCalculatedItem,
+    excludeCalculatedItem,
     approveCalculatedStep,
     setRecordAssociation,
     removeAssociatedRecord,

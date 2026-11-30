@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import { canUse } from "@t45/contracts/models/Agent";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
+import { itemStatus, withItemEdits } from "@t45/contracts/models/CalculationItems";
 import { recordKeys } from "@t45/contracts/models/Field";
 import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import {
@@ -193,6 +194,11 @@ export const makeScriptCalculations = Effect.gen(function* () {
       if (
         program.calculator.review !== binding.review ||
         (binding.review && Object.hasOwn(binding.inputs, "$review")) ||
+        (binding.items !== undefined &&
+          (!binding.review ||
+            !binding.items.fields.every((id) =>
+              binding.inputs[binding.items!.input]?.records?.fields.includes(id),
+            ))) ||
         !(yield* canReadRecordInputs(workflow.creatorUserId, steps, binding)) ||
         Object.keys(binding.inputs).length !== inputs.length ||
         !inputs.every(
@@ -291,6 +297,9 @@ export const makeScriptCalculations = Effect.gen(function* () {
       return null;
     if (!(yield* canReadRecordInputs(workflow.creatorUserId, version.steps, binding))) return null;
     const interests = new Map<string, Set<string>>();
+    const calculation = ticket.steps.findLast(
+      ({ stepDefinitionId }) => stepDefinitionId === destination.id,
+    )?.calculation;
     const sources = yield* Effect.forEach(
       Object.entries(binding.inputs),
       Effect.fnUntraced(function* ([name, input]) {
@@ -299,13 +308,22 @@ export const makeScriptCalculations = Effect.gen(function* () {
         );
         const field = getInputField(version.steps, input);
         if (field?.type === "records" && input.records !== undefined) {
-          const rows = yield* readRecordInput(
+          const read = yield* readRecordInput(
             field.collectionId,
             field.id,
             source,
             input.records,
             interests,
           );
+          // People's entries on the step stand in for the record's values; excluded records drop out.
+          const rows =
+            binding.items?.input === name
+              ? read.flatMap((row) =>
+                  calculation?.excludedItems?.[row.key] === undefined
+                    ? [{ ...row, values: withItemEdits(row.values, calculation?.items?.[row.key]) }]
+                    : [],
+                )
+              : read;
           return {
             name,
             label: field.label,
@@ -669,6 +687,46 @@ export const makeScriptCalculations = Effect.gen(function* () {
         };
   });
 
+  /** The records people complete on the step, with their fields' definitions and edits. */
+  const readItems = Effect.fnUntraced(function* (
+    ticket: Ticket,
+    destination: StepDefinition,
+    step: Step,
+  ) {
+    const binding = destination.calculator;
+    const config = binding?.items;
+    const input = config === undefined ? undefined : binding?.inputs[config.input];
+    if (config === undefined || input?.records === undefined) return null;
+    const version = yield* workflows.versions.get(ticket.workflowVersionId);
+    const field = version === null ? undefined : getInputField(version.steps, input);
+    if (field?.type !== "records") return null;
+    const collection = yield* collections.get(field.collectionId);
+    if (collection === null) return null;
+    const source = ticket.steps.find(({ stepDefinitionId }) => stepDefinitionId === input.stepId);
+    const linked = yield* records.listByKeys(
+      field.collectionId,
+      recordKeys(source?.values[input.fieldId]),
+    );
+    const definitions = config.fields.flatMap((id) =>
+      collection.fields.filter((definition) => definition.id === id),
+    );
+    const edits = step.calculation?.items ?? {};
+    const excludedItems = step.calculation?.excludedItems ?? {};
+    return {
+      view: { ...config, fieldId: input.fieldId, definitions, edits, excludedItems },
+      keys: linked.map(({ key }) => key),
+      isComplete: linked.every(
+        (record) =>
+          itemStatus(
+            config,
+            definitions,
+            withItemEdits(record.values, edits[record.key]),
+            Object.hasOwn(excludedItems, record.key),
+          ).status !== "missing",
+      ),
+    };
+  });
+
   const readPreviewChanges = Effect.fnUntraced(function* (
     ticket: Ticket,
     destination: StepDefinition,
@@ -689,6 +747,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
     readValues,
     readPreview,
     readReview,
+    readItems,
     readPreviewChanges,
     readExport,
     exportFile,
