@@ -38,6 +38,10 @@ const Metric = Schema.Struct({
   value: Schema.NullOr(Schema.Finite),
   decimals: FieldDecimals,
   unit: Schema.String,
+  /** The editor of the row's form that a person types this figure over with, in its place. */
+  editor: Schema.optionalKey(TrimmedNonEmptyString),
+  /** How many of the editor's value the figure holds: what's typed is divided by it to save. */
+  editorPer: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
 });
 const Line = Schema.Struct({
   text: Schema.String,
@@ -50,12 +54,50 @@ const Card = Schema.Struct({
   details: Schema.optionalKey(Schema.Struct({ label: Schema.String, lines: Schema.Array(Line) })),
 });
 export type CalculationCard = typeof Card.Type;
+const Table = Schema.Struct({
+  label: Schema.String,
+  columns: Schema.Array(Schema.String),
+  /** One line per column; a line's link opens its cell's text. */
+  rows: Schema.Array(Schema.Array(Line)),
+});
+export type CalculationTable = typeof Table.Type;
 
 const Section = Schema.Struct({
   key: TrimmedNonEmptyString,
   label: Schema.String,
   forms: Schema.Array(CalculationForm),
   cards: Schema.Array(Card),
+  tables: Schema.optionalKey(Schema.Array(Table)),
+  /**
+   * A percentage the record's fields move, shown beside them on a bar from 0 to 100 that people
+   * drag to see what another percentage would take.
+   */
+  meter: Schema.optionalKey(
+    Schema.Struct({
+      label: Schema.String,
+      value: Schema.NullOr(Schema.Finite),
+      /** Where the bar turns from red to yellow, and from yellow to green; halfway without them. */
+      bands: Schema.optionalKey(Schema.Tuple([Schema.Finite, Schema.Finite])),
+      /** Fixed points on the bar, each at its percentage. */
+      marks: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ label: Schema.String, at: Schema.Finite })),
+      ),
+      /**
+       * The figure a percentage stands for, falling in line from `atZero` at 0 to nothing at 100,
+       * and the record's field that holds it, if any: letting go of the knob enters it there, and
+       * the record's own value of it marks the bar.
+       */
+      figure: Schema.optionalKey(
+        Schema.Struct({
+          label: Schema.String,
+          atZero: Schema.Finite,
+          unit: Schema.String,
+          decimals: FieldDecimals,
+          fieldId: Schema.optionalKey(FieldPathSegment),
+        }),
+      ),
+    }),
+  ),
   rows: Schema.Array(
     Schema.Struct({
       id: FieldPathSegment,
@@ -64,6 +106,8 @@ const Section = Schema.Struct({
       metrics: Schema.Array(Metric),
       form: CalculationForm,
       isVisible: Schema.Boolean,
+      /** The entry of the record's repeatable group the row works out, shown on that entry's row. */
+      entry: Schema.optionalKey(Schema.Struct({ fieldId: FieldPathSegment, id: FieldPathSegment })),
     }),
   ),
   additionalRowsLabel: Schema.optionalKey(Schema.String),

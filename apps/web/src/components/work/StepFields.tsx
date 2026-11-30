@@ -40,6 +40,7 @@ import {
   FORM_GRIDS,
 } from "../fields/fieldPresentation";
 import { OneLineValue } from "../fields/OneLineValue";
+import { Spinner } from "../ui/spinner";
 import { MarkdownInput } from "../fields/MarkdownInput";
 import { MarkdownText } from "../markdown/MarkdownText";
 import { OptionValue } from "../fields/OptionValue";
@@ -254,11 +255,27 @@ type EditorProps = RecordAssociationProps & {
   /** Shows a linked record as it was just saved. */
   readonly onRecordSaved?: () => void;
   readonly wrapEntryText?: boolean;
-  /** Shows a repeatable group of plain fields as a table only, without switching to forms. */
+  /** Shows a repeatable group of plain fields as a table only, without forms or details. */
   readonly isTableOnly?: boolean;
+  /** Read-only columns a repeatable group's table shows after its own, by the group's key. */
+  readonly entryResults?: ReadonlyMap<string, EntryResults>;
   readonly recordStatus?:
     | ((field: FieldView) => ((record: FieldView["records"][number]) => ReactNode) | undefined)
     | undefined;
+};
+
+/** A worked-out value; one a person may type over saves what they type, or nothing to clear it. */
+export type EntryResult = {
+  readonly text: string;
+  readonly typed?: { readonly value: string; readonly onSave: (typed: string) => void };
+};
+
+/** Values worked out for a group's entries: the columns' headers, and each entry's cells by its id. */
+export type EntryResults = {
+  readonly headers: ReadonlyArray<string>;
+  readonly byEntry: ReadonlyMap<string, ReadonlyArray<EntryResult>>;
+  /** While they are being worked out again, their cells wait and can't be typed into. */
+  readonly isPending: boolean;
 };
 
 /** A repeatable group's entries: rows with an id. */
@@ -312,13 +329,7 @@ export const layOutForm = (
 };
 
 /** A number field's unit beside its input, so what's typed stays a plain number. */
-function UnitSuffix({
-  field,
-  className,
-}: {
-  readonly field: FieldView;
-  readonly className?: string;
-}) {
+function Unit({ field, className }: { readonly field: FieldView; readonly className?: string }) {
   return field.unit === undefined ? null : (
     <span className={cn("shrink-0 text-muted-foreground", className)}>{field.unit}</span>
   );
@@ -468,16 +479,21 @@ function FieldControl({
       );
     case "number":
       return (
-        <div className="flex items-center gap-1.5 text-sm">
-          <SavedInput
+        // The unit sits at the start inside the box, as the frame around both draws it.
+        <span className="control-frame items-center text-sm">
+          <Unit field={field} className="ps-3" />
+          <input
+            key={storedText(field)}
             {...control}
             type="number"
-            className="flex-1"
-            value={storedText(field)}
-            onSave={saveText}
+            defaultValue={storedText(field)}
+            onBlur={saveTyped(storedText(field), saveText)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+            className="h-8.5 w-full min-w-0 bg-transparent px-3 outline-none [appearance:textfield] sm:h-7.5 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
           />
-          <UnitSuffix field={field} />
-        </div>
+        </span>
       );
     case "date":
       return (
@@ -647,16 +663,20 @@ export const layOutEntryForm = (group: FieldView, entry: Entry) =>
 export function FormGrid({
   form,
   className,
+  children,
   ...props
 }: Omit<EditorProps, "field"> & {
   readonly form: ReturnType<typeof layOutForm>;
   readonly className?: string;
+  /** Shown after the fields, in the same grid. */
+  readonly children?: ReactNode;
 }) {
   return (
     <div className={cn(FORM_GRIDS[form.spacing], className)}>
       {form.fields.map(({ view, span }) => (
         <FieldEditor key={view.key} {...props} field={view} span={span} />
       ))}
+      {children}
     </div>
   );
 }
@@ -1135,16 +1155,27 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
   const { columns, density } = resolveTableLayout(field.rowFields, field.layout);
   const isColumn = (child: FieldView, entry: Entry) =>
     columns.some((column) => child.key === `${field.key}.${entry.id}.${column.field.id}`);
-  const hasDetails = field.rowFields.some(
-    (child) => !columns.some((column) => column.field.id === child.id),
-  );
+  // A table-only group shows its columns alone: fields left out of them stay out of sight.
+  const hasDetails =
+    props.isTableOnly !== true &&
+    field.rowFields.some((child) => !columns.some((column) => column.field.id === child.id));
   // By id, as editing a sort field in the details moves its entry.
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const detailsAt = entries.findIndex((entry) => entry.id === detailsId);
   const opened = entries[detailsAt];
   const form = opened === undefined ? null : layOutEntryForm(field, opened);
   // Columns share the table by the width they want, which it never squeezes: it scrolls instead.
-  const widths = measureColumnWidths(field, columns, entries);
+  const results = props.entryResults?.get(field.key);
+  const widths = [
+    ...measureColumnWidths(field, columns, entries),
+    ...(results?.headers ?? []).map((header, at) =>
+      Math.max(
+        12,
+        ...[...results!.byEntry.values()].map((cells) => (cells[at]?.text ?? "").length + 2),
+        Math.min(header.length, 14),
+      ),
+    ),
+  ];
   const total = widths.reduce((sum, width) => sum + width, 0);
   return (
     <div className="overflow-x-auto rounded-lg border">
@@ -1158,6 +1189,12 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
         <colgroup>
           {columns.map((column, at) => (
             <col key={column.field.id} style={{ width: `${(100 * widths[at]!) / total}%` }} />
+          ))}
+          {results?.headers.map((header, at) => (
+            <col
+              key={`result-${header}`}
+              style={{ width: `${(100 * widths[columns.length + at]!) / total}%` }}
+            />
           ))}
           {hasDetails ? <col className="w-18" /> : null}
           <col className="w-8" />
@@ -1184,6 +1221,11 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
                 ) : (
                   header
                 )}
+              </th>
+            ))}
+            {results?.headers.map((header) => (
+              <th key={`result-${header}`} scope="col" className={cn(headerCell, "text-right")}>
+                {header}
               </th>
             ))}
             {hasDetails ? (
@@ -1221,6 +1263,41 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
                         onUpload={onUpload}
                       />
                     )}
+                  </td>
+                );
+              })}
+              {results?.headers.map((header, column) => {
+                const cell = results.byEntry.get(entry.id)?.[column];
+                return cell?.typed === undefined || results.isPending ? (
+                  <td
+                    key={`result-${header}`}
+                    className="border-t border-l border-l-border/60 bg-muted/60 px-1.5 py-2 text-right align-top font-semibold tabular-nums"
+                  >
+                    {results.isPending ? (
+                      <Spinner size="sm" className="ms-auto" />
+                    ) : (
+                      (cell?.text ?? "")
+                    )}
+                  </td>
+                ) : (
+                  <td
+                    key={`result-${header}`}
+                    className="border-t border-l border-l-border/60 p-0 align-top"
+                  >
+                    <input
+                      key={cell.typed.value}
+                      type="number"
+                      aria-label={t("{0}, entry {1}", header, at + 1)}
+                      defaultValue={cell.typed.value}
+                      onBlur={saveTyped(cell.typed.value, cell.typed.onSave)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") event.currentTarget.blur();
+                      }}
+                      className={cn(
+                        cellInput,
+                        "h-9 min-w-0 [appearance:textfield] text-right tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                      )}
+                    />
                   </td>
                 );
               })}
@@ -1382,9 +1459,7 @@ function CellControl({
               hasUnit && "pr-0",
             )}
           />
-          {hasUnit ? (
-            <UnitSuffix field={field} className={cn(field.unit !== "%" && "pl-1")} />
-          ) : null}
+          {hasUnit ? <Unit field={field} className={cn(field.unit !== "%" && "pl-1")} /> : null}
         </div>
       );
     }

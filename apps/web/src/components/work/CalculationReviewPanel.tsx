@@ -3,6 +3,7 @@ import type {
   CalculationEdits,
   CalculationForm,
   CalculationSection,
+  CalculationTable,
 } from "@t45/contracts/models/CalculationReview";
 import type { StepView } from "@t45/contracts/resources/Workflows";
 import { useState, type FormEvent } from "react";
@@ -12,6 +13,7 @@ import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
 import { ExternalUrl } from "../ExternalUrl";
 import { Badge } from "../ui/badge";
+import { Spinner } from "../ui/spinner";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import {
@@ -24,20 +26,53 @@ import {
 } from "../ui/dialog";
 import { Field } from "../ui/field";
 import { Input } from "../ui/input";
-import { CalculationItems } from "./CalculationItems";
+import { CalculationItems, formatMetric } from "./CalculationItems";
 import { CardFold } from "./CardFold";
-import { StepResultHistory, formatStepResultValue } from "./StepResultHistory";
+import { formatStepResultValue } from "./StepResultHistory";
+
+function LineText({ text, link }: CalculationCard["lines"][number]) {
+  return link && /^https?:\/\/\S+$/iu.test(link) ? (
+    <ExternalUrl href={link}>{text}</ExternalUrl>
+  ) : (
+    text
+  );
+}
 
 function CardLines({ lines }: { readonly lines: CalculationCard["lines"] }) {
-  return lines.map(({ text, link }) => (
-    <p key={JSON.stringify([text, link])} className="mt-1 break-words text-sm">
-      {link && /^https?:\/\/\S+$/iu.test(link) ? (
-        <ExternalUrl href={link}>{text}</ExternalUrl>
-      ) : (
-        text
-      )}
+  return lines.map((line) => (
+    <p key={JSON.stringify([line.text, line.link])} className="mt-1 break-words text-sm">
+      <LineText {...line} />
     </p>
   ));
+}
+
+function ResultTable({ table }: { readonly table: CalculationTable }) {
+  return (
+    <div className="min-w-0 overflow-x-auto">
+      <table aria-label={table.label} className="w-full text-sm">
+        <thead>
+          <tr className="border-b text-start text-xs text-muted-foreground">
+            {table.columns.map((column) => (
+              <th key={column} scope="col" className="px-2 py-1 text-start font-medium">
+                {column}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {table.rows.map((row) => (
+            <tr key={JSON.stringify(row)} className="border-b last:border-0">
+              {row.map((cell, index) => (
+                <td key={index} className="break-words px-2 py-1.5 tabular-nums">
+                  <LineText {...cell} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function ResultCard({ card }: { readonly card: CalculationCard }) {
@@ -195,6 +230,14 @@ function ResultRow({
   readonly renderForm: (form: CalculationForm) => React.ReactNode;
 }) {
   const locale = useLocale();
+  // Its figures show in its entry's row, where the ones that can be typed over are typed into.
+  if (row.entry !== undefined)
+    return renderForm({
+      ...row.form,
+      editors: row.form.editors.filter(
+        ({ id }) => !row.metrics.some(({ editor }) => editor === id),
+      ),
+    });
   return (
     <div className="border-t py-3 first:border-0">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -206,14 +249,7 @@ function ResultRow({
           {row.metrics.map((metric) => (
             <div key={metric.id}>
               <dt className="text-xs text-muted-foreground">{metric.label}</dt>
-              <dd className="tabular-nums">
-                {metric.value === null
-                  ? "—"
-                  : new Intl.NumberFormat(locale, {
-                      minimumFractionDigits: metric.decimals,
-                      maximumFractionDigits: metric.decimals,
-                    }).format(metric.value) + (metric.unit ? " " + metric.unit : "")}
-              </dd>
+              <dd className="tabular-nums">{formatMetric(metric, locale)}</dd>
             </div>
           ))}
         </dl>
@@ -246,8 +282,7 @@ export function CalculationReviewPanel({
         {t("Calculating results…")}
       </p>
     );
-  const { ticket, step } = view;
-  const { labels } = review;
+  const { step } = view;
   async function approve(revision: string) {
     if (busy) return;
     setBusy(true);
@@ -284,21 +319,11 @@ export function CalculationReviewPanel({
     );
   }
 
-  function renderSection(section: CalculationSection) {
+  function renderSectionContent(section: CalculationSection) {
     const visible = section.rows.filter(({ isVisible }) => isVisible);
     const additional = section.rows.filter(({ isVisible }) => !isVisible);
     return (
-      <CardFold title={section.label} key={section.key}>
-        <div className="flex justify-end">
-          <StepResultHistory
-            ticketId={ticket.id}
-            stepDefinitionId={step.stepDefinitionId}
-            resultKey={section.key}
-            labels={labels}
-            label={section.label}
-            showLabel
-          />
-        </div>
+      <>
         {section.forms.map((form) => (
           <div key={JSON.stringify([form.rowId, form.editors.map(({ id }) => id)])}>
             {renderForm(form)}
@@ -306,6 +331,9 @@ export function CalculationReviewPanel({
         ))}
         {section.cards.map((card) => (
           <ResultCard key={card.label} card={card} />
+        ))}
+        {section.tables?.map((table) => (
+          <ResultTable key={table.label} table={table} />
         ))}
         {visible.map((row) => (
           <ResultRow key={row.id} row={row} renderForm={renderForm} />
@@ -323,12 +351,16 @@ export function CalculationReviewPanel({
             ))}
           </details>
         )}
-      </CardFold>
+      </>
     );
   }
 
   const pending = result.isPending && (
-    <p role="status" className="text-sm text-muted-foreground">
+    <p
+      role="status"
+      className="flex items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-sm font-medium"
+    >
+      <Spinner size="md" />
       {t("Calculating results…")}
     </p>
   );
@@ -336,7 +368,6 @@ export function CalculationReviewPanel({
     return (
       <div className="flex min-w-0 flex-col gap-4">
         {error && <ErrorText text={error} />}
-        {pending}
         <CalculationItems
           view={view}
           items={review.items}
@@ -345,7 +376,7 @@ export function CalculationReviewPanel({
           isBusy={busy}
           onApprove={() => void approve(result.revision)}
           fileExport={fileExport}
-          renderSection={renderSection}
+          renderSectionContent={renderSectionContent}
           onChanged={onChanged}
         />
       </div>
@@ -354,7 +385,11 @@ export function CalculationReviewPanel({
     <div className="flex min-w-0 flex-col gap-4">
       {error && <ErrorText text={error} />}
       {pending}
-      {result.sections.map(renderSection)}
+      {result.sections.map((section) => (
+        <CardFold title={section.label} key={section.key}>
+          {renderSectionContent(section)}
+        </CardFold>
+      ))}
       {editable && (
         <section className="card space-y-3 p-4">
           {result.approvalLabel && (
