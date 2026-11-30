@@ -19,8 +19,15 @@ const EXTRACTION_TOOLS = new Set([
   "extraction_category_schema",
   "extraction_save_records",
 ]);
-/** What a run that saves keeps besides them, also once it saved: its run's report and progress. */
-const RUN_TOOLS = new Set(["run_write_report", "progress_report"]);
+/**
+ * What a run that saves keeps besides them, also once it saved: its run's report and progress,
+ * and the shell when a browser capability gives it a browser to drive through `playwright-cli`.
+ */
+const RUN_TOOLS = new Set([
+  "run_write_report",
+  "progress_report",
+  ...(process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT === undefined ? [] : ["shell"]),
+]);
 /** The working folder's reference files, which every run but a reading one gets in its prompt. */
 const isReferenceFile = (entry) =>
   entry.isFile() &&
