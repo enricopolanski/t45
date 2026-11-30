@@ -23,6 +23,7 @@ import {
   type PendingInput,
   type Question,
   type Chats,
+  type WriteRunReport,
 } from "@t45/contracts/resources/Chats";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
@@ -384,14 +385,22 @@ const make = Effect.gen(function* () {
       yield* sql.afterCommit(publish(chatId, "chat"));
     }, transaction),
     /** Saves a running chat's report of its run, replacing the one it wrote before. */
-    writeRunReport: Effect.fnUntraced(function* (chatId: ChatId, content: string) {
+    writeRunReport: Effect.fnUntraced(function* (
+      chatId: ChatId,
+      { content, translations }: typeof WriteRunReport.payloadSchema.Type,
+    ) {
       if ((yield* repository.get(chatId))?.status !== "running")
         return yield* refuse("not_running");
       const now = yield* DateTime.now;
       yield* records.save({
         collectionId: RUN_REPORTS.collectionId,
         key: chatId,
-        values: { [RUN_REPORTS.runIdFieldId]: chatId, [RUN_REPORTS.contentFieldId]: content },
+        values: {
+          [RUN_REPORTS.runIdFieldId]: chatId,
+          [RUN_REPORTS.contentFieldId]: content,
+          [RUN_REPORTS.translationFieldIds.de]: translations.de,
+          [RUN_REPORTS.translationFieldIds.it]: translations.it,
+        },
         createdAt: now,
         updatedAt: now,
       });

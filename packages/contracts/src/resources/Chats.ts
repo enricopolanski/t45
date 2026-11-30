@@ -129,13 +129,16 @@ export const ReportProgress = Rpc.make("chats.report", {
   error: ChatErrors,
 });
 
+const runReportIn = (language: string) =>
+  TrimmedNonEmptyString.annotate({
+    description: `The report in ${language}: a Markdown recap of what you did and found, with short paragraphs, lists and labelled links, real newlines, not literal backslash-n sequences, and no enclosing code fence.`,
+  });
+
 /** A running agent's report of its run, which replaces the one it wrote before. */
 export const WriteRunReport = Rpc.make("chats.writeRunReport", {
   payload: {
-    content: TrimmedNonEmptyString.annotate({
-      description:
-        "A Markdown recap of what you did and found: short paragraphs, lists and labelled links with real newlines, not literal backslash-n sequences, and no enclosing code fence.",
-    }),
+    content: runReportIn("English"),
+    translations: Schema.Struct({ de: runReportIn("German"), it: runReportIn("Italian") }),
   },
   error: ChatErrors,
 });

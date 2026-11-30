@@ -68,6 +68,8 @@ const decodeAutomatedRowsWithUsage = Schema.decodeUnknownEffect(
     Schema.Struct({
       ...AutomatedRow.fields,
       report: Schema.NullOr(Schema.String),
+      reportDe: Schema.NullOr(Schema.String),
+      reportIt: Schema.NullOr(Schema.String),
       usage: Schema.fromJsonString(
         Schema.Struct(Struct.pick(Session.Info.fields, ["cost", "tokens"])),
       ),
@@ -121,7 +123,9 @@ const makeOrigins = Effect.gen(function* () {
     /** A step's automation runs, oldest first, with what each used and the report it wrote. */
     listByTrigger: (reference: { readonly ticketId: string; readonly stepId: string }) =>
       sql`SELECT ${runColumns}, ${sql.literal(USAGE)} AS usage,
-          json_extract(r.field_values, ${`$.${RUN_REPORTS.contentFieldId}`}) AS report
+          json_extract(r.field_values, ${`$.${RUN_REPORTS.contentFieldId}`}) AS report,
+          json_extract(r.field_values, ${`$.${RUN_REPORTS.translationFieldIds.de}`}) AS "reportDe",
+          json_extract(r.field_values, ${`$.${RUN_REPORTS.translationFieldIds.it}`}) AS "reportIt"
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
         LEFT JOIN collection_records r
           ON r.collection_id = ${RUN_REPORTS.collectionId} AND r.key = o.chat_id
@@ -130,7 +134,19 @@ const makeOrigins = Effect.gen(function* () {
           AND json_extract(o.trigger, '$.stepId') = ${reference.stepId}
         ORDER BY c.created_at, c.id`.pipe(
         Effect.flatMap(decodeAutomatedRowsWithUsage),
-        Effect.map((rows) => rows.map(({ usage, ...row }) => ({ ...toRun(row), ...usage }))),
+        Effect.map((rows) =>
+          rows.map(({ usage, report, reportDe, reportIt, ...row }) => ({
+            ...toRun(row),
+            ...usage,
+            // Reports written before they came in German and Italian have only their English.
+            report:
+              report === null
+                ? null
+                : reportDe === null || reportIt === null
+                  ? { message: report }
+                  : { message: report, translations: { de: reportDe, it: reportIt } },
+          })),
+        ),
         Effect.orDie,
       ),
     /** Every automation run, on a step or not, newest first. */
