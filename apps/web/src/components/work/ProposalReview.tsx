@@ -6,9 +6,10 @@ import {
   type ProposalFilterDraftAnswer,
 } from "@t45/contracts/models/Workflow";
 import type { FieldView, StepView } from "@t45/contracts/resources/Workflows";
-import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
+import { ChevronRightIcon } from "lucide-react";
 
+import { listImageUrls } from "../collections/RecordDisplay";
 import { formatRecordValue } from "../collections/Records";
 import { MarkdownText } from "../markdown/MarkdownText";
 import { Badge } from "../ui/badge";
@@ -23,7 +24,9 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
+import { Tabs, TabsCount, TabsList, TabsTab } from "../ui/tabs";
 import { FieldValue } from "./StepFields";
+import { criterionStateLabel } from "./ComparisonCriteriaTable";
 import { RecordComparison } from "./RecordComparison";
 import { useWorkDirectory } from "./useWorkDirectory";
 import { actorName } from "./workLogic";
@@ -57,6 +60,63 @@ const proposalLabel = (field: FieldView | null, proposal: Proposal): string => {
   }
   return typeof proposal.value === "string" ? proposal.value : JSON.stringify(proposal.value);
 };
+
+/** The first image of the record a proposal links, as a small thumbnail. */
+function ProposalThumbnail({
+  field,
+  proposal,
+}: {
+  readonly field: FieldView | null;
+  readonly proposal: Proposal;
+}) {
+  const image =
+    field?.collection == null || proposal.record === null
+      ? undefined
+      : listImageUrls(resolveRecordDisplay(field.collection), proposal.record)[0];
+  return (
+    <div
+      aria-hidden
+      className="flex size-28 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted"
+    >
+      {image === undefined ? null : (
+        <img src={image} alt="" className="size-full bg-white object-contain" />
+      )}
+    </div>
+  );
+}
+
+/** The characteristics where a proposal's record falls short of its source, as short tags. */
+function DifferenceTags({
+  view,
+  proposal,
+}: {
+  readonly view: StepView;
+  readonly proposal: Proposal;
+}) {
+  const t = useTranslation();
+  const { comparison } = proposal;
+  if (comparison === undefined) return null;
+  const criteria =
+    view.comparisonSources?.[proposal.fieldKey]?.records.find(
+      ({ recordKey }) => recordKey === comparison.sourceRecordKey,
+    )?.criteria ?? [];
+  const tags = comparison.assessments.flatMap(({ criterionId, status }) => {
+    const name = criteria.find(({ id }) => id === criterionId)?.name;
+    return name === undefined || status === "equal" || status === "very_similar"
+      ? []
+      : [{ criterionId, name, status }];
+  });
+  if (tags.length === 0) return null;
+  return (
+    <span className="flex flex-wrap gap-1.5">
+      {tags.map(({ criterionId, name, status }) => (
+        <Badge key={criterionId} variant={status === "different" ? "error" : "warning"}>
+          {name}: {t(criterionStateLabel(status))}
+        </Badge>
+      ))}
+    </span>
+  );
+}
 
 /** What a proposal would change: the record it links, or the field's value now and proposed. */
 function ProposedValue({
@@ -127,6 +187,57 @@ function ValueBox({ term, field }: { readonly term: string; readonly field: Fiel
   );
 }
 
+const CANDIDATE_GRID =
+  "grid grid-cols-[1.25rem_7rem_minmax(0,2fr)_minmax(0,3fr)_2.75rem] items-center gap-4 pr-2 pl-4";
+
+/** A candidate as a row of a question or the summary: its image, name and why it's there. */
+function CandidateRow({
+  field,
+  proposal,
+  label,
+  checkbox,
+  onOpen,
+  children,
+}: {
+  readonly field: FieldView | null;
+  readonly proposal: Proposal;
+  readonly label: string;
+  readonly checkbox?: ReactNode;
+  readonly onOpen?: () => void;
+  readonly children: ReactNode;
+}) {
+  const t = useTranslation();
+  return (
+    <li className={`${CANDIDATE_GRID} border-t py-3 first:border-t-0 text-sm`}>
+      {checkbox ?? <span />}
+      <ProposalThumbnail field={field} proposal={proposal} />
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="font-semibold wrap-anywhere">{label}</span>
+        {typeof proposal.value === "string" && proposal.value !== label ? (
+          <span className="truncate text-xs text-muted-foreground">{proposal.value}</span>
+        ) : null}
+        {proposal.score === undefined ? null : (
+          <span className="text-xs font-semibold">{t("Fit {0}%", proposal.score)}</span>
+        )}
+      </div>
+      <div className="flex min-w-0 flex-col gap-2">{children}</div>
+      {onOpen === undefined ? (
+        <span />
+      ) : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label={t("Details for {0}", label)}
+          onClick={onOpen}
+        >
+          <ChevronRightIcon />
+        </Button>
+      )}
+    </li>
+  );
+}
+
 /**
  * The open proposals of a step, starting with any saved discrepancy-filter cascade before
  * individual review, best first. At the end of the cascade, the reviewer can approve surviving
@@ -163,6 +274,8 @@ export function ProposalReview({
   const [uncheckedApprovals, setUncheckedApprovals] = useState<ReadonlyArray<string>>([]);
   const [stepIndex, setStepIndex] = useState(0);
   const [isConfirming, setIsConfirming] = useState(false);
+  /** The candidate opened from a question; one by one starts there. */
+  const [focusedId, setFocusedId] = useState<string | null>(null);
 
   const open = openProposals(view.proposals);
   const remaining = open.filter((candidate) => !postponed.includes(candidate.id));
@@ -185,9 +298,10 @@ export function ProposalReview({
       ? []
       : savedFilters.filter((filter) => filter.fieldKey === cascadeFieldKey);
   const cascade = evaluateProposalFilterCascade(cascadeOpen, cascadeFilters, draftAnswers);
-  const isCascadeMode = mode === "cascade" && cascadeField !== null && cascade.steps.length > 0;
+  const hasQuestions = cascadeField !== null && cascade.steps.length > 0;
+  const isCascadeMode = mode === "cascade" && hasQuestions;
 
-  const proposal = remaining[0];
+  const proposal = remaining.find(({ id }) => id === focusedId) ?? remaining[0];
   if (open.length === 0 && !isOpen) return null;
   const field = isCascadeMode
     ? cascadeField
@@ -211,6 +325,7 @@ export function ProposalReview({
     : [];
 
   const openDialog = () => {
+    setFocusedId(null);
     setPostponed([]);
     setDraftAnswers({});
     setUncheckedByFilter({});
@@ -252,6 +367,12 @@ export function ProposalReview({
     });
   };
 
+  const setAllItemsChecked = (filterId: string, isChecked: boolean) =>
+    setUncheckedByFilter((current) => ({
+      ...current,
+      [filterId]: isChecked ? [] : currentLiveIds,
+    }));
+
   const toggleApprovalChecked = (proposalId: string, isChecked: boolean) => {
     setUncheckedApprovals((current) =>
       isChecked
@@ -285,16 +406,6 @@ export function ProposalReview({
     if (next.nextUnansweredIndex >= 0) {
       setStepIndex(next.nextUnansweredIndex);
       setIsConfirming(false);
-      return;
-    }
-    setIsConfirming(true);
-  };
-
-  const switchToIndividual = () => {
-    setError(null);
-    if (cascade.excludedIds.length === 0) {
-      setIsConfirming(false);
-      setMode("individual");
       return;
     }
     setIsConfirming(true);
@@ -339,6 +450,8 @@ export function ProposalReview({
       ? "cascade-confirm"
       : `cascade-question-${currentStep?.filter.id ?? "none"}`
     : `individual-${proposal?.id ?? "empty"}`;
+  const isAllChecked =
+    currentLiveIds.length > 0 && currentCheckedIds.length === currentLiveIds.length;
 
   return (
     <>
@@ -353,50 +466,30 @@ export function ProposalReview({
           className={field?.type === "records" ? "sm:max-w-7xl" : "sm:max-w-3xl"}
         >
           <DialogHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2 pe-8">
-              <DialogTitle>
-                <span>{field === null ? t("Review") : t("Review {0}", field.label)}</span>
-                <span
-                  key={viewKey}
-                  className="ms-2 text-sm font-normal text-muted-foreground tabular-nums"
-                >
-                  {isCascadeMode
-                    ? isConfirming
-                      ? t(
-                          "{0} to approve · {1} to discard",
-                          checkedApproveIds.length,
-                          cascade.excludedIds.length,
-                        )
-                      : `${t("Question {0} of {1}", safeIndex + 1, cascade.steps.length)} · ${t("{0} in play", cascade.inPlayIds.length)}`
-                    : `${t("{0} left", remaining.length)}${postponed.length > 0 ? t(" · {0} postponed", postponed.length) : ""}`}
-                </span>
-              </DialogTitle>
-              {view.preview && (
-                <Link
-                  to="/my-work/preview/$ticketId/$stepDefinitionId"
-                  params={{
-                    ticketId: view.preview.ticketId,
-                    stepDefinitionId: view.preview.stepDefinitionId,
-                  }}
-                  target="_blank"
-                  rel="noopener"
-                  className="text-xs font-medium text-primary hover:underline"
-                >
-                  {t("Preliminary results")}
-                </Link>
-              )}
-              {isCascadeMode && !isConfirming ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={isBusy}
-                  onClick={switchToIndividual}
-                >
-                  {t("Individual review")}
-                </Button>
-              ) : null}
-            </div>
+            <DialogTitle className="me-8">
+              {field === null ? t("Review") : t("Review {0}", field.label)}
+            </DialogTitle>
+            {hasQuestions ? (
+              <Tabs
+                className="mt-3"
+                value={isCascadeMode ? "questions" : "individual"}
+                onValueChange={(value) => {
+                  setError(null);
+                  setMode(value === "questions" ? "cascade" : "individual");
+                }}
+              >
+                <TabsList variant="card" aria-label={t("Review mode")}>
+                  <TabsTab variant="card" value="questions" disabled={isBusy}>
+                    {t("By question")}
+                    <TabsCount>{cascade.steps.length}</TabsCount>
+                  </TabsTab>
+                  <TabsTab variant="card" value="individual" disabled={isBusy}>
+                    {t("One by one")}
+                    <TabsCount>{remaining.length}</TabsCount>
+                  </TabsTab>
+                </TabsList>
+              </Tabs>
+            ) : null}
           </DialogHeader>
           <div key={viewKey} className="flex min-h-0 flex-1 flex-col">
             {isCascadeMode ? (
@@ -410,68 +503,37 @@ export function ProposalReview({
                           <h4 className="text-sm font-semibold">
                             {t("To approve ({0})", checkedApproveIds.length)}
                           </h4>
-                          <div className="overflow-x-auto rounded-lg border">
-                            <table className="w-full border-collapse text-left text-sm">
-                              <thead className="border-b bg-muted/50 text-xs text-muted-foreground">
-                                <tr>
-                                  <th scope="col" className="w-10 px-3 py-2">
-                                    <span className="sr-only">{t("Approve")}</span>
-                                  </th>
-                                  <th scope="col" className="px-3 py-2 font-medium">
-                                    {t("Candidate")}
-                                  </th>
-                                  <th scope="col" className="px-3 py-2 font-medium">
-                                    {t("Why it fits")}
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {cascade.inPlayIds.map((id) => {
-                                  const entry = proposalById.get(id);
-                                  if (entry === undefined) return null;
-                                  const label = proposalLabel(cascadeField, entry);
-                                  const isChecked = !uncheckedApprovals.includes(id);
-                                  return (
-                                    <tr key={id} className="border-b last:border-b-0 align-top">
-                                      <td className="px-3 py-2.5">
-                                        <Checkbox
-                                          checked={isChecked}
-                                          aria-label={t("Include {0} in approval", label)}
-                                          onCheckedChange={(checked) =>
-                                            toggleApprovalChecked(id, checked === true)
-                                          }
-                                        />
-                                      </td>
-                                      <td className="px-3 py-2.5">
-                                        <div className="flex flex-wrap items-center gap-2 font-medium">
-                                          <span>{label}</span>
-                                          {entry.score === undefined ? null : (
-                                            <Badge variant="outline">
-                                              {t("Fit {0}%", entry.score)}
-                                            </Badge>
-                                          )}
-                                        </div>
-                                        {typeof entry.value === "string" &&
-                                        entry.value !== label ? (
-                                          <div className="text-xs text-muted-foreground">
-                                            {entry.value}
-                                          </div>
-                                        ) : null}
-                                      </td>
-                                      <td className="px-3 py-2.5">
-                                        <div>{entry.whyYes}</div>
-                                        {entry.whyNo ? (
-                                          <p className="mt-1 text-xs text-muted-foreground">
-                                            {entry.whyNo}
-                                          </p>
-                                        ) : null}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
+                          <ul className="overflow-hidden rounded-xl border">
+                            {cascade.inPlayIds.map((id) => {
+                              const entry = proposalById.get(id);
+                              if (entry === undefined) return null;
+                              const label = proposalLabel(cascadeField, entry);
+                              return (
+                                <CandidateRow
+                                  key={id}
+                                  field={cascadeField}
+                                  proposal={entry}
+                                  label={label}
+                                  checkbox={
+                                    <Checkbox
+                                      checked={!uncheckedApprovals.includes(id)}
+                                      aria-label={t("Include {0} in approval", label)}
+                                      onCheckedChange={(checked) =>
+                                        toggleApprovalChecked(id, checked === true)
+                                      }
+                                    />
+                                  }
+                                >
+                                  <span>{entry.whyYes}</span>
+                                  {entry.whyNo ? (
+                                    <span className="text-xs text-muted-foreground">
+                                      {entry.whyNo}
+                                    </span>
+                                  ) : null}
+                                </CandidateRow>
+                              );
+                            })}
+                          </ul>
                         </section>
                       ) : null}
                       {cascade.excludedIds.length > 0 ? (
@@ -479,41 +541,24 @@ export function ProposalReview({
                           <h4 className="text-sm font-semibold">
                             {t("To discard ({0})", cascade.excludedIds.length)}
                           </h4>
-                          <div className="overflow-x-auto rounded-lg border">
-                            <table className="w-full border-collapse text-left text-sm">
-                              <thead className="border-b bg-muted/50 text-xs text-muted-foreground">
-                                <tr>
-                                  <th scope="col" className="px-4 py-2 font-medium">
-                                    {t("Candidate")}
-                                  </th>
-                                  <th scope="col" className="px-4 py-2 font-medium">
-                                    {t("Reason")}
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {cascade.excludedIds.map((id) => {
-                                  const entry = proposalById.get(id);
-                                  if (entry === undefined) return null;
-                                  return (
-                                    <tr key={id} className="border-b last:border-b-0 align-top">
-                                      <td className="px-4 py-2.5 font-medium">
-                                        <div>{proposalLabel(cascadeField, entry)}</div>
-                                        {typeof entry.value === "string" ? (
-                                          <div className="text-xs text-muted-foreground">
-                                            {entry.value}
-                                          </div>
-                                        ) : null}
-                                      </td>
-                                      <td className="px-4 py-2.5 text-muted-foreground">
-                                        {(excludedReasonsById.get(id) ?? []).join(" · ")}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                            </table>
-                          </div>
+                          <ul className="overflow-hidden rounded-xl border">
+                            {cascade.excludedIds.map((id) => {
+                              const entry = proposalById.get(id);
+                              if (entry === undefined) return null;
+                              return (
+                                <CandidateRow
+                                  key={id}
+                                  field={cascadeField}
+                                  proposal={entry}
+                                  label={proposalLabel(cascadeField, entry)}
+                                >
+                                  <span className="text-muted-foreground">
+                                    {(excludedReasonsById.get(id) ?? []).join(" · ")}
+                                  </span>
+                                </CandidateRow>
+                              );
+                            })}
+                          </ul>
                         </section>
                       ) : null}
                       {error && <ErrorText text={error} />}
@@ -540,19 +585,7 @@ export function ProposalReview({
                       >
                         {t("Discard {0} only", cascade.excludedIds.length)}
                       </Button>
-                    ) : (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setIsConfirming(false);
-                          setMode("individual");
-                        }}
-                      >
-                        {t("Individual review")}
-                      </Button>
-                    )}
+                    ) : null}
                     {checkedApproveIds.length > 0 ? (
                       <Button
                         type="button"
@@ -583,91 +616,87 @@ export function ProposalReview({
               ) : currentStep === undefined ? null : (
                 <>
                   <DialogPanel>
-                    <div className="flex flex-col gap-4">
-                      <div className="flex flex-col gap-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant="outline">
-                            {t("{0} affected", currentStep.liveItems.length)}
-                          </Badge>
+                    <div className="flex flex-col gap-5">
+                      <section className="flex flex-col gap-2.5">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <span className="text-xs font-semibold whitespace-nowrap">
+                            {t("Question {0} of {1}", safeIndex + 1, cascade.steps.length)}
+                          </span>
+                          <span aria-hidden className="flex w-44 gap-1">
+                            {cascade.steps.map((step, index) => (
+                              <span
+                                key={step.filter.id}
+                                className={`h-1 flex-1 rounded-full ${index <= safeIndex ? "bg-primary" : "bg-muted"}`}
+                              />
+                            ))}
+                          </span>
                           {currentStep.isInvalidated ? (
                             <Badge variant="warning">
                               {t("Affected items changed — please review again.")}
                             </Badge>
                           ) : null}
                         </div>
-                        <h3 className="text-base font-semibold">{currentStep.filter.question}</h3>
-                        <p className="text-sm text-muted-foreground">
-                          {currentStep.filter.driftSummary}
-                        </p>
-                      </div>
-                      <div className="overflow-x-auto rounded-lg border">
-                        <table className="w-full border-collapse text-left text-sm">
-                          <thead className="border-b bg-muted/50 text-xs text-muted-foreground">
-                            <tr>
-                              <th scope="col" className="w-10 px-3 py-2">
-                                <span className="sr-only">{t("Exclude {0}", "")}</span>
-                              </th>
-                              <th scope="col" className="px-3 py-2 font-medium">
-                                {t("Candidate")}
-                              </th>
-                              <th scope="col" className="px-3 py-2 font-medium">
-                                {t("Discrepancy")}
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {currentStep.liveItems.map((item) => {
-                              const entry = proposalById.get(item.proposalId);
-                              if (entry === undefined) return null;
-                              const label = proposalLabel(cascadeField, entry);
-                              const isChecked = !currentUnchecked.includes(item.proposalId);
-                              return (
-                                <tr
-                                  key={item.proposalId}
-                                  className="border-b last:border-b-0 align-top"
-                                >
-                                  <td className="px-3 py-2.5">
-                                    <Checkbox
-                                      checked={isChecked}
-                                      aria-label={t("Include {0} in exclusion", label)}
-                                      onCheckedChange={(checked) =>
-                                        toggleItemChecked(
-                                          currentStep.filter.id,
-                                          item.proposalId,
-                                          checked === true,
-                                        )
-                                      }
-                                    />
-                                  </td>
-                                  <td className="px-3 py-2.5">
-                                    <div className="flex flex-wrap items-center gap-2 font-medium">
-                                      <span>{label}</span>
-                                      {entry.score === undefined ? null : (
-                                        <Badge variant="outline">
-                                          {t("Fit {0}%", entry.score)}
-                                        </Badge>
-                                      )}
-                                    </div>
-                                    {typeof entry.value === "string" && entry.value !== label ? (
-                                      <div className="text-xs text-muted-foreground">
-                                        {entry.value}
-                                      </div>
-                                    ) : null}
-                                  </td>
-                                  <td className="px-3 py-2.5">
-                                    <div>{item.reason}</div>
-                                    {entry.whyNo && entry.whyNo !== item.reason ? (
-                                      <p className="mt-1 text-xs text-muted-foreground">
-                                        {entry.whyNo}
-                                      </p>
-                                    ) : null}
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      </div>
+                        <h3 className="max-w-4xl text-xl leading-snug font-semibold">
+                          {currentStep.filter.question}
+                        </h3>
+                        <p className="text-muted-foreground">{currentStep.filter.driftSummary}</p>
+                      </section>
+                      <section
+                        aria-label={t("Candidates")}
+                        className="overflow-hidden rounded-xl border"
+                      >
+                        <div
+                          className={`${CANDIDATE_GRID} bg-muted/50 py-2.5 text-xs font-semibold`}
+                        >
+                          <Checkbox
+                            checked={isAllChecked}
+                            indeterminate={!isAllChecked && currentCheckedIds.length > 0}
+                            aria-label={t("Exclude all {0}", currentLiveIds.length)}
+                            onCheckedChange={(checked) =>
+                              setAllItemsChecked(currentStep.filter.id, checked === true)
+                            }
+                          />
+                          <span />
+                          <span>{t("{0} candidates", currentLiveIds.length)}</span>
+                          <span>{t("Why it differs")}</span>
+                          <span />
+                        </div>
+                        <ul>
+                          {currentStep.liveItems.map((item) => {
+                            const entry = proposalById.get(item.proposalId);
+                            if (entry === undefined) return null;
+                            const label = proposalLabel(cascadeField, entry);
+                            return (
+                              <CandidateRow
+                                key={item.proposalId}
+                                field={cascadeField}
+                                proposal={entry}
+                                label={label}
+                                checkbox={
+                                  <Checkbox
+                                    checked={!currentUnchecked.includes(item.proposalId)}
+                                    aria-label={t("Include {0} in exclusion", label)}
+                                    onCheckedChange={(checked) =>
+                                      toggleItemChecked(
+                                        currentStep.filter.id,
+                                        item.proposalId,
+                                        checked === true,
+                                      )
+                                    }
+                                  />
+                                }
+                                onOpen={() => {
+                                  setFocusedId(item.proposalId);
+                                  setMode("individual");
+                                }}
+                              >
+                                <span>{item.reason}</span>
+                                <DifferenceTags view={view} proposal={entry} />
+                              </CandidateRow>
+                            );
+                          })}
+                        </ul>
+                      </section>
                       {error && <ErrorText text={error} />}
                     </div>
                   </DialogPanel>
@@ -675,7 +704,7 @@ export function ProposalReview({
                     {safeIndex > 0 ? (
                       <Button
                         type="button"
-                        variant="outline"
+                        variant="ghost"
                         disabled={isBusy}
                         onClick={() => setStepIndex(safeIndex - 1)}
                       >
@@ -688,7 +717,7 @@ export function ProposalReview({
                       disabled={isBusy}
                       onClick={() => answerFilter("accept")}
                     >
-                      {t("Accept this discrepancy")}
+                      {t("Keep all {0}", currentLiveIds.length)}
                     </Button>
                     <Button
                       type="button"
@@ -706,9 +735,16 @@ export function ProposalReview({
                 {proposal === undefined || field === null ? null : (
                   <DialogPanel>
                     <div className="flex flex-col gap-4">
-                      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <p className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                        <span className="font-semibold text-foreground">
+                          {t(
+                            "Candidate {0} of {1}",
+                            remaining.indexOf(proposal) + 1,
+                            remaining.length,
+                          )}
+                        </span>
                         {!hasScopedRationale || proposal.score === undefined ? null : (
-                          <Badge variant="outline">{t("Fit {0}%", proposal.score)}</Badge>
+                          <Badge variant="success">{t("Fit {0}%", proposal.score)}</Badge>
                         )}
                         <span>{t("Proposed by {0}", actorName(directory, proposal.author))}</span>
                       </p>
@@ -728,11 +764,16 @@ export function ProposalReview({
                 <DialogFooter className="max-sm:flex-col">
                   <Button
                     type="button"
+                    variant="outline"
                     disabled={isBusy || proposal === undefined}
-                    variant="success"
-                    onClick={() => review(true)}
+                    onClick={() => {
+                      if (proposal === undefined) return;
+                      setFocusedId(null);
+                      setPostponed((current) => [...current, proposal.id]);
+                      if (remaining.length === 1) setIsOpen(false);
+                    }}
                   >
-                    {t("Approve")}
+                    {t("Maybe later")}
                   </Button>
                   <Button
                     type="button"
@@ -744,15 +785,11 @@ export function ProposalReview({
                   </Button>
                   <Button
                     type="button"
-                    variant="outline"
                     disabled={isBusy || proposal === undefined}
-                    onClick={() => {
-                      if (proposal === undefined) return;
-                      setPostponed((current) => [...current, proposal.id]);
-                      if (remaining.length === 1) setIsOpen(false);
-                    }}
+                    variant="success"
+                    onClick={() => review(true)}
                   >
-                    {t("Maybe (postpone)")}
+                    {t("Approve")}
                   </Button>
                 </DialogFooter>
               </>

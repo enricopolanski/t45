@@ -370,6 +370,13 @@ export const StepView = Schema.Struct({
   /** The fields of earlier steps this step reads. */
   inputs: Schema.Array(FieldView),
   preview: Schema.optionalKey(StepPreviewLink),
+  /** Present once that preview shows anything: a calculation's result, or a value it shows. */
+  previewResults: Schema.optionalKey(
+    Schema.Struct({
+      /** When the calculation's result last changed. */
+      updatedAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+    }),
+  ),
   fileExport: Schema.optionalKey(
     Schema.Struct({ label: Schema.optionalKey(TrimmedNonEmptyString) }),
   ),

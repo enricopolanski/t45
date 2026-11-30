@@ -1,6 +1,6 @@
 import { useTranslation } from "~/i18n/locale";
 import type { AutomationId } from "@t45/contracts/models/Automation";
-import { AutomationSkipReason } from "@t45/contracts/models/Workflow";
+import { AutomationSkipReason, openProposals } from "@t45/contracts/models/Workflow";
 import { StringId } from "@t45/contracts/models/primitives";
 import type {
   FieldValue,
@@ -198,6 +198,13 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
         review.entries.some(({ isConfirmed }) => !isConfirmed),
     ),
   );
+  // Only someone who can approve on this step is told what waits for them.
+  const toReview = actions.canEditFields
+    ? openProposals(view.proposals).length +
+      view.recordReviews
+        .filter((review) => !review.isConfirmationOptional)
+        .flatMap((review) => review.entries.filter(({ isConfirmed }) => !isConfirmed)).length
+    : 0;
   const empty = missingFields(fields);
   const missing = triedDone ? empty : [];
   const unfinished = triedDone ? incomplete : [];
@@ -407,8 +414,53 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
               </TabsTab>
               <TabsTab variant="underline" value="data" id="data">
                 {t("Data")}
+                {toReview > 0 ? (
+                  <Badge variant="info" size="sm" className="ml-1.5" title={t("To review")}>
+                    {toReview}
+                  </Badge>
+                ) : null}
               </TabsTab>
             </TabsList>
+            {tab === "progress" && toReview > 0 ? (
+              <StepNotice
+                text={
+                  toReview === 1
+                    ? t("1 item waiting for your review")
+                    : t("{0} items waiting for your review", String(toReview))
+                }
+                action={
+                  <Button size="sm" onClick={() => setPickedTab("data")}>
+                    {t("Review now")}
+                  </Button>
+                }
+              />
+            ) : null}
+            {tab === "progress" && view.preview && view.previewResults ? (
+              <StepNotice
+                text={t("Preliminary results for step {0} are available", view.preview.stepNumber)}
+                detail={
+                  view.previewResults.updatedAt ? (
+                    <UpdatedAgo at={view.previewResults.updatedAt} />
+                  ) : null
+                }
+                action={
+                  <Button
+                    size="sm"
+                    render={
+                      <Link
+                        to="/my-work/preview/$ticketId/$stepDefinitionId"
+                        params={{
+                          ticketId: view.preview.ticketId,
+                          stepDefinitionId: view.preview.stepDefinitionId,
+                        }}
+                      />
+                    }
+                  >
+                    {t("Open preliminary results")}
+                  </Button>
+                }
+              />
+            ) : null}
             <StepStepper view={view} rootId={rootId} />
             {view.completedStep === "legacy" ? (
               <p className="rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
@@ -496,6 +548,37 @@ const stepperStatus = {
     text: "text-muted-foreground",
   },
 } as const;
+
+/** A line above the step's progress telling its member what they can do next. */
+function StepNotice({
+  text,
+  detail,
+  action,
+}: {
+  readonly text: string;
+  readonly detail?: ReactNode;
+  readonly action: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info/24 bg-info/6 px-4 py-3 text-sm">
+      <div className="flex items-start gap-2">
+        <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full bg-info" />
+        <div className="flex flex-col gap-0.5">
+          <p className="font-medium">{text}</p>
+          {detail ? <p className="text-xs text-muted-foreground">{detail}</p> : null}
+        </div>
+      </div>
+      {action}
+    </div>
+  );
+}
+
+/** "Last updated 5m ago", kept current. */
+function UpdatedAgo({ at }: { readonly at: DateTime.Utc }) {
+  const t = useTranslation();
+  const now = useNowMinute();
+  return <>{t("Last updated {0}", formatRelativeTimeLabel(at, now))}</>;
+}
 
 const STEP_CARD =
   "flex min-w-0 flex-1 items-center gap-3 rounded-lg border px-3.5 py-3 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring";

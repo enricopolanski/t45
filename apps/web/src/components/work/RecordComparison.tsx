@@ -9,7 +9,7 @@ import {
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
 import type { Proposal } from "@t45/contracts/models/Workflow";
-import { ComparisonCriteriaTable } from "./ComparisonCriteriaTable";
+import { CriteriaRows, rankCriteria } from "./ComparisonCriteriaTable";
 import type { FieldView, StepView } from "@t45/contracts/resources/Workflows";
 import { getFieldLink } from "@t45/core/fieldViews";
 import { useEffect, useId, useState } from "react";
@@ -96,12 +96,12 @@ function RecordComparisonPhoto({
   readonly title: string;
 }) {
   const [image] = listImageUrls(resolveRecordDisplay(collection), record);
-  return image === undefined ? null : (
-    <img
-      src={image}
-      alt={title}
-      className="h-auto max-h-24 w-auto max-w-full rounded object-contain"
-    />
+  return (
+    <div className="flex size-36 shrink-0 items-center justify-center overflow-hidden rounded-lg border bg-muted">
+      {image === undefined ? null : (
+        <img src={image} alt={title} className="size-full bg-white object-contain" />
+      )}
+    </div>
   );
 }
 
@@ -234,7 +234,7 @@ function ComparisonPropertyRow({
   const showsValues = !isCollapsible || isExpanded;
   return (
     <tr className="border-t align-top">
-      <th scope="row" className="p-3 text-left font-medium text-muted-foreground wrap-anywhere">
+      <th scope="row" className="p-3 text-left font-medium wrap-anywhere">
         {isCollapsible ? (
           <button
             type="button"
@@ -251,7 +251,7 @@ function ComparisonPropertyRow({
           field.label
         )}
       </th>
-      <td id={`${cellId}-source`} className="border-l p-3 wrap-anywhere whitespace-pre-wrap">
+      <td id={`${cellId}-source`} className="p-3 wrap-anywhere whitespace-pre-wrap">
         {showsValues &&
           (source === undefined ? (
             <span className="text-muted-foreground">{t("Choose a source record")}</span>
@@ -259,11 +259,12 @@ function ComparisonPropertyRow({
             <ComparisonValue field={left} collection={source.collection} record={source.record} />
           ))}
       </td>
-      <td id={`${cellId}-proposed`} className="border-l p-3 wrap-anywhere whitespace-pre-wrap">
+      <td id={`${cellId}-proposed`} className="p-3 wrap-anywhere whitespace-pre-wrap">
         {showsValues && (
           <ComparisonValue field={right} collection={collection} record={record} isProposed />
         )}
       </td>
+      <td />
     </tr>
   );
 }
@@ -389,19 +390,30 @@ export function RecordComparison({
       hasMarkdownTable(right, record.values[field.id])
     );
   });
+  const criteria = confirmed
+    ? rankCriteria(confirmed, comparison?.assessments ?? [], currentValues)
+    : [];
+  const equalCount = criteria.filter(({ status }) => status === "equal").length;
+  const sourceLabel = source?.label ?? t("Step input");
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <section aria-label={comparisonLabel} className="flex min-w-0 flex-col gap-1.5">
-        <span className="text-xs font-medium text-muted-foreground">{comparisonLabel}</span>
-        <div className="grid gap-3 rounded-lg border bg-muted/20 p-3 text-sm sm:grid-cols-2">
-          <div className="flex min-w-0 flex-col items-start gap-2">
+      <section aria-label={comparisonLabel} className="grid min-w-0 gap-4 sm:grid-cols-2">
+        <div className="flex min-w-0 items-center gap-5 rounded-xl border p-4">
+          {source && sourceHeading ? (
+            <RecordComparisonPhoto
+              collection={source.collection}
+              record={source.record}
+              title={sourceHeading.text}
+            />
+          ) : null}
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
             {comparison && sourceHeading ? (
-              <div>
-                <span className="block text-xs text-muted-foreground">{source?.label}</span>
-                <strong className="wrap-anywhere">
+              <>
+                <span className="text-xs font-medium text-muted-foreground">{sourceLabel}</span>
+                <strong className="text-base wrap-anywhere">
                   <RecordHeading heading={sourceHeading} />
                 </strong>
-              </div>
+              </>
             ) : (
               <Select value={selected} onValueChange={setSelected}>
                 <SelectTrigger aria-label={comparisonLabel} className="w-full min-w-0" isWrapped>
@@ -421,80 +433,53 @@ export function RecordComparison({
                 </SelectPopup>
               </Select>
             )}
-            {source && sourceHeading && (
-              <RecordComparisonPhoto
-                collection={source.collection}
-                record={source.record}
-                title={sourceHeading.text}
-              />
-            )}
-          </div>
-          <div className="flex min-w-0 flex-col items-start gap-2">
-            <div>
-              <span className="block text-xs text-muted-foreground">{t("Proposed record")}</span>
-              <strong className="wrap-anywhere">
-                <RecordHeading heading={proposedHeading} />
-              </strong>
-            </div>
-            <RecordComparisonPhoto
-              collection={collection}
-              record={record}
-              title={proposedHeading.text}
-            />
+            {source === undefined ? (
+              <p className="text-sm text-muted-foreground">
+                {t(
+                  "The proposal does not identify a source record. Choose one to compare; no match is assumed.",
+                )}
+              </p>
+            ) : null}
           </div>
         </div>
-        {source === undefined ? (
-          <p className="text-sm text-muted-foreground">
-            {t(
-              "The proposal does not identify a source record. Choose one to compare; no match is assumed.",
-            )}
-          </p>
-        ) : null}
+        <div className="flex min-w-0 items-center gap-5 rounded-xl border-2 border-primary p-4">
+          <RecordComparisonPhoto
+            collection={collection}
+            record={record}
+            title={proposedHeading.text}
+          />
+          <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
+            <span className="text-xs font-medium text-primary">{t("Proposed record")}</span>
+            <strong className="text-base wrap-anywhere">
+              <RecordHeading heading={proposedHeading} />
+            </strong>
+          </div>
+        </div>
       </section>
-      {confirmed && (
-        <ComparisonCriteriaTable
-          key={confirmed.recordKey}
-          source={confirmed}
-          assessments={comparison?.assessments ?? []}
-          currentValues={currentValues}
-        />
-      )}
-      <div className="overflow-x-auto rounded-lg border">
+      <div className="overflow-x-auto rounded-xl border">
         <table
           aria-label={t("Record comparison")}
           className="w-full min-w-[36rem] table-fixed border-collapse text-sm"
         >
-          <thead className="bg-muted/60 text-left align-top">
+          <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
             <tr>
-              <th scope="col" className="w-1/6 p-3 font-medium">
-                {t("Property")}
+              <th scope="col" className="w-1/5 p-3 font-medium">
+                {criteria.length > 0
+                  ? t("{0} equal · {1} differ", equalCount, criteria.length - equalCount)
+                  : t("Property")}
               </th>
-              <th scope="col" className="w-5/12 border-l p-3">
-                <div className="mb-1 text-xs font-medium text-muted-foreground">
-                  {source?.label ?? t("Step input")} {t("· Source record")}
-                </div>
-                {!comparison && (
-                  <h3 className="wrap-anywhere font-semibold">
-                    {sourceHeading === undefined ? (
-                      t("Choose a source record")
-                    ) : (
-                      <RecordHeading heading={sourceHeading} />
-                    )}
-                  </h3>
-                )}
+              <th scope="col" className="p-3 font-medium">
+                {sourceLabel}
               </th>
-              <th scope="col" className="w-5/12 border-l p-3">
-                <div className="mb-1 text-xs font-medium text-muted-foreground">
-                  {t("Proposed record")}
-                </div>
-                {!comparison && (
-                  <h3 className="wrap-anywhere font-semibold">
-                    <RecordHeading heading={proposedHeading} />
-                  </h3>
-                )}
+              <th scope="col" className="p-3 font-medium">
+                {t("Proposed record")}
+              </th>
+              <th scope="col" className="w-14 p-3">
+                <span className="sr-only">{t("Comparison")}</span>
               </th>
             </tr>
           </thead>
+          <CriteriaRows key={confirmed?.recordKey} rows={criteria} />
           <tbody>
             {rows.map((field) => (
               <ComparisonPropertyRow

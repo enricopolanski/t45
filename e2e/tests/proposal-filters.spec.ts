@@ -213,27 +213,27 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   await page.goto(`/my-work/${stepId}`);
   await expect(page.getByRole("button", { name: "Review (2)" })).toBeVisible();
 
-  // Accepting every discrepancy offers bulk approval of survivors (or switching to individual review).
+  // Keeping every candidate offers bulk approval of survivors (or switching to one by one).
   await page.getByRole("button", { name: "Review (2)" }).click();
   const dialog = page.getByRole("dialog", { name: "Review" });
   await expect(dialog.getByText("Accept 90 °C maximum temperature?")).toBeVisible();
   await expect(dialog.getByText("Acrylic 90C Tape")).toBeVisible();
   await expect(dialog.getByText("Rubber 90C Tape")).toBeVisible();
-  await dialog.getByRole("button", { name: "Accept this discrepancy" }).click();
+  await dialog.getByRole("button", { name: "Keep all 2" }).click();
   await expect(dialog.getByText("Accept acrylic adhesive?")).toBeVisible();
-  await dialog.getByRole("button", { name: "Accept this discrepancy" }).click();
+  await dialog.getByRole("button", { name: "Keep all 1" }).click();
   await expect(dialog.getByRole("heading", { name: "Review summary" })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Approve 2" })).toBeVisible();
-  await dialog.getByRole("button", { name: "Individual review" }).click();
+  await dialog.getByRole("tab", { name: /One by one/ }).click();
   await expect(dialog.getByRole("button", { name: "Approve" })).toBeVisible();
-  await expect(dialog.getByText("2 left")).toBeVisible();
+  await expect(dialog.getByText("Candidate 1 of 2")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
   // Accept 90 °C for both tapes, exclude acrylic adhesive, and approve the survivor + discard the excluded tape in one step.
   await page.getByRole("button", { name: "Review (2)" }).click();
   await expect(dialog.getByText("Accept 90 °C maximum temperature?")).toBeVisible();
-  await dialog.getByRole("button", { name: "Accept this discrepancy" }).click();
+  await dialog.getByRole("button", { name: "Keep all 2" }).click();
   await expect(dialog.getByText("Accept acrylic adhesive?")).toBeVisible();
   await expect(dialog.getByText("Acrylic 90C Tape")).toBeVisible();
   await expect(dialog.getByText("Rubber 90C Tape")).toHaveCount(0);
