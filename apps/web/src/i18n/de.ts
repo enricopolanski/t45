@@ -1276,6 +1276,14 @@ export const de = {
     "Die Daten sammeln, die für den Start des Prozesses nötig sind",
   "Couldn't update the role": "Die Rolle konnte nicht geändert werden",
   "Copy it now: it shows only once.": "Jetzt kopieren: Es wird nur einmal angezeigt.",
+  Secret: "Geheim",
+  "Fallback model": "Ersatzmodell",
+  "Last resort model": "Letztes Ersatzmodell",
+  "Runs on it when no key of the model's provider works.":
+    "Läuft damit, wenn kein Schlüssel des Anbieters des Modells funktioniert.",
+  "Runs on it when neither has a key that works.":
+    "Läuft damit, wenn für keines der beiden ein Schlüssel funktioniert.",
+  "{0} effort": "Aufwand für {0}",
 } as const;
 
 export type Message = keyof typeof de;

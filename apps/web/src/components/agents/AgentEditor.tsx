@@ -1,6 +1,6 @@
 import { useTranslation } from "~/i18n/locale";
 import type { AgentModels } from "@t45/contracts/resources/Agents";
-import { type Agent, parseModelReference } from "@t45/contracts/models/Agent";
+import { type Agent, LAST_RESORT_MODEL, parseModelReference } from "@t45/contracts/models/Agent";
 import type { Capability } from "@t45/contracts/models/Capability";
 import type { StringId } from "@t45/contracts/models/primitives";
 import type { Skill } from "@t45/contracts/models/Skill";
@@ -109,12 +109,21 @@ function SkillPicker({
   );
 }
 
+/** A model and its effort, sent as the form's `name`; `isOptional` offers none. */
 function ModelPicker({
   models,
   value,
+  name,
+  label,
+  description,
+  isOptional = false,
 }: {
   readonly models: AgentModels;
   readonly value: string | null;
+  readonly name: string;
+  readonly label: string;
+  readonly description?: string;
+  readonly isOptional?: boolean;
 }) {
   const t = useTranslation();
   const [chosen, setChosen] = useState(() => parseModelReference(value ?? ""));
@@ -126,14 +135,15 @@ function ModelPicker({
     <>
       <input
         type="hidden"
-        name="model"
+        name={name}
         value={chosen.effort === null ? chosen.slug : `${chosen.slug}#${chosen.effort}`}
       />
-      <Field label={t("Model")}>
+      <Field label={label} description={description}>
         <Select
-          required
-          value={chosen.slug === "" ? null : chosen.slug}
-          onValueChange={(slug: string | null) => {
+          required={!isOptional}
+          value={chosen.slug === "" ? (isOptional ? NO_MODEL : null) : chosen.slug}
+          onValueChange={(picked: string | null) => {
+            const slug = picked === NO_MODEL ? null : picked;
             const offered = models.models.find((model) => model.slug === slug)?.efforts ?? [];
             setChosen({
               slug: slug ?? "",
@@ -144,10 +154,15 @@ function ModelPicker({
         >
           <SelectTrigger>
             <SelectValue placeholder={t("Choose a model")}>
-              {(slug: string) => models.models.find((model) => model.slug === slug)?.name ?? slug}
+              {(slug: string) =>
+                slug === NO_MODEL
+                  ? t("None")
+                  : (models.models.find((model) => model.slug === slug)?.name ?? slug)
+              }
             </SelectValue>
           </SelectTrigger>
           <SelectPopup>
+            {isOptional ? <SelectItem value={NO_MODEL}>{t("None")}</SelectItem> : null}
             {models.models.map((model) => (
               <SelectItem key={model.slug} value={model.slug}>
                 {model.name}
@@ -157,14 +172,14 @@ function ModelPicker({
         </Select>
       </Field>
       {efforts.length > 0 && (
-        <Field label={t("Effort")}>
+        <Field label={t("{0} effort", label)}>
           <Select
             value={chosen.effort ?? DEFAULT_EFFORT}
             onValueChange={(effort: string | null) =>
               setChosen({ ...chosen, effort: effort === DEFAULT_EFFORT ? null : effort })
             }
           >
-            <SelectTrigger aria-label={t("Effort")}>
+            <SelectTrigger aria-label={t("{0} effort", label)}>
               <SelectValue>
                 {(effort: string) => (effort === DEFAULT_EFFORT ? t("Model's default") : effort)}
               </SelectValue>
@@ -186,6 +201,9 @@ function ModelPicker({
 
 /** The effort select's value when the agent leaves the effort to its model. */
 const DEFAULT_EFFORT = "default";
+
+/** The model select's value for an optional model left out. */
+const NO_MODEL = "none";
 
 const NETWORKS: Record<Agent["permissions"]["network"], string> = {
   provider: "Reaches only its provider",
@@ -228,6 +246,8 @@ function AgentForm({
                 name: String(form.get("name")).trim(),
                 instructions: String(form.get("instructions")),
                 model,
+                fallbackModel: String(form.get("fallbackModel") ?? "") || null,
+                lastResortModel: String(form.get("lastResortModel") ?? "") || LAST_RESORT_MODEL,
                 files: fileRecord(files),
                 skills: form.getAll("skills").map(String),
                 capabilities: form.getAll("capabilities").map(String),
@@ -271,7 +291,27 @@ function AgentForm({
           />
         </Section>
         <Section title={t("Execution")} card>
-          <ModelPicker models={models} value={agent?.model ?? models.models[0]?.slug ?? null} />
+          <ModelPicker
+            models={models}
+            name="model"
+            label={t("Model")}
+            value={agent?.model ?? models.models[0]?.slug ?? null}
+          />
+          <ModelPicker
+            models={models}
+            name="fallbackModel"
+            label={t("Fallback model")}
+            description={t("Runs on it when no key of the model's provider works.")}
+            value={agent?.fallbackModel ?? null}
+            isOptional
+          />
+          <ModelPicker
+            models={models}
+            name="lastResortModel"
+            label={t("Last resort model")}
+            description={t("Runs on it when neither has a key that works.")}
+            value={agent?.lastResortModel ?? LAST_RESORT_MODEL}
+          />
         </Section>
         <Section
           title={t("Network")}

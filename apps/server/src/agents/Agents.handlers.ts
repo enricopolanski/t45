@@ -3,30 +3,33 @@ import {
   canManage,
   canUse,
   isBuiltIn,
+  LAST_RESORT_MODEL,
   parseModelReference,
   Refused,
 } from "@t45/contracts/models/Agent";
+import type { ProviderId } from "@t45/contracts/models/Provider";
 import { lastAdminRefusal } from "@t45/contracts/models/User";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Agents, AgentSummary } from "@t45/contracts/resources/Agents";
 import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
+import * as Cache from "effect/Cache";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 import { CommandLogRepository } from "../persistence/CommandLogRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { AgentRepository } from "./AgentRepository.ts";
+import { apiKeys } from "./ApiKeys.ts";
 import { SkillRepository } from "./SkillRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
-import * as ServerConfig from "../config.ts";
 
 /** OpenCode Go's models, OpenAI-style (`{ data: [{ id }] }`) with their efforts; listing them needs no key. */
 const MODELS_URL = "https://opencode.ai/zen/go/v1/models";
@@ -46,11 +49,38 @@ const decodeModels = HttpClientResponse.schemaBodyJson(
   }),
 );
 
-/** The models Anthropic offers the server's key. */
+/** The models Anthropic offers a key. */
 const ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models?limit=1000";
 
 /** The efforts Anthropic's models can offer, which OpenCode names its Anthropic variants after. */
 const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/** OpenCode's model catalog, which names OpenAI's models and the efforts OpenCode offers each. */
+const CATALOG_URL = "https://models.opencode.ai/api.json";
+
+const decodeCatalog = HttpClientResponse.schemaBodyJson(
+  Schema.Struct({
+    openai: Schema.Struct({
+      models: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          id: Schema.NonEmptyString,
+          name: Schema.NonEmptyString,
+          tool_call: Schema.Boolean,
+          status: Schema.optionalKey(Schema.String),
+          reasoning_options: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({
+                type: Schema.String,
+                values: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+              }),
+            ),
+          ),
+        }),
+      ),
+    }),
+  }),
+);
 
 const EffortSupport = Schema.Struct({ supported: Schema.Boolean });
 
@@ -78,6 +108,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
   Effect.gen(function* () {
     const users = yield* UserRepository;
     const agents = yield* AgentRepository;
+    const collectionRecords = yield* CollectionRecordRepository;
     const skills = yield* SkillRepository;
     const capabilities = yield* CapabilityRepository;
     const automations = yield* AutomationRepository;
@@ -101,8 +132,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
           () => new Refused({ reason: "built_in" }),
         ),
       );
-    const anthropicApiKey = yield* ServerConfig.anthropicApiKey;
-    const openCodeGoModels = httpClient.get(MODELS_URL).pipe(
+    const openCodeGoModels = yield* httpClient.get(MODELS_URL).pipe(
       Effect.flatMap(HttpClientResponse.filterStatusOk),
       Effect.flatMap(decodeModels),
       Effect.map(({ data }) =>
@@ -112,42 +142,76 @@ export const layer = Agents.middleware(Authorization).toLayer(
           efforts: capabilities.reasoning.effort ?? [],
         })),
       ),
+      Effect.cachedWithTTL("5 minutes"),
     );
-    const anthropicModels = Option.match(anthropicApiKey, {
-      onNone: () => Effect.succeed([]),
-      onSome: (key) =>
-        httpClient
-          .execute(
+    /** A provider's keys no provider refused, oldest first. */
+    const keysOf = (provider: ProviderId) =>
+      apiKeys(collectionRecords).pipe(
+        Effect.map((keys) => keys.filter((key) => key.provider === provider && !key.isRefused)),
+      );
+    /** The models Anthropic offers each of its keys in the API keys collection, by the key's name. */
+    const anthropicModels = yield* Cache.make({
+      capacity: 16,
+      timeToLive: "5 minutes",
+      lookup: (name: string) =>
+        Effect.gen(function* () {
+          const stored = (yield* keysOf("anthropic")).find((key) => key.name === name);
+          if (stored === undefined) return [];
+          const response = yield* httpClient.execute(
             HttpClientRequest.get(ANTHROPIC_MODELS_URL).pipe(
               HttpClientRequest.setHeaders({
-                "x-api-key": Redacted.value(key),
+                "x-api-key": Redacted.value(stored.secret),
                 "anthropic-version": "2023-06-01",
               }),
             ),
-          )
-          .pipe(
-            Effect.flatMap(HttpClientResponse.filterStatusOk),
-            Effect.flatMap(decodeAnthropicModels),
-            Effect.map(({ data }) =>
-              data.map(({ id, display_name, capabilities }) => ({
-                slug: `anthropic/${id}`,
-                name: `${display_name} (Anthropic)`,
-                efforts: ANTHROPIC_EFFORTS.filter(
-                  (effort) => capabilities.effort[effort].supported,
-                ),
-              })),
-            ),
-            // Anthropic failing to answer leaves the OpenCode Go models offered.
-            Effect.orElseSucceed(() => []),
-          ),
+          );
+          const { data } = yield* decodeAnthropicModels(
+            yield* HttpClientResponse.filterStatusOk(response),
+          );
+          return data.map(({ id, display_name, capabilities }) => ({
+            slug: `anthropic/${id}`,
+            name: `${display_name} (Anthropic)`,
+            efforts: ANTHROPIC_EFFORTS.filter((effort) => capabilities.effort[effort].supported),
+          }));
+        }).pipe(
+          // Anthropic failing to answer leaves the other providers' models offered.
+          Effect.orElseSucceed(() => []),
+        ),
     });
-    const models = yield* Effect.all([openCodeGoModels, anthropicModels], {
-      concurrency: "unbounded",
-    }).pipe(
-      Effect.map((lists) => lists.flat()),
-      Effect.timeout("15 seconds"),
+    const openAiModels = yield* httpClient.get(CATALOG_URL).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap(decodeCatalog),
+      Effect.map(({ openai }) =>
+        Object.values(openai.models)
+          .filter((model) => model.tool_call && model.status !== "deprecated")
+          .map(({ id, name, reasoning_options }) => ({
+            slug: `openai/${id}`,
+            name: `${name} (OpenAI)`,
+            efforts: (reasoning_options ?? [])
+              .flatMap((option) => (option.type === "effort" ? (option.values ?? []) : []))
+              .filter((effort) => effort !== "default"),
+          })),
+      ),
+      // The catalog failing to answer leaves the other providers' models offered.
+      Effect.orElseSucceed(() => []),
       Effect.cachedWithTTL("5 minutes"),
     );
+    /** OpenCode Go's models, and Anthropic's and OpenAI's once the API keys collection has a key for them. */
+    const models = Effect.gen(function* () {
+      const [anthropicKey] = yield* keysOf("anthropic");
+      const hasOpenAiKey = (yield* keysOf("openai")).length > 0;
+      const lists = yield* Effect.all(
+        [
+          openCodeGoModels,
+          anthropicKey === undefined
+            ? Effect.succeed([])
+            : Cache.get(anthropicModels, anthropicKey.name),
+          hasOpenAiKey ? openAiModels : Effect.succeed([]),
+        ],
+        { concurrency: "unbounded" },
+      );
+      return lists.flat();
+    }).pipe(Effect.timeout("15 seconds"));
     const requireOfferedModel = (model: string) =>
       models.pipe(
         Effect.orElseSucceed(() => []),
@@ -159,6 +223,17 @@ export const layer = Agents.middleware(Authorization).toLayer(
             : new Refused({ reason: "model_unavailable" });
         }),
       );
+    /** Each of the agent's models its provider offers, but those an update leaves as they were. */
+    const requireOfferedModels = Effect.fnUntraced(function* (
+      draft: Partial<Pick<Agent, "model" | "fallbackModel" | "lastResortModel">>,
+      before?: Agent,
+    ) {
+      for (const field of ["model", "fallbackModel", "lastResortModel"] as const) {
+        const model = draft[field];
+        if (typeof model === "string" && model !== before?.[field])
+          yield* requireOfferedModel(model);
+      }
+    });
     const requireSkills = (skillIds: ReadonlyArray<string>) =>
       Effect.forEach(skillIds, (skillId) =>
         skills
@@ -220,13 +295,15 @@ export const layer = Agents.middleware(Authorization).toLayer(
         }),
       "agents.create": (draft) =>
         Effect.gen(function* () {
-          yield* requireOfferedModel(draft.model);
+          yield* requireOfferedModels(draft);
           yield* requireSkills(draft.skills);
           yield* requireCapabilities(draft.capabilities);
           const now = yield* DateTime.now;
           return yield* save({
             id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
             hasSummarizer: false,
+            fallbackModel: null,
+            lastResortModel: LAST_RESORT_MODEL,
             ...draft,
             creatorUserId: (yield* CurrentActor).id,
             isPublished: false,
@@ -264,7 +341,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
       "agents.update": ({ agentId, ...draft }) =>
         Effect.gen(function* () {
           const agent = yield* findCustom(agentId);
-          if (draft.model !== agent.model) yield* requireOfferedModel(draft.model);
+          yield* requireOfferedModels(draft, agent);
           yield* requireSkills(draft.skills);
           yield* requireCapabilities(draft.capabilities);
           return yield* save({ ...agent, ...draft, updatedAt: yield* DateTime.now });

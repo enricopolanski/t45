@@ -19,6 +19,9 @@ export const parseModelReference = (model: string) => {
   return { slug, effort };
 };
 
+/** The model a run falls back to last, for every agent that doesn't choose another. */
+export const LAST_RESORT_MODEL = "opencode-go/deepseek-v4.1-flash";
+
 /** What T45 writes in a chat's folder, and the other files OpenCode reads its configuration from. */
 export const AGENT_SETUP_PATHS = [
   "AGENTS.md",
@@ -38,7 +41,12 @@ export class Agent extends Schema.Opaque<Agent>()(
     id: StringId,
     name: TrimmedNonEmptyString,
     instructions: Schema.String,
+    /** The model it runs on while its provider has a key that works. */
     model: TrimmedNonEmptyString,
+    /** The model it runs on when `model`'s provider has none; null for none. */
+    fallbackModel: Schema.NullOr(TrimmedNonEmptyString),
+    /** The model it runs on when neither has a key that works. */
+    lastResortModel: TrimmedNonEmptyString,
     files: FilesByPath(AGENT_SETUP_PATHS),
     skills: Schema.Array(StringId),
     capabilities: Schema.Array(StringId),

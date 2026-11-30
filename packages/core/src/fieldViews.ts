@@ -52,6 +52,7 @@ export const buildFieldViews = (
       ...(field.type === "text" && field.isMarkdown !== undefined
         ? { isMarkdown: field.isMarkdown }
         : {}),
+      ...(field.type === "text" && field.isSecret === true ? { isSecret: true } : {}),
       ...(linkUrl === undefined ? {} : { linkUrl }),
       ...(field.type === "foreignKey" ? { linkedCollectionId: field.collectionId } : {}),
       ...(isReviewedField(field) ? { isReviewed: true } : {}),

@@ -206,14 +206,10 @@ const freePort = NodeSocketServer.make({ host: "127.0.0.1", port: 0 }).pipe(
  * for the agent. OpenCode answers at `url` with `password` once it has booted.
  */
 const start = Effect.fn("SandboxManager.start")(function* (
-  { rootId, disk: saved, serverUrl, toolToken }: ExecutionRequest,
+  { rootId, disk: saved, serverUrl, toolToken, providerKey }: ExecutionRequest,
   agent: Agent,
 ) {
   const runnerPort = yield* Config.Port("T45_RUNNER_PORT");
-  const providerKey = yield* Config.schema(
-    Schema.Redacted(Schema.NonEmptyString),
-    agent.provider.keyEnv,
-  );
   const secretValues = new Map<string, Redacted.Redacted>();
   for (const name of agent.secrets.keys()) {
     secretValues.set(

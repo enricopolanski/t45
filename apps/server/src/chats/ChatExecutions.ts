@@ -1,4 +1,5 @@
 import type { AttachmentId } from "@t45/contracts/models/Attachment";
+import type { Agent } from "@t45/contracts/models/Agent";
 import { type Chat, type ChatId, type Input, titleOf } from "@t45/contracts/models/Chat";
 import { InputMetadata } from "@t45/contracts/resources/Chats";
 import {
@@ -7,7 +8,12 @@ import {
 } from "@t45/contracts/resources/AgentTools";
 import type { ChatOrigin } from "@t45/contracts/models/ChatOrigin";
 import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
-import type { ExecutionRequest, ExecutionUpdate } from "@t45/contracts/resources/Runner";
+import { isKeyRefusal, runModel } from "@t45/contracts/models/Provider";
+import {
+  ExecutionFailed,
+  type ExecutionRequest,
+  type ExecutionUpdate,
+} from "@t45/contracts/resources/Runner";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -16,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpMethod from "effect/http/HttpMethod";
+import * as Random from "effect/Random";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -23,6 +30,8 @@ import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
+import { apiKeys, refuseKey } from "../agents/ApiKeys.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { SkillRepository } from "../agents/SkillRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
@@ -71,6 +80,7 @@ export const make = Effect.gen(function* () {
   const changes = yield* ChatEvents;
   const runner = yield* RunnerService;
   const agents = yield* AgentRepository;
+  const collectionRecords = yield* CollectionRecordRepository;
   const skills = yield* SkillRepository;
   const capabilities = yield* CapabilityRepository;
   const attachments = yield* AttachmentRepository;
@@ -165,9 +175,26 @@ export const make = Effect.gen(function* () {
       .join("\n\n");
   });
 
+  /**
+   * The agent's first model whose provider has a key no provider refused, and one of those keys at
+   * random: its preferred model, then its fallback, then its last resort.
+   */
+  const runKeyFor = Effect.fnUntraced(function* (agent: Agent) {
+    const chosen = runModel(
+      [agent.model, agent.fallbackModel, agent.lastResortModel],
+      yield* apiKeys(collectionRecords),
+    );
+    if (chosen === null)
+      return yield* new ExecutionFailed({
+        reason: `No key in the API keys collection works for ${agent.name}'s models: add one, or clear a key's refusal.`,
+      });
+    return { model: chosen.model, key: yield* Random.choice(chosen.keys) };
+  });
+
   const requestOf = (chat: Chat, token: string) =>
     Effect.gen(function* () {
       const agent = (yield* agents.get(chat.agentId))!;
+      const { model, key } = yield* runKeyFor(agent);
       const origin = yield* repository.origins.get(chat.id);
       const inputs = yield* repository.executionInputs(chat.id);
       const selected = [...(yield* capabilities.listForAgent(agent.id))];
@@ -189,9 +216,10 @@ export const make = Effect.gen(function* () {
             : "",
         projectId: origin?.kind === "conversation" ? (origin.projectId ?? "") : "",
       };
-      return {
+      const request = {
         agent: {
-          ...Struct.pick(agent, ["instructions", "model", "permissions", "files"]),
+          ...Struct.pick(agent, ["instructions", "permissions", "files"]),
+          model,
           capabilities: selected
             .filter((capability) => (capability.requiredContext ?? []).every((key) => context[key]))
             .map((capability) =>
@@ -212,6 +240,7 @@ export const make = Effect.gen(function* () {
         serverUrl,
         context,
         toolToken: Redacted.make(token),
+        providerKey: key.secret,
         rootId: rootSessionId(chat.id),
         title: titleOf(chat),
         summarizerGoal: agent.hasSummarizer ? yield* summarizerGoalOf(chat, origin) : null,
@@ -222,6 +251,7 @@ export const make = Effect.gen(function* () {
         ),
         messages: inputs.map((input) => messageOf(chat.id, input)),
       } satisfies ExecutionRequest;
+      return { request, keyName: key.name };
     });
 
   /**
@@ -282,12 +312,16 @@ export const make = Effect.gen(function* () {
       )
       .pipe(Effect.orDie);
 
-  /** No automatic retry: chat output may already have caused workflow or external tool effects. */
+  /**
+   * Run again only when a provider refused the run's key, on the next key or model: otherwise chat
+   * output may already have caused workflow or external tool effects.
+   */
   const execute = (chat: Chat, token: string, onEnd: (chatId: ChatId) => Effect.Effect<void>) =>
     Effect.gen(function* () {
       const chatId = chat.id;
       yield* clearQuestions(chatId);
-      const request = yield* requestOf(chat, token);
+      const { request, keyName } = yield* requestOf(chat, token);
+      let isKeyRefused = false;
       const handle = (event: ExecutionUpdate): Effect.Effect<void> => {
         switch (event._tag) {
           case "sessions":
@@ -307,6 +341,22 @@ export const make = Effect.gen(function* () {
           case "messages":
             return Effect.gen(function* () {
               const saved = yield* repository.saveMessages(chatId, event.sessionId, event.messages);
+              // The run starts again on another key or model, skipping a key its provider refused.
+              // Only new messages: a resumed session reads its old ones again.
+              const refusal = event.messages.find(
+                (message) =>
+                  saved.messageIds.includes(message.id) &&
+                  message.type === "assistant" &&
+                  isKeyRefusal(message.error?.status),
+              );
+              if (refusal?.type === "assistant" && refusal.error !== undefined) {
+                isKeyRefused = true;
+                yield* refuseKey(
+                  collectionRecords,
+                  keyName,
+                  `${refusal.error.status} ${refusal.error.message}`,
+                );
+              }
               if (saved.inputsTaken) yield* publish(chatId, "inputs");
               if (saved.messageIds.length === 0) return;
               yield* changes.publish({
@@ -336,6 +386,8 @@ export const make = Effect.gen(function* () {
             // Concurrent: the agent's tools can wait on several answers while the run goes on.
             return relay(request.rootId, event).pipe(Effect.forkChild, Effect.asVoid);
           case "finished":
+            // Its owner runs the chat again, from the disk before this execution.
+            if (event.outcome === "failed" && isKeyRefused) return Effect.void;
             return end(chatId, onEnd, event.outcome, event.disk);
         }
       };

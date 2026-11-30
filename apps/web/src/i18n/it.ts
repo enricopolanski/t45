@@ -1278,4 +1278,12 @@ export const it = {
     "Raccolta dei dati necessari per avviare il processo",
   "Couldn't update the role": "Impossibile aggiornare il ruolo",
   "Copy it now: it shows only once.": "Copialo ora: viene mostrato una sola volta.",
+  Secret: "Segreto",
+  "Fallback model": "Modello di riserva",
+  "Last resort model": "Modello di ultima istanza",
+  "Runs on it when no key of the model's provider works.":
+    "Usato quando nessuna chiave del fornitore del modello funziona.",
+  "Runs on it when neither has a key that works.":
+    "Usato quando nessuno dei due ha una chiave che funziona.",
+  "{0} effort": "Impegno per {0}",
 } satisfies Record<Message, string>;

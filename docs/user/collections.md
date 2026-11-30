@@ -25,3 +25,7 @@ Give an agent the **Collections** capability to let it look records up and save 
 ## From your own tools
 
 An MCP client such as Claude Code, or a script, works with T45 as you do. On the **Access tokens** collection's page, create a token: the client sends it as `Authorization: Bearer <token>` with each request, and acts as the person in its record, with their role and collection access. The token shows only once, since its record keeps only a fingerprint of it; deleting the record ends it. Whoever can edit this collection can create a token acting as anyone, so keep it to admins.
+
+## Secrets and API keys
+
+A collection's text field can be a **Secret**, such as an API key: once saved, people and agents see only its last characters, and saving the record again keeps it unless you type a new one. Agents call their model's provider (Anthropic, OpenAI, OpenCode Go) with the keys in the **API keys** collection, each run with one of its provider's keys at random. When a provider refuses a key (invalid, out of credit, forbidden or capped), T45 writes why in its **Refusal** field and later runs skip it until you clear that field. An agent runs on its model while that model's provider has a key that works, then on its **Fallback model**, then on its **Last resort model**, DeepSeek on OpenCode Go unless you choose another; the run that hit the refusal starts again on the next key or model. Only admins see this collection.

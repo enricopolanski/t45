@@ -12,6 +12,7 @@ import {
   Fields,
   FieldValues,
   foreignKeys,
+  isSecretField,
   Layout,
   fieldValueProblem,
   LayoutFieldId,
@@ -23,7 +24,7 @@ import { StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
 
 export { CollectionColumnOrder };
 
-/** A collection's primary key is one of its own top-level text or link fields. */
+/** A collection's primary key is one of its own top-level text or link fields, never a secret. */
 export const primaryKeyRefusal = (collection: {
   readonly fields: ReadonlyArray<Field>;
   readonly primaryKeyFieldId: string;
@@ -31,7 +32,8 @@ export const primaryKeyRefusal = (collection: {
   collection.fields.some(
     (field) =>
       field.id === collection.primaryKeyFieldId &&
-      (field.type === "text" || field.type === "foreignKey"),
+      (field.type === "text" || field.type === "foreignKey") &&
+      !isSecretField(field),
   )
     ? null
     : ("invalid_primary_key" as const);
@@ -294,6 +296,20 @@ export const ACCESS_TOKENS = {
   collectionId: "access-tokens",
   tokenHashFieldId: "token_hash",
   actorIdFieldId: "actor_id",
+} as const;
+
+/**
+ * The collection T45 ships with, empty, of the API keys runs call their model's provider with: each
+ * run takes one of its provider's keys at random, skipping those a provider refused. Only admins see
+ * it, and the key only as a secret.
+ */
+export const API_KEYS = {
+  collectionId: "api-keys",
+  nameFieldId: "key_name",
+  providerFieldId: "provider",
+  keyFieldId: "api_key",
+  /** Why a provider last refused the key, which T45 writes; runs skip it until an admin clears it. */
+  refusalFieldId: "refusal",
 } as const;
 
 /**

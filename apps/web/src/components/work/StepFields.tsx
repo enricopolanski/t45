@@ -439,6 +439,11 @@ function FieldControl({
         </div>
       );
     case "text":
+      // What a record shows of a secret stays its own until a new one is typed over it.
+      if (field.isSecret)
+        return (
+          <SavedInput {...control} type="password" value={storedText(field)} onSave={saveText} />
+        );
       if (field.isMarkdown)
         return (
           <MarkdownInput

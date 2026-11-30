@@ -413,6 +413,36 @@ export function OptionsEditor({
   );
 }
 
+/** Whether a collection's top-level text is a secret, such as an API key: shown only by its end. */
+function SecretSwitch({
+  field,
+  onChange,
+  disabled,
+}: {
+  readonly field: DraftField;
+  readonly onChange: (field: DraftField) => void;
+  readonly disabled: boolean;
+}) {
+  const t = useTranslation();
+  if (field.type !== "text") return null;
+  const { isSecret: _, ...withoutSecret } = field;
+  // A secret has no default to show and isn't Markdown.
+  const { isMarkdown: _markdown, defaultValue: _default, ...plain } = withoutSecret;
+  return (
+    <label className="flex items-center gap-2 text-xs">
+      <Switch
+        size="sm"
+        checked={field.isSecret === true}
+        onCheckedChange={(checked) =>
+          onChange(checked ? { ...plain, isSecret: true } : withoutSecret)
+        }
+        disabled={disabled}
+      />
+      {t("Secret")}
+    </label>
+  );
+}
+
 /** Whether a collection's top-level select holds several of its options; it then has no default. */
 function MultipleSwitch({
   field,
@@ -720,7 +750,10 @@ function FieldCard({
               <OptionsEditor field={field} onChange={setField} disabled={disabled} />
             ) : null}
             {areCollectionFields && depth === 0 ? (
-              <MultipleSwitch field={field} onChange={setField} disabled={disabled} />
+              <>
+                <MultipleSwitch field={field} onChange={setField} disabled={disabled} />
+                <SecretSwitch field={field} onChange={setField} disabled={disabled} />
+              </>
             ) : null}
             {field.type === "records" || field.type === "foreignKey" ? (
               <Field label={t("Collection")} size="xs">

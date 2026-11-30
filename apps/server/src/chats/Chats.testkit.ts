@@ -3,6 +3,8 @@ import * as WorkflowRepository from "../workflows/WorkflowRepository.ts";
 import * as NotificationRepository from "../workflows/NotificationRepository.ts";
 import * as UserRepository from "../org/UserRepository.ts";
 import { AutomationId } from "@t45/contracts/models/Automation";
+import { LAST_RESORT_MODEL } from "@t45/contracts/models/Agent";
+import { API_KEYS } from "@t45/contracts/models/Collection";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { Session } from "@opencode/schema/session";
 import { agents as presets } from "@t45/capabilities/agents";
@@ -63,6 +65,8 @@ const seedPresets = Effect.gen(function* () {
     yield* agents.save({
       ...preset,
       hasSummarizer: false,
+      fallbackModel: null,
+      lastResortModel: LAST_RESORT_MODEL,
       creatorUserId: null,
       isPublished: true,
       status: "active",
@@ -104,8 +108,26 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
   ),
 );
 
+/** The presets' provider's key, saved as an admin saves one: a run without one fails before the runner. */
+const seedApiKey = Effect.gen(function* () {
+  yield* (yield* CollectionService.CollectionService).saveRecords(
+    { id: "test-admin", role: "admin" },
+    {
+      collectionId: API_KEYS.collectionId,
+      records: [
+        {
+          [API_KEYS.nameFieldId]: "Test",
+          [API_KEYS.providerFieldId]: "opencode-go",
+          [API_KEYS.keyFieldId]: "test-key",
+        },
+      ],
+    },
+  );
+}).pipe(Effect.orDie);
+
 /** Chats over a fresh database. */
 export const layer = WorkflowService.layer.pipe(
+  Layer.provideMerge(Layer.effectDiscard(seedApiKey)),
   Layer.provideMerge(CollectionService.layer),
   Layer.provideMerge(ChatService.layer),
   Layer.provideMerge(FakeRunner.layer),

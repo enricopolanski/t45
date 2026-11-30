@@ -1,6 +1,7 @@
 import { Config as OpenCodeConfig } from "@opencode/schema/config";
 import { ConfigMCP } from "@opencode/schema/config/mcp";
 import { CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
+import { PROVIDERS, providerOf } from "@t45/contracts/models/Provider";
 import type { ExecutionRequest } from "@t45/contracts/resources/Runner";
 import * as Schema from "effect/Schema";
 
@@ -8,19 +9,14 @@ const McpServers = Schema.Record(Schema.String, Schema.toEncoded(ConfigMCP.Serve
 const decodeMcpServers = Schema.decodeUnknownSync(Schema.fromJsonString(McpServers));
 
 /**
- * The providers an agent's model can name (`provider/model`), each with the one host OpenCode calls
- * and the variable holding its key. A provider-only network reaches only that host, the only one the
- * key goes to; inside the VM the variable holds a placeholder.
+ * The provider an agent's model names, with the one host OpenCode calls and the variable holding its
+ * key. A provider-only network reaches only that host, the only one the key goes to; inside the VM
+ * the variable holds a placeholder.
  */
-const PROVIDERS: Readonly<Record<string, { readonly host: string; readonly keyEnv: string }>> = {
-  "opencode-go": { host: "opencode.ai", keyEnv: "OPENCODE_API_KEY" },
-  anthropic: { host: "api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY" },
-};
-
 const findProvider = (model: string) => {
-  const provider = PROVIDERS[model.slice(0, model.indexOf("/"))];
-  if (provider === undefined) throw new Error(`No provider for the model ${model}`);
-  return provider;
+  const provider = providerOf(model);
+  if (provider === null) throw new Error(`No provider for the model ${model}`);
+  return PROVIDERS[provider];
 };
 
 /** T45's MCP programs read the tool token from it; inside the VM it holds a placeholder. */
