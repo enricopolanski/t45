@@ -39,5 +39,5 @@ export const runReporting = Capability.make({
       },
     },
   },
-  note: "Call run_write_report only when your instructions ask for a report of your run, and then once, after your work is done: a Markdown recap of what you did and found, for the people who follow the work. It is never a progress update.",
+  note: "Call run_write_report only when your instructions ask for a report of your run, and then once, after your work is done: a Markdown recap of what you did and found, for the people who follow the work, in English, German and Italian. It is never a progress update.",
 });

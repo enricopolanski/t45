@@ -410,6 +410,11 @@ function followFragmentLink(event: ReactMouseEvent<HTMLAnchorElement>, href: str
   if (!target) return;
 
   event.preventDefault();
+  // A link or button on the page, such as a tab, does what clicking it would.
+  if (target instanceof HTMLAnchorElement || target instanceof HTMLButtonElement) {
+    target.click();
+    return;
+  }
   const nextUrl = new URL(window.location.href);
   nextUrl.hash = href.slice(1);
   window.history.pushState(window.history.state, "", nextUrl);

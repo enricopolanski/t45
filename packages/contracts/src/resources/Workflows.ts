@@ -466,7 +466,9 @@ export const StepView = Schema.Struct({
           status: RunStatus,
           latestReport: Schema.NullOr(Report),
           /** The Markdown recap it wrote of what it did and found, if it wrote one. */
-          report: Schema.NullOr(Schema.String),
+          report: Schema.NullOr(
+            Schema.Struct(Struct.pick(Report.fields, ["message", "translations"])),
+          ),
           /** What it used so far. */
           ...Struct.pick(Session.Info.fields, ["cost", "tokens"]),
         }),

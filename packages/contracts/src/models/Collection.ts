@@ -290,13 +290,14 @@ export const ACCESS_TOKENS = {
 
 /**
  * The collection T45 ships with, empty, whose records are automation runs' reports: each, keyed by
- * its run's chat id, is the Markdown recap the run wrote of what it did and found. The run itself
- * tells when it started, what started it and on which step.
+ * its run's chat id, is the Markdown recap the run wrote of what it did and found, in English and
+ * in German and Italian. The run itself tells when it started, what started it and on which step.
  */
 export const RUN_REPORTS = {
   collectionId: "run-reports",
   runIdFieldId: "run_id",
   contentFieldId: "content",
+  translationFieldIds: { de: "content_de", it: "content_it" },
 } as const;
 
 /** Admins and the members a collection lists see and edit its records. */

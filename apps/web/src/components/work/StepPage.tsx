@@ -405,7 +405,7 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
               <TabsTab variant="underline" value="progress">
                 {t("Progress")}
               </TabsTab>
-              <TabsTab variant="underline" value="data">
+              <TabsTab variant="underline" value="data" id="data">
                 {t("Data")}
               </TabsTab>
             </TabsList>
@@ -577,6 +577,7 @@ function StepStepper({ view, rootId }: { readonly view: StepView; readonly rootI
             <Link
               to="/my-work/preview/$ticketId/$stepDefinitionId"
               params={{ ticketId: preview.ticketId, stepDefinitionId: preview.stepDefinitionId }}
+              id="preliminary-results"
               className={STEP_CARD}
             >
               <span
@@ -679,6 +680,7 @@ function StepProgress({ view }: { readonly view: StepView }) {
   const t = useTranslation();
   const now = useNowMinute();
   const { runs, titleOf } = useStepRuns(view);
+  const reportText = useReportText();
   const reported = runs.find((run) => run.report !== null);
   if (
     reported === undefined ||
@@ -689,7 +691,7 @@ function StepProgress({ view }: { readonly view: StepView }) {
   return (
     <section aria-label={t("Report")} className="card flex flex-col gap-3.5 px-5 py-4.5 text-sm">
       <h3 className="font-semibold text-foreground/80">{t("Report")}</h3>
-      <MarkdownText text={reported.report} />
+      <MarkdownText text={reportText(reported.report)} />
       <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
         <span>{titleOf(reported.automation.id, reported.phase)}</span>
         <RunLink
