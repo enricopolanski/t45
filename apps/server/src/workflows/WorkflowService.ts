@@ -14,7 +14,7 @@ import type { AutomationOrigin } from "@t45/contracts/models/ChatOrigin";
 import { canUse } from "@t45/contracts/models/Agent";
 import { canWorkSteps } from "@t45/contracts/models/Workflow";
 import type { Attachment, AttachmentId } from "@t45/contracts/models/Attachment";
-import type { CollectionRecord } from "@t45/contracts/models/Collection";
+import { type CollectionRecord, pickRecordFields } from "@t45/contracts/models/Collection";
 import {
   type Notification,
   NotificationId,
@@ -982,13 +982,7 @@ const make = Effect.gen(function* () {
             return {
               key,
               values:
-                columns === undefined
-                  ? record.values
-                  : Object.fromEntries(
-                      Object.entries(record.values).filter(([path]) =>
-                        columns.some((column) => path === column || path.startsWith(`${column}.`)),
-                      ),
-                    ),
+                columns === undefined ? record.values : pickRecordFields(record.values, columns),
             };
           });
         });

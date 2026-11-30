@@ -267,6 +267,14 @@ export const matchesExtensionCategory = (
   return Array.isArray(value) ? value.includes(categoryValue) : value === categoryValue;
 };
 
+/** A record's values of only these top-level fields, their nested values included. */
+export const pickRecordFields = (values: FieldValues, fieldIds: ReadonlyArray<string>) =>
+  Object.fromEntries(
+    Object.entries(values).filter(([path]) =>
+      fieldIds.some((id) => path === id || path.startsWith(`${id}.`)),
+    ),
+  );
+
 /** One record of a collection, unique by its key, with its values by dotted field key. */
 export class CollectionRecord extends Schema.Opaque<CollectionRecord>()(
   Schema.Struct({

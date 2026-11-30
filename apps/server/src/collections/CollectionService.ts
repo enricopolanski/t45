@@ -11,6 +11,7 @@ import {
   hasExtensionCategory,
   linksParentByKey,
   matchesExtensionCategory,
+  pickRecordFields,
   primaryKeyRefusal,
   recordKeyOf,
   recordProblem,
@@ -421,8 +422,15 @@ const make = Effect.gen(function* () {
         { ...search, offset: input.offset ?? 0, limit: limit + 1 },
         input.filterChoices ?? [],
       );
+      const fieldIds = input.recordFields;
       return {
-        records: yield* Effect.forEach(found.slice(0, limit), viewOf),
+        records: yield* Effect.forEach(found.slice(0, limit), (record) =>
+          viewOf(
+            fieldIds === undefined
+              ? record
+              : { ...record, values: pickRecordFields(record.values, fieldIds) },
+          ),
+        ),
         hasMore: found.length > limit,
         matchCount,
         totalCount,
