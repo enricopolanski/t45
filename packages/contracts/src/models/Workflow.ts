@@ -773,6 +773,7 @@ const REFUSALS = {
   step_incomplete: "Fill in every field and complete every sub-step first.",
   record_review_pending:
     "Confirm each linked record's review in Fields before marking this step done.",
+  proposals_pending: "Approve or discard every proposal before marking this step done.",
   invalid_record_review: "This record's review could not be confirmed.",
   reason_required: "Give a reason.",
   invalid_field_value: "That value doesn't fit the field.",
@@ -1107,7 +1108,10 @@ export const ticketAccess = (
 export const lastAdminRefusal = (activeAdminIds: ReadonlyArray<string>) =>
   activeAdminIds.length === 0 ? ("last_admin" as const) : null;
 
-/** Every required field and every sub-step must be complete before the step is marked done. */
+/**
+ * Every required field and every sub-step must be complete, and every proposal reviewed, before
+ * the step is marked done: a proposal left open would never reach the next step.
+ */
 export const stepCompletionRefusal = (
   definition: StepDefinition | null,
   ticket: Ticket,
@@ -1122,6 +1126,7 @@ export const stepCompletionRefusal = (
     )
   )
     return "record_review_pending" as const;
+  if (openProposals(step.proposals).length > 0) return "proposals_pending" as const;
   return !fieldsComplete(fields, step.values) ||
     (definition !== null && !hasRequiredInputs(definition, step.values)) ||
     reviews.some(({ entries }) => entries.some(({ rowId }) => rowId === null)) ||
