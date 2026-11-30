@@ -493,6 +493,8 @@ export const StepView = Schema.Struct({
       ),
       runLabel: Schema.NullOr(Schema.Literals(["Run", "Run again"])),
       canStop: Schema.Boolean,
+      /** Whether a comment that mentions it, as `@` and its title, starts it now. */
+      isMentionable: Schema.Boolean,
     }),
   ),
 });
@@ -508,7 +510,6 @@ export const StepSnapshot = Schema.Struct({
     "comparisonSources",
     "recordReviews",
     "subSteps",
-    "comments",
     "files",
   ]),
   assignee: Step.fields.assignee,
@@ -867,9 +868,15 @@ export const Workflows = RpcGroup.make(
   }),
   Rpc.make("blockStep", { payload: { ...step, reason: Schema.String }, error: WorkflowErrors }),
   Rpc.make("unblockStep", { payload: step, error: WorkflowErrors }),
+  /** Posts a comment; one by a person that mentions an automation the project runs on mention starts it. */
   Rpc.make("commentOnStep", {
-    payload: { ...step, body: TrimmedNonEmptyString },
-    error: WorkflowErrors,
+    payload: {
+      ...step,
+      body: TrimmedNonEmptyString,
+      /** An agent's comment in German and Italian; it writes the body in English. */
+      translations: Comment.fields.translations,
+    },
+    error: Schema.Union([WorkflowErrors, ChatRefused]),
   }),
   Rpc.make("attachStepFile", {
     payload: {

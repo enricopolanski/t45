@@ -2,6 +2,7 @@ import { StepResultVersion } from "@t45/contracts/models/StepResultHistory";
 import { CalculationResult } from "@t45/contracts/models/StepCalculator";
 import * as DateTime from "effect/DateTime";
 import { Comment, Ticket } from "@t45/contracts/models/Workflow";
+import { Translations } from "@t45/contracts/models/primitives";
 import type { AttachmentId } from "@t45/contracts/models/Attachment";
 import { StepSnapshot } from "@t45/contracts/resources/Workflows";
 import * as Context from "effect/Context";
@@ -22,8 +23,12 @@ const Row = Schema.Struct({
 });
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Row));
 const encodeRow = Schema.encodeEffect(Row);
-const decodeComments = Schema.decodeUnknownEffect(Schema.Array(Comment));
-const encodeComment = Schema.encodeEffect(Comment);
+const CommentRow = Schema.Struct({
+  ...Comment.fields,
+  translations: Schema.optionalKey(Schema.fromJsonString(Translations)),
+});
+const decodeComments = Schema.decodeUnknownEffect(Schema.Array(CommentRow));
+const encodeComment = Schema.encodeEffect(CommentRow);
 const SnapshotJson = Schema.fromJsonString(StepSnapshot);
 const encodeSnapshot = Schema.encodeEffect(SnapshotJson);
 const decodeSnapshot = Schema.decodeUnknownEffect(SnapshotJson);
@@ -147,9 +152,14 @@ const make = Effect.gen(function* () {
         yield* publishChange(ticket.id);
       }).pipe(Effect.orDie),
     comments: (stepId: string) =>
-      sql`SELECT id, author_id AS "author", body, created_at AS "createdAt",
-            step_id AS "stepId"
+      sql<Record<string, unknown>>`SELECT id, author_id AS "author", body, translations,
+            created_at AS "createdAt", step_id AS "stepId"
           FROM workflow_comments WHERE step_id = ${stepId} ORDER BY created_at, rowid`.pipe(
+        Effect.map((rows) =>
+          rows.map(({ translations, ...row }) =>
+            translations === null ? row : { ...row, translations },
+          ),
+        ),
         Effect.flatMap(decodeComments),
         Effect.orDie,
       ),
@@ -172,9 +182,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const row = yield* encodeComment(comment);
         yield* sql`INSERT INTO workflow_comments (id, ticket_id, step_id, author_id, body,
-              created_at)
+              translations, created_at)
             VALUES (${row.id}, ${ticketId}, ${row.stepId}, ${row.author}, ${row.body},
-              ${row.createdAt})`;
+              ${row.translations ?? null}, ${row.createdAt})`;
         yield* publishChange(ticketId);
       }).pipe(Effect.orDie),
     resultHistory: {

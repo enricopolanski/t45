@@ -2,7 +2,13 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { ChatAttachment, limitRefusal, MESSAGE_MAX_ATTACHMENTS } from "./Attachment.ts";
-import { NonNegativeInt, StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
+import {
+  NonNegativeInt,
+  StringId,
+  Title,
+  Translations,
+  TrimmedNonEmptyString,
+} from "./primitives.ts";
 
 /**
  * Chats with agents. T45 keeps the inputs a chat is sent, the OpenCode sessions and messages its
@@ -26,17 +32,11 @@ export type InputId = typeof InputId.Type;
 export const ChatStatus = Schema.Literals(["running", "failed", "interrupted"]);
 export type ChatStatus = typeof ChatStatus.Type;
 
-/** A progress line in the languages besides English that T45 speaks. */
-export const ReportTranslations = Schema.Struct({
-  de: TrimmedNonEmptyString,
-  it: TrimmedNonEmptyString,
-});
-
 export const Report = Schema.Struct({
   /** In English, or in the agent's words when it reported itself. */
   message: TrimmedNonEmptyString,
   /** Present when the run's summarizer wrote it. */
-  translations: Schema.optionalKey(ReportTranslations),
+  translations: Schema.optionalKey(Translations),
   at: Schema.DateTimeUtcFromString,
 });
 export type Report = typeof Report.Type;

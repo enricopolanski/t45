@@ -10,8 +10,7 @@ import * as Struct from "effect/Struct";
 import { Agent, AGENT_SETUP_PATHS } from "../models/Agent.ts";
 import { ATTACHMENT_MAX_FILE_BYTES } from "../models/Attachment.ts";
 import { Capability } from "../models/Capability.ts";
-import { ReportTranslations } from "../models/Chat.ts";
-import { FilesByPath, TrimmedNonEmptyString } from "../models/primitives.ts";
+import { FilesByPath, Translations, TrimmedNonEmptyString } from "../models/primitives.ts";
 import { SkillSetup } from "../models/Skill.ts";
 
 /** Files by their path under /work. */
@@ -112,7 +111,7 @@ export const ExecutionUpdate = Schema.Union([
   /** What the summarizer says the agent is doing now, in English and translated. */
   Schema.TaggedStruct("progress", {
     message: TrimmedNonEmptyString,
-    translations: ReportTranslations,
+    translations: Translations,
   }),
   /** Keeps the call's connection from going idle while the agent waits. */
   Schema.TaggedStruct("heartbeat", {}),

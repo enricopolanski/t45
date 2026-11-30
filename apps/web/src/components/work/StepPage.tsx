@@ -162,7 +162,6 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
   const tab =
     (picked?.key === tabKey ? picked.tab : null) ??
     (isHistorical || runs.length > 0 ? "progress" : "data");
-  const writes = view.ticket.status.type === "open" && !isHistorical;
   const incomplete = view.subSteps.filter((step) => step.status.type !== "completed");
   const reviewFields = view.recordReviews.flatMap((review) => {
     const group = view.fields.find((field) => field.key === review.groupFieldId);
@@ -501,7 +500,6 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
           </Tabs>
           <StepComments
             view={view}
-            canWrite={writes}
             busy={busy}
             onComment={async (body) =>
               (await act(() => api("workflows.commentOnStep", { ...step, body }))) === null
