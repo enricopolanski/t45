@@ -65,6 +65,7 @@ const seedPresets = Effect.gen(function* () {
     yield* agents.save({
       ...preset,
       hasSummarizer: false,
+      isContainerless: false,
       fallbackModel: null,
       lastResortModel: LAST_RESORT_MODEL,
       creatorUserId: null,

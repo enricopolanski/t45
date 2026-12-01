@@ -47,7 +47,7 @@ const programOf = (server: AgentSetup["mcpServers"][string]) => {
 };
 
 /** Whether the run needs nothing but a model and T45's tools, so it can run without a container. */
-export const runsInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
+export const canRunInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
   agent.permissions.network === "provider" &&
   request.disk === null &&
   Object.keys(request.files).length === 0 &&

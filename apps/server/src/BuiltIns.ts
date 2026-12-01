@@ -55,6 +55,7 @@ export const layer = Layer.effectDiscard(
         yield* agents.save({
           ...preset,
           hasSummarizer: existing?.hasSummarizer ?? false,
+          isContainerless: existing?.isContainerless ?? false,
           fallbackModel: existing?.fallbackModel ?? null,
           lastResortModel: existing?.lastResortModel ?? LAST_RESORT_MODEL,
           role: existing?.role ?? "member",

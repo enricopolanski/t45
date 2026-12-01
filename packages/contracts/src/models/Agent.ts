@@ -60,6 +60,11 @@ export class Agent extends Schema.Opaque<Agent>()(
      * speaks, what the agent is doing; the agent itself never reports its progress.
      */
     hasSummarizer: Schema.Boolean,
+    /**
+     * Its runs skip the container: OpenCode runs inside the runner itself, which starts faster. Only
+     * for agents that use T45's tools alone, without files, skills, a shell, a browser or the web.
+     */
+    isContainerless: Schema.Boolean,
     /** Who made it; null for the agents T45 ships. */
     creatorUserId: Schema.NullOr(StringId),
     /** A new agent is private to its creator. Publishing shares it with everyone, for good. */

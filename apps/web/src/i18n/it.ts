@@ -292,6 +292,10 @@ export const it = {
   "A second agent follows each run and tells people in plain words what this agent is doing, so this agent doesn't report its progress itself.":
     "Un secondo agente segue ogni esecuzione e spiega a parole semplici cosa sta facendo questo agente, così questo agente non deve comunicare da sé i propri progressi.",
   "Summarize runs": "Riassumi le esecuzioni",
+  Container: "Container",
+  "Runs start faster without a container, for agents that only use T45's tools: no files, skills, shell, browser or web.":
+    "Senza container le esecuzioni partono prima, per gli agenti che usano solo gli strumenti di T45: niente file, skill, shell, browser o web.",
+  "Run without a container": "Esegui senza container",
   "Awaiting approval": "In attesa di approvazione",
   Back: "Indietro",
   Badges: "Badge",

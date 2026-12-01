@@ -13,6 +13,7 @@ const encodeAgent = Schema.encodeEffect(
     files: Schema.fromJsonString(Agent.fields.files),
     isConversational: Schema.BooleanFromBit,
     hasSummarizer: Schema.BooleanFromBit,
+    isContainerless: Schema.BooleanFromBit,
     isPublished: Schema.BooleanFromBit,
   }),
 );
@@ -47,6 +48,7 @@ export const layer = Layer.effect(
           'permissions', json_object('network', network),
           'isConversational', json(CASE WHEN is_conversational THEN 'true' ELSE 'false' END),
           'hasSummarizer', json(CASE WHEN has_summarizer THEN 'true' ELSE 'false' END),
+          'isContainerless', json(CASE WHEN is_containerless THEN 'true' ELSE 'false' END),
           'creatorUserId', creator_user_id,
           'isPublished', json(CASE WHEN is_published THEN 'true' ELSE 'false' END),
           'status', status, 'role', role, 'createdAt', created_at, 'updatedAt', updated_at) AS agent
@@ -71,11 +73,12 @@ export const layer = Layer.effect(
         yield* requireNameFree(row);
         yield* sql`INSERT INTO agents (id, name, instructions, model, fallback_model,
             last_resort_model, files, network, is_conversational, has_summarizer,
-            creator_user_id, is_published, status, role, created_at, updated_at)
+            is_containerless, creator_user_id, is_published, status, role, created_at, updated_at)
           VALUES (${row.id}, ${row.name}, ${row.instructions}, ${row.model},
             ${row.fallbackModel}, ${row.lastResortModel}, ${row.files},
             ${row.permissions.network},
-            ${row.isConversational}, ${row.hasSummarizer}, ${row.creatorUserId},
+            ${row.isConversational}, ${row.hasSummarizer}, ${row.isContainerless},
+            ${row.creatorUserId},
             ${row.isPublished}, ${row.status}, ${row.role}, ${row.createdAt}, ${row.updatedAt})
           ON CONFLICT (id) DO UPDATE SET name = excluded.name,
             instructions = excluded.instructions, model = excluded.model,
@@ -83,7 +86,8 @@ export const layer = Layer.effect(
             last_resort_model = excluded.last_resort_model, files = excluded.files,
             network = excluded.network,
             is_conversational = excluded.is_conversational,
-            has_summarizer = excluded.has_summarizer, is_published = excluded.is_published,
+            has_summarizer = excluded.has_summarizer,
+            is_containerless = excluded.is_containerless, is_published = excluded.is_published,
             status = excluded.status, role = excluded.role, updated_at = excluded.updated_at`;
         yield* sql`DELETE FROM agent_skills WHERE agent_id = ${agent.id}`;
         for (const skillId of new Set(agent.skills)) {

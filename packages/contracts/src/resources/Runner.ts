@@ -24,7 +24,7 @@ export type Message = typeof Message.Type;
 
 export const ExecutionRequest = Schema.Struct({
   agent: Schema.Struct({
-    ...Struct.pick(Agent.fields, ["instructions", "model", "permissions"]),
+    ...Struct.pick(Agent.fields, ["instructions", "model", "permissions", "isContainerless"]),
     /** Resolved bundle content; the runner needs no catalogue or capability IDs. */
     capabilities: Schema.Array(
       Schema.Struct(

@@ -218,7 +218,7 @@ export const make = Effect.gen(function* () {
       };
       const request = {
         agent: {
-          ...Struct.pick(agent, ["instructions", "permissions", "files"]),
+          ...Struct.pick(agent, ["instructions", "permissions", "files", "isContainerless"]),
           model,
           capabilities: selected
             .filter((capability) => (capability.requiredContext ?? []).every((key) => context[key]))
