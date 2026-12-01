@@ -347,7 +347,8 @@ export const make = Effect.gen(function* () {
                 (message) =>
                   saved.messageIds.includes(message.id) &&
                   message.type === "assistant" &&
-                  isKeyRefusal(message.error?.status),
+                  message.error !== undefined &&
+                  isKeyRefusal(message.error),
               );
               if (refusal?.type === "assistant" && refusal.error !== undefined) {
                 isKeyRefused = true;

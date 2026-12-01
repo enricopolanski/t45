@@ -1,0 +1,137 @@
+// @effect-diagnostics globalFetch:off - Tools call the server with the fetch their host gives them.
+import { Authorization } from "@t45/contracts/auth/Authorization";
+import { ReportProgress, WriteRunReport } from "@t45/contracts/resources/Chats";
+import { CollectionOperations } from "@t45/contracts/resources/Collections";
+import { Workflows } from "@t45/contracts/resources/Workflows";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import type * as RpcGroup from "effect/rpc/RpcGroup";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+
+/** A refusal the agent reads as the tool's answer, unlike a failure, which it only sees as failed. */
+export class Refusal extends Error {}
+
+export function refuse(message: string): never {
+  throw new Refusal(message);
+}
+
+/**
+ * What a tool program gets from where it runs: the variables its capability declares, such as
+ * `T45_SERVER_URL`, `T45_TOOL_TOKEN` and `T45_STEP_ID`, the fetch that reaches the server, and
+ * whether a working folder holds the files that file tools read.
+ */
+export interface ToolEnvironment {
+  readonly variables: Readonly<Record<string, string | undefined>>;
+  readonly fetch: typeof globalThis.fetch;
+  /** Whether the tools have a working folder to read files from; only a sandbox has one. */
+  readonly hasWorkingFolder: boolean;
+}
+
+export interface Tool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: unknown;
+  readonly call: (args: Record<string, unknown>) => string | Promise<string>;
+}
+
+/** A capability's tools, served over stdio in a sandbox or registered in an in-process OpenCode. */
+export interface ToolProgram {
+  readonly name: string;
+  readonly tools: ReadonlyArray<Tool>;
+  /** What the agent reads when a tool fails without a refusal. */
+  readonly failure: string;
+}
+
+const operations = Workflows.omit("workflows.watchStep", "workflows.watchStepPreview")
+  .add(ReportProgress, WriteRunReport)
+  .merge(CollectionOperations)
+  .middleware(Authorization);
+const client = RpcClient.make(operations, { disableTracing: true, flatten: true });
+
+export type OperationTag = RpcGroup.Rpcs<typeof operations>["_tag"];
+
+/** The server's operations as tools, for one environment. */
+export const makeOperations = (environment: ToolEnvironment) => {
+  const { variables } = environment;
+  const apiHeaders = {
+    authorization: `Bearer ${variables.T45_TOOL_TOKEN}`,
+    ...(variables.T45_TOOL_INSTANCE ? { "x-instance-id": variables.T45_TOOL_INSTANCE } : {}),
+  };
+  const apiUrl = (path: string) => new URL(path, variables.T45_SERVER_URL).toString();
+  const protocol = () =>
+    RpcClient.layerProtocolHttp({
+      url: apiUrl("/api/rpc"),
+      transformClient: HttpClient.mapRequest(HttpClientRequest.setHeaders(apiHeaders)),
+    }).pipe(
+      Layer.provide(RpcSerialization.layerNdjson),
+      Layer.provide(FetchHttpClient.layer),
+      Layer.provide(Layer.succeed(FetchHttpClient.Fetch, environment.fetch)),
+    );
+
+  /** Calls one operation; its failure comes back as the message to show the agent. */
+  const callOperation = async (tag: OperationTag, payload: unknown) => {
+    const result = await Effect.runPromise(
+      client.pipe(
+        // One call runs one operation; its exact result type doesn't matter here.
+        Effect.flatMap((api): Effect.Effect<unknown, unknown> => api(tag, payload as never)),
+        Effect.scoped,
+        Effect.provide(protocol()),
+        Effect.result,
+      ),
+    );
+    return Result.mapError(result, (failure) =>
+      failure instanceof Error ? failure.message : "The operation failed.",
+    );
+  };
+
+  /** The API payload supplies the tool schema; bound IDs come from its execution. */
+  const rpcTool = (
+    name: string,
+    tag: OperationTag,
+    description: string,
+    bound: Record<string, string> = {},
+  ): Tool => {
+    const rpc = operations.requests.get(tag)!;
+    const decode = Schema.decodeUnknownSync(rpc.payloadSchema);
+    const decodeArguments = (input: Record<string, unknown>) => {
+      try {
+        return decode(input);
+      } catch (error) {
+        return refuse(
+          `The arguments don't fit the tool: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    };
+    const document = Schema.toJsonSchemaDocument(rpc.payloadSchema);
+    const schema = document.schema;
+    const inputSchema =
+      schema.type === "object"
+        ? {
+            ...schema,
+            properties: Object.fromEntries(
+              Object.entries(schema.properties ?? {}).filter(([key]) => !(key in bound)),
+            ),
+            required: Array.isArray(schema.required)
+              ? schema.required.filter((key) => !(key in bound))
+              : [],
+            $defs: document.definitions,
+          }
+        : // Tools take an object of arguments; an operation without a payload takes none.
+          { type: "object", properties: {} };
+    return {
+      name,
+      description,
+      inputSchema,
+      call: async (input: Record<string, unknown>) => {
+        const result = await callOperation(tag, decodeArguments({ ...input, ...bound }));
+        if (Result.isFailure(result)) refuse(result.failure);
+        return JSON.stringify(result.success) ?? "Done.";
+      },
+    };
+  };
+
+  return { apiHeaders, apiUrl, callOperation, rpcTool };
+};

@@ -23,9 +23,18 @@ export const providerOf = (model: string): ProviderId | null => {
 /** The statuses a provider answers a key it won't serve with: invalid, unpaid, forbidden, capped. */
 const KEY_REFUSALS = new Set([401, 402, 403, 429]);
 
-/** Whether a provider's failed answer refused the key itself, so another key could do better. */
-export const isKeyRefusal = (status: number | undefined) =>
-  status !== undefined && KEY_REFUSALS.has(status);
+/**
+ * Whether a provider's failed answer refused the key itself, so another key could do better. An
+ * account out of credit is one: Anthropic answers it with a 400 that says the credit balance is too
+ * low, where other 400s are about the request.
+ */
+export const isKeyRefusal = (error: {
+  readonly status?: number | undefined;
+  readonly message?: string | undefined;
+}) =>
+  error.status !== undefined &&
+  (KEY_REFUSALS.has(error.status) ||
+    (error.status === 400 && /credit balance is too low/iu.test(error.message ?? "")));
 
 /** A key a run can call a provider with; a key a provider refused stays out until cleared. */
 export interface RunKey {
