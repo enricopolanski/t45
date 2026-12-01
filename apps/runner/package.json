@@ -26,6 +26,7 @@
   "devDependencies": {
     "@cloudflare/sandbox": "1.0.3",
     "@types/node": "catalog:",
+    "esbuild": "catalog:",
     "wrangler": "4.166.0"
   },
   "engines": {

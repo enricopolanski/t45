@@ -1,7 +1,21 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "t45-runner",
-  "main": "cloudflare/worker.ts",
+  // scripts/build-worker.ts splits the runner into modules; wrangler uploads them as they are.
+  "main": "dist/worker/worker.js",
+  "build": {
+    "command": "node scripts/build-worker.ts",
+    "watch_dir": [
+      "cloudflare",
+      "src",
+      "../../packages/capabilities/src",
+      "../../packages/contracts/src",
+    ],
+  },
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "dist/worker",
+  "rules": [{ "type": "ESModule", "globs": ["**/*.js"] }],
   "compatibility_date": "2026-11-19",
   // Effect, OpenCode's client and the Sandbox SDK's Files use Node APIs.
   "compatibility_flags": ["nodejs_compat"],

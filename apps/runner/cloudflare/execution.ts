@@ -32,7 +32,6 @@ import {
   Sandboxes,
 } from "../src/ExecutionOrchestrator.ts";
 import { log, toIsoTime, writeFiles } from "./container.ts";
-import { canRunInProcess, startInProcess } from "./inprocess.ts";
 
 type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
 type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerRpc, Tag>>;
@@ -196,24 +195,29 @@ export class Execution extends DurableObject<Env> {
     const setServer = (server: ServerConnection | undefined) => {
       this.#server = server;
     };
-    // An agent set to run without a container starts OpenCode in this object.
+    // An agent set to run without a container starts OpenCode in this object. Its code loads with
+    // the run: evaluating it at the runner's startup costs more CPU than a Worker may start with.
     if (request.agent.isContainerless) {
-      if (!canRunInProcess(request, agent))
-        return Effect.fail(
-          new ExecutionFailed({
-            reason:
-              "This agent is set to run without a container, but this run needs one: its files, skills, attachments, open network or capabilities other than T45's tools.",
-          }),
-        );
-      log("sandbox.start", { sandboxId, kind: "in-process", startedAt: toIsoTime(Date.now()) });
       const fetchServer = ((input: RequestInfo | URL, init?: RequestInit) =>
         relayToServer(new Request(input, init), (relayed) => this.relay(relayed))) as typeof fetch;
-      return Effect.acquireRelease(
-        Effect.sync(() =>
-          setServer({ emit, toolToken: Redacted.value(request.toolToken), pending: new Map() }),
-        ),
-        () => Effect.sync(() => setServer(undefined)),
-      ).pipe(Effect.andThen(startInProcess(ctx.storage, request, agent, fetchServer)));
+      return Effect.gen(function* () {
+        const { canRunInProcess, startInProcess } = yield* Effect.promise(
+          () => import("./inprocess.ts"),
+        );
+        if (!canRunInProcess(request, agent))
+          return yield* new ExecutionFailed({
+            reason:
+              "This agent is set to run without a container, but this run needs one: its files, skills, attachments, open network or capabilities other than T45's tools.",
+          });
+        log("sandbox.start", { sandboxId, kind: "in-process", startedAt: toIsoTime(Date.now()) });
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            setServer({ emit, toolToken: Redacted.value(request.toolToken), pending: new Map() }),
+          ),
+          () => Effect.sync(() => setServer(undefined)),
+        );
+        return yield* startInProcess(ctx.storage, request, agent, fetchServer);
+      });
     }
     return Effect.gen(function* () {
       // A chat that ran before has a disk, empty when it ran here: its conversation is gone.

@@ -39,6 +39,12 @@ const CONFIG: OpenCodeWorkerd.Configuration = {
   tool_output: { max_bytes: 256 * 1024, max_lines: 20_000 },
 };
 
+/**
+ * The models OpenCode knows come from its built-in catalog, which the build cuts to T45's providers,
+ * not from models.dev at each boot: a container reaches only its provider, so it doesn't either.
+ */
+const MODELS = { fetch: false };
+
 /** The program a capability's MCP server starts, such as `report-tools` for `/opt/t45/report-tools.mjs`. */
 const programOf = (server: AgentSetup["mcpServers"][string]) => {
   if (server.type !== "local") return undefined;
@@ -151,11 +157,12 @@ export const startInProcess = (
     const plugin = t45Plugin(agent, toolPrograms(agent, Redacted.value(request.toolToken), fetch));
     // The SDK's declarations import their siblings without extensions, which NodeNext can't follow.
     const opencode: OpencodeClient = yield* (
-      OpenCodeWorkerd.create({ storage, config: CONFIG, plugins: [plugin] }) as Effect.Effect<
-        OpencodeClient,
-        Error,
-        Scope.Scope
-      >
+      OpenCodeWorkerd.create({
+        storage,
+        config: CONFIG,
+        models: MODELS,
+        plugins: [plugin],
+      }) as Effect.Effect<OpencodeClient, Error, Scope.Scope>
     ).pipe(Effect.mapError((cause) => new SandboxError({ operation: "boot", cause })));
     return {
       opencode,
