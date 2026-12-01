@@ -5,7 +5,7 @@ const topLevel = (key: string) => key.split(".", 1)[0]!;
 
 /**
  * The record's values, with each field people entered on the step replacing the record's whole
- * field, and each entry of a repeatable group of `fields` holding its fields' defaults where blank.
+ * field, and each blank field of `fields` holding its default, in every entry of a repeatable group.
  */
 export const withItemEdits = (
   fields: ReadonlyArray<Field>,
@@ -17,21 +17,22 @@ export const withItemEdits = (
     ...Object.fromEntries(Object.entries(record).filter(([key]) => !entered.has(topLevel(key)))),
     ...edits,
   };
+  const defaultAt = (key: string, field: Field) =>
+    field.type !== "group" &&
+    field.type !== "records" &&
+    field.type !== "foreignKey" &&
+    field.defaultValue !== undefined &&
+    !holdsData(values[key])
+      ? [[key, field.defaultValue] as const]
+      : [];
   const defaults = fields.flatMap((field) =>
-    field.type === "group" && field.repeatable
-      ? groupRows(field, values[field.id]).flatMap((row) =>
-          field.fields.flatMap((inner) => {
-            const key = `${field.id}.${row}.${inner.id}`;
-            return inner.type !== "group" &&
-              inner.type !== "records" &&
-              inner.type !== "foreignKey" &&
-              inner.defaultValue !== undefined &&
-              !holdsData(values[key])
-              ? [[key, inner.defaultValue] as const]
-              : [];
-          }),
-        )
-      : [],
+    field.type !== "group"
+      ? defaultAt(field.id, field)
+      : field.repeatable
+        ? groupRows(field, values[field.id]).flatMap((row) =>
+            field.fields.flatMap((inner) => defaultAt(`${field.id}.${row}.${inner.id}`, inner)),
+          )
+        : [],
   );
   return defaults.length === 0 ? values : { ...values, ...Object.fromEntries(defaults) };
 };

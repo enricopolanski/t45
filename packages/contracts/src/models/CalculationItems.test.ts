@@ -43,7 +43,7 @@ describe("data people enter per record", () => {
     assert.deepStrictEqual(withItemEdits(fields, record, undefined), record);
   });
 
-  it("fills an entry's blank values with their fields' defaults", () => {
+  it("fills blank values, in each entry too, with their fields' defaults", () => {
     const defaulted = fields.map((field) =>
       field.type === "group"
         ? {
@@ -52,7 +52,9 @@ describe("data people enter per record", () => {
               inner.id === "surcharge" ? { ...inner, defaultValue: 4.95 } : inner,
             ),
           }
-        : field,
+        : field.id === "discount"
+          ? { ...field, defaultValue: 0 }
+          : field,
     );
     assert.deepStrictEqual(
       withItemEdits(defaulted, { ...record, "units.entry-b.surcharge": 0 }, undefined),
@@ -62,6 +64,13 @@ describe("data people enter per record", () => {
         "units.entry-b.surcharge": 0,
       },
     );
+    const { discount: _, ...withoutDiscount } = record;
+    assert.deepStrictEqual(withItemEdits(defaulted, withoutDiscount, undefined), {
+      ...withoutDiscount,
+      discount: 0,
+      "units.entry-a.surcharge": 4.95,
+      "units.entry-b.surcharge": 4.95,
+    });
   });
 
   it("is ready once every value that isn't optional is there, in each row too", () => {
