@@ -32,7 +32,7 @@ import {
   Sandboxes,
 } from "../src/ExecutionOrchestrator.ts";
 import { log, toIsoTime, writeFiles } from "./container.ts";
-import { runsInProcess, startInProcess } from "./inprocess.ts";
+import { canRunInProcess, startInProcess } from "./inprocess.ts";
 
 type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
 type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerRpc, Tag>>;
@@ -196,8 +196,15 @@ export class Execution extends DurableObject<Env> {
     const setServer = (server: ServerConnection | undefined) => {
       this.#server = server;
     };
-    // Runs that need no container start OpenCode in this object, where `T45_IN_PROCESS` is "1".
-    if (Reflect.get(this.env, "T45_IN_PROCESS") === "1" && runsInProcess(request, agent)) {
+    // An agent set to run without a container starts OpenCode in this object.
+    if (request.agent.isContainerless) {
+      if (!canRunInProcess(request, agent))
+        return Effect.fail(
+          new ExecutionFailed({
+            reason:
+              "This agent is set to run without a container, but this run needs one: its files, skills, attachments, open network or capabilities other than T45's tools.",
+          }),
+        );
       log("sandbox.start", { sandboxId, kind: "in-process", startedAt: toIsoTime(Date.now()) });
       const fetchServer = ((input: RequestInfo | URL, init?: RequestInit) =>
         relayToServer(new Request(input, init), (relayed) => this.relay(relayed))) as typeof fetch;

@@ -103,6 +103,7 @@ describe("a chat's execution", () => {
           model: "opencode-go/other-model",
           capabilities: [],
           permissions: { network: "open" },
+          isContainerless: false,
           files: { "policy.md": "The policy." },
           skills: [],
         });

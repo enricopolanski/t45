@@ -302,6 +302,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
           return yield* save({
             id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
             hasSummarizer: false,
+            isContainerless: false,
             fallbackModel: null,
             lastResortModel: LAST_RESORT_MODEL,
             ...draft,

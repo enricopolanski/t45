@@ -226,6 +226,7 @@ function AgentForm({
   const [files, setFiles] = useState(() => fileRows(agent?.files ?? {}));
   const [isConversational, setIsConversational] = useState(agent?.isConversational ?? false);
   const [hasSummarizer, setHasSummarizer] = useState(agent?.hasSummarizer ?? false);
+  const [isContainerless, setIsContainerless] = useState(agent?.isContainerless ?? false);
   const [error, setError] = useState<string | null>(null);
   const [busy, startTransition] = useTransition();
   return (
@@ -256,6 +257,7 @@ function AgentForm({
                 },
                 isConversational: form.has("isConversational"),
                 hasSummarizer: form.has("hasSummarizer"),
+                isContainerless: form.has("isContainerless"),
               });
               await navigate({ to: "/settings/agents" });
             } catch (cause) {
@@ -360,6 +362,24 @@ function AgentForm({
               aria-label={t("Summarize runs")}
               checked={hasSummarizer}
               onCheckedChange={setHasSummarizer}
+              disabled={busy}
+            />
+          </label>
+        </Section>
+        <Section
+          title={t("Container")}
+          description={t(
+            "Runs start faster without a container, for agents that only use T45's tools: no files, skills, shell, browser or web.",
+          )}
+          card
+        >
+          <label className="flex items-center justify-between gap-3 text-sm">
+            {t("Run without a container")}
+            <Switch
+              name="isContainerless"
+              aria-label={t("Run without a container")}
+              checked={isContainerless}
+              onCheckedChange={setIsContainerless}
               disabled={busy}
             />
           </label>
