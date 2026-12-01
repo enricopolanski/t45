@@ -1,4 +1,11 @@
-import { type Form, Model, OpenCode, Session, SessionMessage } from "@opencode/client/effect";
+import {
+  type Form,
+  Model,
+  OpenCode,
+  type OpenCodeClient,
+  Session,
+  SessionMessage,
+} from "@opencode/client/effect";
 import type { OpenCodeEvent } from "@opencode/protocol/groups/event";
 import {
   AnswerInvalid,
@@ -27,7 +34,8 @@ import * as Struct from "effect/Struct";
 import { applyCapabilities, type AgentSetup } from "./AgentSetup.ts";
 import { isSummarizerSession, makeSummarizer } from "./Summarizer.ts";
 
-const createOpencodeClient = Effect.fnUntraced(function* (
+/** Connects to the OpenCode a VM or container serves over HTTP, once it and its MCP servers are up. */
+export const connectOverHttp = Effect.fnUntraced(function* (
   url: string,
   password: Redacted.Redacted,
   agent: AgentSetup,
@@ -97,7 +105,10 @@ const createOpencodeClient = Effect.fnUntraced(function* (
   return client;
 });
 
-type OpencodeClient = Effect.Success<ReturnType<typeof createOpencodeClient>>;
+type ConnectError = Effect.Error<ReturnType<typeof connectOverHttp>>;
+
+/** The OpenCode an execution drives, served over HTTP or in-process; it never uses workspaces. */
+export type OpencodeClient = Omit<OpenCodeClient, "workspace">;
 
 class StreamEndedError extends Schema.TaggedError<StreamEndedError>()("StreamEndedError", {}) {}
 
@@ -286,10 +297,9 @@ export class SandboxError extends Schema.TaggedError<SandboxError>()("SandboxErr
   }
 }
 
-/** A started sandbox: where its OpenCode answers, and how to add files and save its disk. */
+/** A started sandbox: its OpenCode, and how to add files and save its disk. */
 export interface Sandbox {
-  readonly url: string;
-  readonly password: Redacted.Redacted;
+  readonly opencode: OpencodeClient;
   readonly write: (path: string, content: Uint8Array) => Effect.Effect<void, SandboxError>;
   readonly save: Effect.Effect<Uint8Array, SandboxError>;
 }
@@ -306,7 +316,11 @@ export class Sandboxes extends Context.Service<
       request: ExecutionRequest,
       agent: AgentSetup,
       emit: (event: ExecutionUpdate) => Effect.Effect<void>,
-    ) => Effect.Effect<Sandbox, SandboxError | ExecutionFailed | Config.ConfigError, Scope.Scope>;
+    ) => Effect.Effect<
+      Sandbox,
+      SandboxError | ExecutionFailed | Config.ConfigError | ConnectError,
+      Scope.Scope | HttpClient.HttpClient
+    >;
   }
 >()("@t45/runner/ExecutionOrchestrator/Sandboxes") {}
 
@@ -333,7 +347,7 @@ export const makeExecutions = Effect.gen(function* () {
       Effect.forkScoped,
     );
     const sandbox = yield* start(request, agent, emit);
-    const opencodeClient = yield* createOpencodeClient(sandbox.url, sandbox.password, agent);
+    const opencodeClient = sandbox.opencode;
 
     const eventsStream = opencodeClient.event.subscribe();
 

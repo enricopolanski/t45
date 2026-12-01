@@ -25,12 +25,14 @@ import {
   TOOL_TOKEN_PLACEHOLDER,
 } from "../src/AgentSetup.ts";
 import {
+  connectOverHttp,
   makeExecutions,
   type Sandbox,
   SandboxError,
   Sandboxes,
 } from "../src/ExecutionOrchestrator.ts";
 import { log, toIsoTime, writeFiles } from "./container.ts";
+import { runsInProcess, startInProcess } from "./inprocess.ts";
 
 type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
 type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerRpc, Tag>>;
@@ -85,7 +87,7 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundPolicy> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const policy = this.ctx.props;
-    if (url.origin === SERVER_ORIGIN) return this.#relay(request, url);
+    if (url.origin === SERVER_ORIGIN) return this.#relay(request);
     const isProvider = url.hostname === policy.provider.host;
     if (!policy.isOpen && !isProvider && !policy.hosts.includes(url.hostname))
       return new Response(`This agent can't reach ${url.hostname}.\n`, { status: 403 });
@@ -114,23 +116,33 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundPolicy> {
     return fetch(new Request(request, { headers }));
   }
 
-  async #relay(request: Request, url: URL) {
-    const headers: Record<string, string> = {};
-    for (const [name, value] of request.headers)
-      if (!CONNECTION_HEADERS.has(name)) headers[name] = value;
-    const answer = await this.env.EXECUTION.getByName(this.ctx.props.rootId).relay({
-      method: request.method,
-      path: `${url.pathname}${url.search}`,
-      headers,
-      body: new Uint8Array(await request.arrayBuffer()),
-    });
-    const hasBody = answer.status !== 204 && answer.status !== 304 && request.method !== "HEAD";
-    return new Response(hasBody ? answer.body : null, {
-      status: answer.status,
-      headers: answer.headers,
-    });
+  #relay(request: Request) {
+    const execution = this.env.EXECUTION.getByName(this.ctx.props.rootId);
+    return relayToServer(request, (relayed) => execution.relay(relayed));
   }
 }
+
+/** Sends a request for T45 back to the server over the execution's stream, and answers with its answer. */
+const relayToServer = async (
+  request: Request,
+  relay: (request: ServerRequest) => Promise<ServerResponse>,
+) => {
+  const url = new URL(request.url);
+  const headers: Record<string, string> = {};
+  for (const [name, value] of request.headers)
+    if (!CONNECTION_HEADERS.has(name)) headers[name] = value;
+  const answer = await relay({
+    method: request.method,
+    path: `${url.pathname}${url.search}`,
+    headers,
+    body: new Uint8Array(await request.arrayBuffer()),
+  });
+  const hasBody = answer.status !== 204 && answer.status !== 304 && request.method !== "HEAD";
+  return new Response(hasBody ? answer.body : null, {
+    status: answer.status,
+    headers: answer.headers,
+  });
+};
 
 const attempt = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => new SandboxError({ operation, cause }) });
@@ -184,6 +196,18 @@ export class Execution extends DurableObject<Env> {
     const setServer = (server: ServerConnection | undefined) => {
       this.#server = server;
     };
+    // Runs that need no container start OpenCode in this object, where `T45_IN_PROCESS` is "1".
+    if (Reflect.get(this.env, "T45_IN_PROCESS") === "1" && runsInProcess(request, agent)) {
+      log("sandbox.start", { sandboxId, kind: "in-process", startedAt: toIsoTime(Date.now()) });
+      const fetchServer = ((input: RequestInfo | URL, init?: RequestInit) =>
+        relayToServer(new Request(input, init), (relayed) => this.relay(relayed))) as typeof fetch;
+      return Effect.acquireRelease(
+        Effect.sync(() =>
+          setServer({ emit, toolToken: Redacted.value(request.toolToken), pending: new Map() }),
+        ),
+        () => Effect.sync(() => setServer(undefined)),
+      ).pipe(Effect.andThen(startInProcess(ctx.storage, request, agent, fetchServer)));
+    }
     return Effect.gen(function* () {
       // A chat that ran before has a disk, empty when it ran here: its conversation is gone.
       if (request.disk !== null)
@@ -272,8 +296,7 @@ export class Execution extends DurableObject<Env> {
         ),
       );
       return {
-        url: "http://opencode",
-        password: Redacted.make(password),
+        opencode: yield* connectOverHttp("http://opencode", Redacted.make(password), agent),
         write: (path: string, content: Uint8Array) =>
           attempt("write", () => writeFiles(files, [[`/work/${path}`, content]])),
         save: Effect.succeed(new Uint8Array()),

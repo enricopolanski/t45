@@ -22,7 +22,7 @@ import {
   TOOL_TOKEN_ENV,
   TOOL_TOKEN_PLACEHOLDER,
 } from "./AgentSetup.ts";
-import { SandboxError, Sandboxes } from "./ExecutionOrchestrator.ts";
+import { connectOverHttp, SandboxError, Sandboxes } from "./ExecutionOrchestrator.ts";
 import { type Script, ScriptSandbox } from "./Scripts.ts";
 
 type Agent = AgentSetup;
@@ -203,7 +203,7 @@ const freePort = NodeSocketServer.make({ host: "127.0.0.1", port: 0 }).pipe(
 
 /**
  * A VM on the execution's disk, removed when its scope closes, with `opencode serve` launched in it
- * for the agent. OpenCode answers at `url` with `password` once it has booted.
+ * for the agent, and the execution's connection to it once it has booted.
  */
 const start = Effect.fn("SandboxManager.start")(function* (
   { rootId, disk: saved, serverUrl, toolToken, providerKey }: ExecutionRequest,
@@ -294,8 +294,7 @@ const start = Effect.fn("SandboxManager.start")(function* (
     ),
   );
   return {
-    url: `http://127.0.0.1:${hostPort}`,
-    password,
+    opencode: yield* connectOverHttp(`http://127.0.0.1:${hostPort}`, password, agent),
     write: (path: string, content: Uint8Array) => write(vm, `/work/${path}`, content),
     // Only a removed VM has flushed its disk.
     save: remove.pipe(Effect.andThen(disk.save)),

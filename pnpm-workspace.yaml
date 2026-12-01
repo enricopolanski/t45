@@ -11,8 +11,12 @@ packages:
 # true = allowed to run build scripts; false mirrors the pnpm 10 behavior
 # where anything outside onlyBuiltDependencies was silently not built.
 allowBuilds:
+  # OpenCode's native file watcher and shell parsers: the runner uses its Workers build, which stubs them.
+  "@parcel/watcher": false
   esbuild: true
   msw: false
+  tree-sitter-bash: false
+  tree-sitter-powershell: false
   workerd: true
 
 catalog:
@@ -29,8 +33,10 @@ catalog:
   "@effect/vitest": 4.0.6
   "@legendapp/list": 3.3.5
   "@opencode/client": 2.1.4
+  "@opencode/plugin": 2.1.4
   "@opencode/protocol": 2.1.4
   "@opencode/schema": 2.1.4
+  "@opencode/sdk": 2.1.4
   "@tailwindcss/node": 4.3.3
   "@tailwindcss/oxide": 4.3.3
   "@tailwindcss/vite": 4.3.3

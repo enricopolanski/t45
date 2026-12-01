@@ -14,8 +14,11 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@opencode/client": "catalog:",
+    "@opencode/plugin": "catalog:",
     "@opencode/protocol": "catalog:",
     "@opencode/schema": "catalog:",
+    "@opencode/sdk": "catalog:",
+    "@t45/capabilities": "workspace:*",
     "@t45/contracts": "workspace:*",
     "effect": "catalog:",
     "microsandbox": "0.7.8"
