@@ -40,15 +40,20 @@ describe("runModel", () => {
 
 describe("isKeyRefusal", () => {
   it("counts invalid, unpaid, forbidden and capped keys, not a provider's own trouble", () => {
-    assert.deepStrictEqual([401, 402, 403, 429, 400, 500, 529, undefined].map(isKeyRefusal), [
-      true,
-      true,
-      true,
-      true,
-      false,
-      false,
-      false,
-      false,
-    ]);
+    assert.deepStrictEqual(
+      [401, 402, 403, 429, 400, 500, 529, undefined].map((status) =>
+        isKeyRefusal(status === undefined ? {} : { status }),
+      ),
+      [true, true, true, true, false, false, false, false],
+    );
+  });
+
+  it("counts an account out of credit, which Anthropic answers with a 400", () => {
+    const outOfCredit =
+      "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
+    assert.isTrue(isKeyRefusal({ status: 400, message: outOfCredit }));
+    assert.isFalse(
+      isKeyRefusal({ status: 400, message: "messages: text content blocks must be non-empty" }),
+    );
   });
 });
