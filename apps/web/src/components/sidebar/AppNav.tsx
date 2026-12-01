@@ -5,6 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import { api, type ApiSuccess } from "../../rpc/api";
 import { useApiQuery } from "../../state/rpc";
+import { useIsAdmin } from "../../state/session";
 import { collectionListQuery } from "../collections/collectionQueries";
 import {
   SidebarContent,
@@ -29,8 +30,6 @@ export type NavLink = {
     | "/settings/automations"
     | "/settings/organization"
     | "/settings/people";
-  /** Shown but not yet open. */
-  readonly isWorkInProgress?: boolean;
   /** Pages listed below it, always shown. */
   readonly children?: ReadonlyArray<{
     readonly label: Message;
@@ -38,20 +37,19 @@ export type NavLink = {
   }>;
 };
 
-/** Everyone's areas. */
-const MAIN_LINKS: ReadonlyArray<NavLink> = [
-  { label: "My work", icon: <InboxIcon />, to: "/my-work" },
-  { label: "Chat", icon: <MessagesSquareIcon />, to: "/chats", isWorkInProgress: true },
-];
+const MY_WORK: NavLink = { label: "My work", icon: <InboxIcon />, to: "/my-work" };
+/** Only admins chat. */
+const CHAT: NavLink = { label: "Chat", icon: <MessagesSquareIcon />, to: "/chats" };
 
 /** The app's main sidebar, with open boards and published collections. */
 export function AppNavSidebar() {
+  const isAdmin = useIsAdmin();
   return (
     <>
       <SidebarChromeHeader />
       <SidebarContent>
         <AppNavGroup label={null}>
-          <NavLinks links={MAIN_LINKS} />
+          <NavLinks links={isAdmin ? [MY_WORK, CHAT] : [MY_WORK]} />
         </AppNavGroup>
         <OpenBoards />
         <PublishedCollections />
@@ -115,35 +113,25 @@ export function NavLinks({ links }: { readonly links: ReadonlyArray<NavLink> }) 
   const t = useTranslation();
   const { setOpenMobile } = useSidebar();
   const closeMobileSidebar = () => setOpenMobile(false);
-  return links.map((link) =>
-    link.isWorkInProgress === true ? (
-      <SidebarMenuItem key={link.to}>
-        <SidebarMenuButton disabled>
-          {link.icon}
-          <span>{t(link.label)}</span>
-          <span className="ml-auto text-xs font-normal">{t("Work in progress")}</span>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    ) : (
-      <SidebarMenuItem key={link.to}>
-        <SidebarMenuButton onClick={closeMobileSidebar} render={<Link to={link.to} />}>
-          {link.icon}
-          <span>{t(link.label)}</span>
-        </SidebarMenuButton>
-        {link.children === undefined ? null : (
-          <SidebarMenuSub>
-            {link.children.map((child) => (
-              <SidebarMenuItem key={child.to}>
-                <SidebarMenuButton onClick={closeMobileSidebar} render={<Link to={child.to} />}>
-                  <span>{t(child.label)}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            ))}
-          </SidebarMenuSub>
-        )}
-      </SidebarMenuItem>
-    ),
-  );
+  return links.map((link) => (
+    <SidebarMenuItem key={link.to}>
+      <SidebarMenuButton onClick={closeMobileSidebar} render={<Link to={link.to} />}>
+        {link.icon}
+        <span>{t(link.label)}</span>
+      </SidebarMenuButton>
+      {link.children === undefined ? null : (
+        <SidebarMenuSub>
+          {link.children.map((child) => (
+            <SidebarMenuItem key={child.to}>
+              <SidebarMenuButton onClick={closeMobileSidebar} render={<Link to={child.to} />}>
+                <span>{t(child.label)}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          ))}
+        </SidebarMenuSub>
+      )}
+    </SidebarMenuItem>
+  ));
 }
 
 /**

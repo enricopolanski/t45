@@ -42,6 +42,8 @@ const Metric = Schema.Struct({
   editor: Schema.optionalKey(TrimmedNonEmptyString),
   /** How many of the editor's value the figure holds: what's typed is divided by it to save. */
   editorPer: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
+  /** The figure falls short of what the step asks for, such as a margin below the minimum. */
+  isBelowTarget: Schema.optionalKey(Schema.Boolean),
 });
 const Line = Schema.Struct({
   text: Schema.String,
