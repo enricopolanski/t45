@@ -1,18 +1,20 @@
 // @effect-diagnostics nodeBuiltinImport:off - A build script run by wrangler before it uploads.
 /**
- * Builds the Cloudflare runner as ES modules with code splitting, which wrangler's own bundling
- * doesn't do. Cloudflare compiles a Worker's modules at startup and caps the CPU that may take, and
- * the in-process OpenCode is about ten times the rest of the runner: split off behind its dynamic
- * import, it is compiled only when a run needs it. Its built-in model catalog is cut to the providers
- * T45 offers, a few of 230.
+ * Builds the OpenCode Worker as ES modules with code splitting, which wrangler's own bundling doesn't
+ * do. Cloudflare compiles a Worker's modules at startup and caps the CPU that may take, and OpenCode
+ * is about ten times the rest: split off behind its dynamic import, it is compiled only when a run
+ * starts. Its built-in model catalog is cut to the providers T45 offers, a few of 230.
  */
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { PROVIDERS } from "@t45/contracts/models/Provider";
 import { build, type Plugin } from "esbuild";
 
-const OUT = NodePath.resolve(import.meta.dirname, "../dist/worker");
+const OUT = NodePath.resolve(import.meta.dirname, "../dist/opencode");
+/** The SDK's Workers host and profile, which its package exports only wrapped in a client. */
+const SDK = NodePath.dirname(NodeURL.fileURLToPath(import.meta.resolve("@opencode/sdk/workerd")));
 
 /** Workers provide `cloudflare:` modules and, with nodejs_compat, Node's built-ins. */
 const builtins = new Set(NodeModule.builtinModules);
@@ -20,6 +22,9 @@ const runtimeModules: Plugin = {
   name: "runtime-modules",
   // esbuild runs filters as Go regular expressions, which take no flags.
   setup(builder) {
+    builder.onResolve({ filter: /^@opencode\/sdk\/internal\/(host|workerd)$/ }, ({ path }) => ({
+      path: NodePath.join(SDK, "internal", `${path.split("/").at(-1)}.js`),
+    }));
     builder.onResolve({ filter: /^(cloudflare|node):/ }, ({ path }) => ({ path, external: true }));
     builder.onResolve({ filter: /^[a-z_][\w/]*$/ }, ({ path }) =>
       builtins.has(path) ? { path: `node:${path}`, external: true } : undefined,
@@ -51,7 +56,7 @@ const trimCatalog = (file: string) => {
 NodeFS.rmSync(OUT, { recursive: true, force: true });
 const { metafile } = await build({
   absWorkingDir: NodePath.resolve(import.meta.dirname, ".."),
-  entryPoints: { worker: "cloudflare/worker.ts" },
+  entryPoints: { worker: "cloudflare/opencode-worker.ts" },
   outdir: OUT,
   chunkNames: "chunks/[name]-[hash]",
   bundle: true,

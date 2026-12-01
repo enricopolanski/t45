@@ -32,6 +32,8 @@ import {
   Sandboxes,
 } from "../src/ExecutionOrchestrator.ts";
 import { log, toIsoTime, writeFiles } from "./container.ts";
+import type { OpenCodeHost } from "./opencode-worker.ts";
+import { relayToServer, type ServerRequest, type ServerResponse } from "./relay.ts";
 
 type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
 type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerRpc, Tag>>;
@@ -46,8 +48,6 @@ const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const INSTANCE = { vcpu: 4, memoryMib: 12_288, diskMb: 20_000 };
 /** How long a relayed request waits for the server's answer. */
 const RELAY_TIMEOUT_MS = 10 * 60 * 1000;
-/** Set by the connection itself, not forwarded with a relayed request. */
-const CONNECTION_HEADERS = new Set(["host", "content-length", "connection", "accept-encoding"]);
 
 /** What leaves an agent's container, and which credentials go to which host. */
 type OutboundPolicy = {
@@ -61,12 +61,6 @@ type OutboundPolicy = {
   /** Each capability secret with the hosts it goes to. */
   readonly secrets: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
 };
-
-type ServerRequest = Omit<
-  Extract<ExecutionUpdate, { _tag: "serverRequest" }>,
-  "_tag" | "requestId"
->;
-type ServerResponse = Omit<Payload<"respond">, "rootId" | "requestId">;
 
 /** The running execution's way back to the server, and the relayed requests awaiting its answer. */
 type ServerConnection = {
@@ -120,35 +114,13 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundPolicy> {
     return relayToServer(request, (relayed) => execution.relay(relayed));
   }
 }
-
-/** Sends a request for T45 back to the server over the execution's stream, and answers with its answer. */
-const relayToServer = async (
-  request: Request,
-  relay: (request: ServerRequest) => Promise<ServerResponse>,
-) => {
-  const url = new URL(request.url);
-  const headers: Record<string, string> = {};
-  for (const [name, value] of request.headers)
-    if (!CONNECTION_HEADERS.has(name)) headers[name] = value;
-  const answer = await relay({
-    method: request.method,
-    path: `${url.pathname}${url.search}`,
-    headers,
-    body: new Uint8Array(await request.arrayBuffer()),
-  });
-  const hasBody = answer.status !== 204 && answer.status !== 304 && request.method !== "HEAD";
-  return new Response(hasBody ? answer.body : null, {
-    status: answer.status,
-    headers: answer.headers,
-  });
-};
-
 const attempt = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => new SandboxError({ operation, cause }) });
 
 /** Crosses into the Durable Object as JSON, which a binding call can always carry. */
 export const ExecutionRequestJson = Schema.fromJsonString(Schema.toCodecJson(ExecutionRequest));
 const decodeRequest = Schema.decodeSync(ExecutionRequestJson);
+const encodeRequest = Schema.encodeSync(ExecutionRequestJson);
 /** One line per update, and the failure that ends an execution as its last line. */
 const ExecutionLine = Schema.fromJsonString(
   Schema.toCodecJson(Schema.Union([ExecutionUpdate, ExecutionFailed])),
@@ -164,6 +136,8 @@ export class Execution extends DurableObject<Env> {
   readonly #container: Container;
   readonly #executions;
   #server: ServerConnection | undefined;
+  /** How the execution reaches an OpenCode host, when it runs on one instead of its container. */
+  #opencodeFetch: typeof globalThis.fetch | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -195,28 +169,52 @@ export class Execution extends DurableObject<Env> {
     const setServer = (server: ServerConnection | undefined) => {
       this.#server = server;
     };
-    // An agent set to run without a container starts OpenCode in this object. Its code loads with
-    // the run: evaluating it at the runner's startup costs more CPU than a Worker may start with.
+    // An agent set to run without a container gets its OpenCode from an OpenCode host, which serves
+    // OpenCode's API as a container does; the run reaches it the same way.
     if (request.agent.isContainerless) {
-      const fetchServer = ((input: RequestInfo | URL, init?: RequestInit) =>
-        relayToServer(new Request(input, init), (relayed) => this.relay(relayed))) as typeof fetch;
+      // Bound across Workers, so the binding's type doesn't know the class.
+      const host = this.env.OPENCODE.getByName(request.rootId) as DurableObjectStub<OpenCodeHost>;
+      const setOpencode = (fetch: typeof globalThis.fetch | undefined) => {
+        this.#opencodeFetch = fetch;
+      };
       return Effect.gen(function* () {
-        const { canRunInProcess, startInProcess } = yield* Effect.promise(
-          () => import("./inprocess.ts"),
-        );
-        if (!canRunInProcess(request, agent))
-          return yield* new ExecutionFailed({
-            reason:
-              "This agent is set to run without a container, but this run needs one: its files, skills, attachments, open network or capabilities other than T45's tools.",
-          });
-        log("sandbox.start", { sandboxId, kind: "in-process", startedAt: toIsoTime(Date.now()) });
         yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            setServer({ emit, toolToken: Redacted.value(request.toolToken), pending: new Map() }),
-          ),
-          () => Effect.sync(() => setServer(undefined)),
+          Effect.sync(() => {
+            setServer({ emit, toolToken: Redacted.value(request.toolToken), pending: new Map() });
+            setOpencode(((input: RequestInfo | URL, init?: RequestInit) =>
+              host.fetch(new Request(input, init))) as typeof fetch);
+          }),
+          () =>
+            Effect.sync(() => {
+              setServer(undefined);
+              setOpencode(undefined);
+            }),
         );
-        return yield* startInProcess(ctx.storage, request, agent, fetchServer);
+        const refusal = yield* Effect.acquireRelease(
+          attempt("start", () => host.start(encodeRequest(request))),
+          () => Effect.promise(() => host.stop()),
+        );
+        if (refusal !== null) return yield* new ExecutionFailed({ reason: refusal });
+        log("sandbox.start", {
+          sandboxId,
+          kind: "opencode-host",
+          startedAt: toIsoTime(Date.now()),
+        });
+        return {
+          // Its tools are OpenCode plugin tools, not MCP servers to wait for.
+          opencode: yield* connectOverHttp("http://opencode", Redacted.make("none"), {
+            ...agent,
+            mcpServers: {},
+          }),
+          write: () =>
+            Effect.fail(
+              new SandboxError({
+                operation: "write",
+                cause: "A run without a container has no files.",
+              }),
+            ),
+          save: Effect.succeed(new Uint8Array()),
+        } satisfies Sandbox;
       });
     }
     return Effect.gen(function* () {
@@ -329,10 +327,14 @@ export class Execution extends DurableObject<Env> {
       Stream.catch((failure) => Stream.make(encodeLine(failure))),
       Stream.map((line) => encoder.encode(`${line}\n`)),
       Stream.provide(FetchHttpClient.layer),
+      // The execution's OpenCode: an OpenCode host's when it has one, else its container's.
       Stream.provideService(FetchHttpClient.Fetch, ((
         input: RequestInfo | URL,
         init?: RequestInit,
-      ) => this.#container.getTcpPort(OPENCODE_PORT).fetch(input, init)) as typeof fetch),
+      ) =>
+        this.#opencodeFetch === undefined
+          ? this.#container.getTcpPort(OPENCODE_PORT).fetch(input, init)
+          : this.#opencodeFetch(input, init)) as typeof fetch),
     );
     return Stream.toReadableStream(lines);
   }

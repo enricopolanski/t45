@@ -34,8 +34,8 @@
       "ignoreDependencies": ["@t45/web", "cloudflare"],
     },
     "apps/runner": {
-      // Wrangler's `main` is the built Worker; scripts/build-worker.ts builds it from cloudflare/worker.ts.
-      "entry": ["cloudflare/worker.ts", "scripts/build-worker.ts"],
+      // The OpenCode Worker's `main` is built by scripts/build-opencode-worker.ts.
+      "entry": ["cloudflare/opencode-worker.ts", "scripts/build-opencode-worker.ts"],
       // `cloudflare:workers` is a module of the Workers runtime, not a package.
       "ignoreDependencies": ["cloudflare"],
     },

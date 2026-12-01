@@ -1,0 +1,34 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // OpenCode for runs without a container, reached only through the runner's OPENCODE binding.
+  "name": "t45-opencode",
+  // scripts/build-opencode-worker.ts splits it into modules; wrangler uploads them as they are.
+  "main": "dist/opencode/worker.js",
+  "build": {
+    "command": "node scripts/build-opencode-worker.ts",
+    "watch_dir": [
+      "cloudflare",
+      "src",
+      "../../packages/capabilities/src",
+      "../../packages/contracts/src",
+    ],
+  },
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "base_dir": "dist/opencode",
+  "rules": [{ "type": "ESModule", "globs": ["**/*.js"] }],
+  "compatibility_date": "2026-11-19",
+  // Effect and OpenCode use Node APIs.
+  "compatibility_flags": ["nodejs_compat"],
+  // No route of its own: only the runner's binding reaches it.
+  "workers_dev": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "OPENCODE", "class_name": "OpenCodeHost" },
+      // Its tools reach T45 through the runner's execution, as a container's do.
+      { "name": "EXECUTION", "class_name": "Execution", "script_name": "t45-runner" },
+    ],
+  },
+  "exports": { "OpenCodeHost": { "type": "durable-object", "storage": "sqlite" } },
+  "observability": { "enabled": true },
+}

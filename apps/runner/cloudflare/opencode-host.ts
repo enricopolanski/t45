@@ -1,16 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import type { Plugin } from "@opencode/plugin/effect";
 import { Tool } from "@opencode/schema/tool";
-import { OpenCodeWorkerd } from "@opencode/sdk/workerd/effect";
+import { create as createHost } from "@opencode/sdk/internal/host";
+import { make as workerdProfile } from "@opencode/sdk/internal/workerd";
 import { programs } from "@t45/capabilities/programs/index";
 import { Refusal, type ToolEnvironment, type ToolProgram } from "@t45/capabilities/tool-host";
 import type { ExecutionRequest } from "@t45/contracts/resources/Runner";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
-import type * as Scope from "effect/Scope";
 
-import { type AgentSetup, networkNote, TOOL_TOKEN_PLACEHOLDER } from "../src/AgentSetup.ts";
-import { type OpencodeClient, type Sandbox, SandboxError } from "../src/ExecutionOrchestrator.ts";
+import { applyCapabilities, type AgentSetup, networkNote } from "../src/AgentSetup.ts";
 
 /**
  * OpenCode's own tools that need a filesystem, a shell or the web, none of which exist here, and its
@@ -35,7 +34,7 @@ const isWorkspaceTool = (name: string) =>
  * A long tool result stays in the conversation: in a container OpenCode saves it to a file the agent
  * reads, and here there is no file to read.
  */
-const CONFIG: OpenCodeWorkerd.Configuration = {
+const CONFIG = {
   tool_output: { max_bytes: 256 * 1024, max_lines: 20_000 },
 };
 
@@ -53,7 +52,7 @@ const programOf = (server: AgentSetup["mcpServers"][string]) => {
 };
 
 /** Whether the run needs nothing but a model and T45's tools, so it can run without a container. */
-export const canRunInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
+const canRunInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
   agent.permissions.network === "provider" &&
   request.disk === null &&
   Object.keys(request.files).length === 0 &&
@@ -69,19 +68,15 @@ export const canRunInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
   });
 
 /**
- * The agent's capabilities as in-process tool programs, each with its MCP server's variables (the
- * real tool token in place of the sandbox's placeholder) and the fetch that reaches the server.
+ * The agent's capabilities as in-process tool programs, each with its MCP server's variables and the
+ * fetch that reaches the server. Like a container's, they hold the tool token's placeholder, which
+ * the runner's relay swaps for the token.
  */
-const toolPrograms = (agent: AgentSetup, toolToken: string, fetch: typeof globalThis.fetch) =>
+const toolPrograms = (agent: AgentSetup, fetch: typeof globalThis.fetch) =>
   Object.entries(agent.mcpServers).flatMap(([server, definition]) => {
     const make = programs[programOf(definition) ?? ""];
     if (make === undefined || definition.type !== "local") return [];
-    const variables = Object.fromEntries(
-      Object.entries(definition.environment ?? {}).map(([name, value]) => [
-        name,
-        value.replaceAll(TOOL_TOKEN_PLACEHOLDER, toolToken),
-      ]),
-    );
+    const variables = definition.environment ?? {};
     const environment: ToolEnvironment = { variables, fetch, hasWorkingFolder: false };
     return [{ server, program: make(environment) }];
   });
@@ -138,38 +133,36 @@ const t45Plugin = (
     }),
 });
 
+/** What an OpenCode host serves: OpenCode's HTTP API, as a container serves it on its port. */
+export interface Host {
+  readonly fetch: (request: Request) => Promise<Response>;
+  readonly close: () => Promise<void>;
+}
+
 /**
- * The execution's OpenCode inside this Durable Object, on its own SQLite, which starts empty: a run
- * cut short ends interrupted and never resumes, as in a container. `fetch` reaches the server.
+ * Boots OpenCode for one execution on `storage`, which starts empty: a run cut short ends interrupted
+ * and never resumes, as in a container. Its tools reach the server through `fetch`. Answers why the
+ * run needs a container instead, when it does.
  */
-export const startInProcess = (
+export const startHost = async (
   storage: DurableObjectStorage,
   request: ExecutionRequest,
-  agent: AgentSetup,
   fetch: typeof globalThis.fetch,
-) =>
-  Effect.gen(function* () {
-    yield* Effect.promise(() => storage.deleteAll());
-    // Added first, so it runs last: once OpenCode has closed, its transcript leaves with it.
-    yield* Effect.addFinalizer(() => Effect.promise(() => storage.deleteAll()));
-    // OpenCode reads the provider's key from its variable, as in a container.
-    process.env[agent.provider.keyEnv] = Redacted.value(request.providerKey);
-    const plugin = t45Plugin(agent, toolPrograms(agent, Redacted.value(request.toolToken), fetch));
-    // The SDK's declarations import their siblings without extensions, which NodeNext can't follow.
-    const opencode: OpencodeClient = yield* (
-      OpenCodeWorkerd.create({
-        storage,
-        config: CONFIG,
-        models: MODELS,
-        plugins: [plugin],
-      }) as Effect.Effect<OpencodeClient, Error, Scope.Scope>
-    ).pipe(Effect.mapError((cause) => new SandboxError({ operation: "boot", cause })));
+): Promise<Host | { readonly refusal: string }> => {
+  const agent = applyCapabilities(request);
+  if (!canRunInProcess(request, agent))
     return {
-      opencode,
-      write: () =>
-        Effect.fail(
-          new SandboxError({ operation: "write", cause: "An in-process run has no files." }),
-        ),
-      save: Effect.succeed(new Uint8Array()),
-    } satisfies Sandbox;
-  });
+      refusal:
+        "This agent is set to run without a container, but this run needs one: its files, skills, attachments, open network or capabilities other than T45's tools.",
+    };
+  await storage.deleteAll();
+  // OpenCode reads the provider's key from its variable, as in a container.
+  process.env[agent.provider.keyEnv] = Redacted.value(request.providerKey);
+  const profile = workerdProfile({ storage, config: CONFIG, models: MODELS });
+  return Effect.runPromise(
+    createHost(
+      { ...profile.options, plugins: [t45Plugin(agent, toolPrograms(agent, fetch))] },
+      { overrides: profile.replacements },
+    ),
+  );
+};
