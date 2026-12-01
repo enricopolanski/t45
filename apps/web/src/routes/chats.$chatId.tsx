@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 
 import ChatView from "../components/ChatView";
 import { SidebarInset } from "../components/ui/sidebar";
+import { requireAdmin } from "../http/auth";
 
 const isChatId = Schema.is(ChatId);
 const isSessionId = Schema.is(Session.ID);
@@ -30,6 +31,7 @@ function ChatRouteView() {
 // `session` opens one of the chat's subagent sessions, read only, instead of its root. `agent`
 // starts a chat T45 lacks yet with that agent at its first message.
 export const Route = createFileRoute("/chats/$chatId")({
+  beforeLoad: requireAdmin,
   validateSearch: (
     search: Record<string, unknown>,
   ): { session?: Session.ID; agent?: StringId; project?: StringId } => ({

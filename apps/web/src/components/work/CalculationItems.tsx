@@ -68,7 +68,10 @@ const listEntryResults = (
                 const field = row.form.editors.find((candidate) => candidate.id === editor);
                 const decimals = field?.type === "number" ? (field.decimals ?? 10) : 10;
                 return editor === undefined
-                  ? { text: formatMetric(metric, locale) }
+                  ? {
+                      text: formatMetric(metric, locale),
+                      isBelowTarget: metric.isBelowTarget === true,
+                    }
                   : {
                       text: formatMetric(metric, locale),
                       typed: {
@@ -176,10 +179,10 @@ function Meter({
           {fixed.map((mark) => (
             <span
               key={mark.label}
-              className="absolute top-0 flex -translate-x-1/2 flex-col items-center text-3xs leading-tight whitespace-nowrap text-muted-foreground"
+              className="absolute top-0 flex -translate-x-1/2 flex-col items-center text-xs leading-tight font-medium whitespace-nowrap text-foreground"
               style={{ left: `${100 - mark.at}%` }}
             >
-              <span className="h-2 w-px bg-foreground/60" />
+              <span className="h-2.5 w-0.5 bg-foreground" />
               {mark.label}
             </span>
           ))}

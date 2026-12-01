@@ -2,6 +2,7 @@ import { useTranslation } from "~/i18n/locale";
 import { chatTargets } from "../../state/agents";
 import { useApiQuery } from "../../state/rpc";
 import { useNewChat } from "../../hooks/useNewChat";
+import { useIsAdmin } from "../../state/session";
 import { toastFailure } from "../../state/query";
 import { Button } from "../ui/button";
 import type {
@@ -56,6 +57,7 @@ function BoardCard({
 export function ProjectBoardPage({ projectId }: { readonly projectId: string }) {
   const t = useTranslation();
   const newChat = useNewChat();
+  const isAdmin = useIsAdmin();
   const targets = useApiQuery(chatTargets);
   const [board, setBoard] = useState<ProjectBoardView | null>(null);
   const [versionId, setVersionId] = useState<string | null>(null);
@@ -102,7 +104,7 @@ export function ProjectBoardPage({ projectId }: { readonly projectId: string }) 
                 </SelectPopup>
               </Select>
             ) : null}
-            {target !== undefined && !board.project.isArchived && (
+            {isAdmin && target !== undefined && !board.project.isArchived && (
               <Button
                 size="sm"
                 variant="outline"

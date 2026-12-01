@@ -267,6 +267,8 @@ type EditorProps = RecordAssociationProps & {
 /** A worked-out value; one a person may type over saves what they type, or nothing to clear it. */
 export type EntryResult = {
   readonly text: string;
+  /** Falls short of what's asked for, so it stands out. */
+  readonly isBelowTarget?: boolean;
   readonly typed?: { readonly value: string; readonly onSave: (typed: string) => void };
 };
 
@@ -1271,7 +1273,10 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
                 return cell?.typed === undefined || results.isPending ? (
                   <td
                     key={`result-${header}`}
-                    className="border-t border-l border-l-border/60 bg-muted/60 px-1.5 py-2 text-right align-top font-semibold tabular-nums"
+                    className={cn(
+                      "border-t border-l border-l-border/60 bg-muted/60 px-1.5 py-2 text-right align-top font-semibold tabular-nums",
+                      cell?.isBelowTarget && "text-destructive",
+                    )}
                   >
                     {results.isPending ? (
                       <Spinner size="sm" className="ms-auto" />
