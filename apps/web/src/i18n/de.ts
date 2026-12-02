@@ -535,6 +535,10 @@ export const de = {
     "Lege den Prozess einmal fest. Jedes Projekt hat eigene Mitglieder und Zuweisungen. Als Ersteller legst du fest, wer ihn sonst bearbeiten darf.",
   "Define the steps in this process.": "Lege die Schritte dieses Prozesses fest.",
   Delete: "Löschen",
+  "Delete benchmark": "Benchmark löschen",
+  'Delete benchmark "{0}"?': "Benchmark „{0}“ löschen?",
+  "This deletes the benchmark, its cases, and its comparison results.":
+    "Der Benchmark, seine Fälle und seine Vergleichsergebnisse werden gelöscht.",
   "Delete {0}?\nEvery agent that uses it loses it.":
     "{0} löschen?\nAlle Agenten, die den Skill verwenden, verlieren den Zugriff darauf.",
   "Delete chat": "Chat löschen",

@@ -8,11 +8,25 @@ import {
   PencilIcon,
   PlayIcon,
   PlusIcon,
+  Trash2Icon,
 } from "lucide-react";
+import { useState } from "react";
 
+import { describeFailure } from "../../lib/failures";
+import { api } from "../../rpc/api";
 import { apiWatch, useApiQuery } from "../../state/rpc";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
+import {
+  AlertDialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
 import { benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
@@ -108,14 +122,25 @@ export function BenchmarksSettings({
               )}
             </div>
             {task && (
-              <Button
-                size="sm"
-                variant="outline"
-                render={<Link to={benchmarksPath} search={{ view: "edit", taskId: task.id }} />}
-              >
-                <PencilIcon aria-hidden />
-                {t("Edit benchmark")}
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  render={<Link to={benchmarksPath} search={{ view: "edit", taskId: task.id }} />}
+                >
+                  <PencilIcon aria-hidden />
+                  {t("Edit benchmark")}
+                </Button>
+                <DeleteBenchmarkButton
+                  key={task.id}
+                  taskId={task.id}
+                  title={task.title}
+                  onDeleted={() => {
+                    inventory.refresh();
+                    showTask(null);
+                  }}
+                />
+              </>
             )}
             {task && target && (
               <Button
@@ -228,6 +253,76 @@ export function BenchmarksSettings({
         </>
       )}
     </AutomationSettingsLayout>
+  );
+}
+
+function DeleteBenchmarkButton({
+  taskId,
+  title,
+  onDeleted,
+}: {
+  readonly taskId: string;
+  readonly title: string;
+  readonly onDeleted: () => void;
+}) {
+  const t = useTranslation();
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("benchmarks.delete", { taskId });
+      onDeleted();
+    } catch (failure) {
+      setError(describeFailure(failure));
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        onClick={() => {
+          setError(null);
+          setConfirming(true);
+        }}
+      >
+        <Trash2Icon aria-hidden />
+        {t("Delete benchmark")}
+      </Button>
+      <AlertDialog
+        open={confirming}
+        onOpenChange={(open) => {
+          if (!busy) setConfirming(open);
+        }}
+      >
+        <DialogPopup closeButton={false}>
+          <DialogHeader>
+            <DialogTitle>{t('Delete benchmark "{0}"?', title)}</DialogTitle>
+            <DialogDescription>
+              {t("This deletes the benchmark, its cases, and its comparison results.")}
+            </DialogDescription>
+          </DialogHeader>
+          {error !== null && (
+            <DialogPanel>
+              <ErrorText text={error} />
+            </DialogPanel>
+          )}
+          <DialogFooter>
+            <DialogClose render={<Button variant="outline" disabled={busy} />}>
+              {t("Cancel")}
+            </DialogClose>
+            <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
+              {t("Delete")}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </AlertDialog>
+    </>
   );
 }
 

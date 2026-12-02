@@ -91,6 +91,7 @@ export const Benchmarks = RpcGroup.make(
     },
     error: Refused,
   }),
+  Rpc.make("delete", { payload: { taskId: StringId }, error: Refused }),
   Rpc.make("caseSource", {
     payload: { taskId: StringId, chatId: ChatId },
     success: Schema.Struct({

@@ -154,6 +154,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           yield* loadAutomation(details.automationId);
           yield* repository.updateTask({ ...task, ...details });
         }).pipe(repository.transaction),
+      "benchmarks.delete": ({ taskId }) => repository.remove(taskId),
       "benchmarks.caseSource": ({ taskId, chatId }) =>
         Effect.gen(function* () {
           const task = yield* loadTask(taskId);

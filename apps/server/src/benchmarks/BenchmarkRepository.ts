@@ -1,4 +1,4 @@
-import { Attempt, BenchmarkRun, BenchmarkTask } from "@t45/contracts/models/Benchmark";
+import { Attempt, BenchmarkRun, BenchmarkTask, Refused } from "@t45/contracts/models/Benchmark";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -108,17 +108,34 @@ const make = Effect.gen(function* () {
     updateTask: (task: BenchmarkTask) =>
       sql`UPDATE benchmark_tasks SET definition = ${encodeTask(task)}
         WHERE id = ${task.id}`.pipe(Effect.asVoid, Effect.orDie),
+    remove: (taskId: string) =>
+      Effect.gen(function* () {
+        const [running] = yield* sql`SELECT 1 FROM benchmark_runs
+          WHERE json_extract(comparison, '$.taskId') = ${taskId} AND status = 'running'
+          LIMIT 1`;
+        if (running !== undefined)
+          return yield* new Refused({
+            message: "Wait for the benchmark to finish before deleting it.",
+          });
+        yield* sql`DELETE FROM benchmark_runs WHERE json_extract(comparison, '$.taskId') = ${taskId}`;
+        yield* sql`DELETE FROM benchmark_tasks WHERE id = ${taskId}`;
+        yield* sql.afterCommit(publish);
+      }).pipe(transaction),
     setGrader: (taskId: string, grader: typeof Pinned.Type) =>
       sql`UPDATE benchmark_tasks SET grader = ${encodePinned(grader)}
         WHERE id = ${taskId}`.pipe(Effect.asVoid, Effect.orDie),
     begin: (run: BenchmarkRun, graders: typeof GraderCandidates.Type | null) =>
-      sql`INSERT INTO benchmark_runs (id, started_at, status, comparison, grader_candidates)
-        VALUES (${run.id}, ${encodeStartedAt(run.startedAt)},
-          'running', ${encodeComparison(run)}, ${graders === null ? null : encodeGraders(graders)})`.pipe(
-        Effect.andThen(publish),
-        Effect.asVoid,
-        Effect.orDie,
-      ),
+      Effect.gen(function* () {
+        const [inserted] =
+          yield* sql`INSERT INTO benchmark_runs (id, started_at, status, comparison, grader_candidates)
+          SELECT ${run.id}, ${encodeStartedAt(run.startedAt)}, 'running',
+            ${encodeComparison(run)}, ${graders === null ? null : encodeGraders(graders)}
+          WHERE EXISTS (SELECT 1 FROM benchmark_tasks WHERE id = ${run.taskId})
+          RETURNING id`.pipe(Effect.orDie);
+        if (inserted === undefined)
+          return yield* new Refused({ message: "This benchmark is unavailable." });
+        yield* publish;
+      }),
     record: (runId: string, attempt: Attempt, candidate: string, grader: string | null) =>
       Effect.gen(function* () {
         const candidateBlob = yield* storeTranscript(candidate);

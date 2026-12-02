@@ -535,6 +535,10 @@ export const it = {
     "Definisci il processo una sola volta. Ogni progetto avrà membri e assegnazioni propri. Come autore, decidi chi altro può modificarlo.",
   "Define the steps in this process.": "Definisci i passaggi di questo processo.",
   Delete: "Elimina",
+  "Delete benchmark": "Elimina benchmark",
+  'Delete benchmark "{0}"?': "Eliminare il benchmark «{0}»?",
+  "This deletes the benchmark, its cases, and its comparison results.":
+    "Il benchmark, i suoi casi e i risultati dei confronti verranno eliminati.",
   "Delete {0}?\nEvery agent that uses it loses it.":
     "Eliminare {0}?\nTutti gli agenti che la usano perderanno l’accesso alla skill.",
   "Delete chat": "Elimina chat",

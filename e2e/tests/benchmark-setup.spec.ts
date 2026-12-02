@@ -1,9 +1,7 @@
 import { expect, test } from "../fixtures.ts";
 import { rpc } from "../rpc.ts";
 
-test("sets up an automation benchmark and runs an ad-hoc case and a recorded case", async ({
-  signIn,
-}) => {
+test("sets up, runs, and deletes an automation benchmark", async ({ signIn }) => {
   const page = await signIn("benchmark-admin@example.test");
   await rpc(page, "organization.update", {
     name: "Benchmark setup",
@@ -102,4 +100,19 @@ test("sets up an automation benchmark and runs an ad-hoc case and a recorded cas
   await page.getByRole("button", { name: "Run benchmark", exact: true }).click();
   await expect(page.getByRole("img", { name: "Completed" })).toBeVisible();
   await expect(page.getByText("2 of 2 attempts recorded")).toBeVisible();
+
+  await page.getByRole("button", { name: "Benchmarks", exact: true }).click();
+  const deleteBenchmark = page.getByRole("button", { name: "Delete benchmark", exact: true });
+  const confirmation = page.getByRole("alertdialog", {
+    name: 'Delete benchmark "Extract unit price"?',
+  });
+  await deleteBenchmark.click();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByText("Typed quote", { exact: true })).toBeVisible();
+  await deleteBenchmark.click();
+  await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByText("No benchmarks yet.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Benchmark comparisons" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("No benchmarks yet.")).toBeVisible();
 });
