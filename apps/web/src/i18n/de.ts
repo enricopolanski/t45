@@ -578,6 +578,7 @@ export const de = {
   "Edit {0}": "{0} bearbeiten",
   "Edit agent": "Agent bearbeiten",
   "Edit automation": "Automatisierung bearbeiten",
+  "Open automation": "Automatisierung öffnen",
   "Edit collection": "Sammlung bearbeiten",
   "Edit derived field": "Abgeleitetes Feld bearbeiten",
   "Edit derived field {0}": "Abgeleitetes Feld {0} bearbeiten",

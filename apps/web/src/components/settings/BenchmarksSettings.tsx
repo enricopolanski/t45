@@ -2,6 +2,7 @@ import { useTranslation } from "~/i18n/locale";
 import type { BenchmarkRun } from "@t45/contracts/models/Benchmark";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
+  BotIcon,
   CalendarIcon,
   ChevronRightIcon,
   FlaskConicalIcon,
@@ -113,6 +114,18 @@ export function BenchmarksSettings({
                 </p>
               )}
             </div>
+            {target && (
+              <Button
+                size="sm"
+                variant="outline"
+                render={
+                  <Link to="/settings/automations/runs" search={{ automationId: target.id }} />
+                }
+              >
+                <BotIcon aria-hidden />
+                {t("Open automation")}
+              </Button>
+            )}
             {task && (
               <>
                 {(task.automationId === null || task.cases.length === 0) && (

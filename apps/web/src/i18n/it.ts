@@ -579,6 +579,7 @@ export const it = {
   "Edit {0}": "Modifica {0}",
   "Edit agent": "Modifica agente",
   "Edit automation": "Modifica automazione",
+  "Open automation": "Apri automazione",
   "Edit collection": "Modifica collezione",
   "Edit derived field": "Modifica campo derivato",
   "Edit derived field {0}": "Modifica campo derivato {0}",

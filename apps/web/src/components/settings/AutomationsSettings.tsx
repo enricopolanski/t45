@@ -1,5 +1,5 @@
 import { useLocale, useTranslation } from "~/i18n/locale";
-import { type Automation, type AutomationId, webhookPath } from "@t45/contracts/models/Automation";
+import { type Automation, webhookPath } from "@t45/contracts/models/Automation";
 import { canUse } from "@t45/contracts/models/Agent";
 import type { AutomationRun, AutomationSummary } from "@t45/contracts/resources/Automations";
 import { Link } from "@tanstack/react-router";
@@ -75,13 +75,17 @@ function reportFailure(title: string, description: string) {
   toastManager.add({ type: "error", title, description });
 }
 
-export function AutomationsSettings() {
+export function AutomationsSettings({
+  selectedId,
+  onSelect,
+}: {
+  readonly selectedId: string | null;
+  readonly onSelect: (id: string | null) => void;
+}) {
   const t = useTranslation();
   const automationsQuery = useApiQuery(automationList);
   const automations = automationsQuery.data;
   const [editor, setEditor] = useState<{ automation: Automation | null } | null>(null);
-  // Null shows every automation's runs; an archived automation leaves the list, so all show again.
-  const [selectedId, setSelectedId] = useState<AutomationId | null>(null);
   const selected = automations?.find(({ id }) => id === selectedId) ?? null;
   const shown = selected === null ? (automations ?? []) : [selected];
   const runs = shown
@@ -103,7 +107,7 @@ export function AutomationsSettings() {
       label={t("Automations")}
       navigation={
         <>
-          <AutomationNavButton isCurrent={selected === null} onSelect={() => setSelectedId(null)}>
+          <AutomationNavButton isCurrent={selected === null} onSelect={() => onSelect(null)}>
             <CirclePlayIcon aria-hidden className="size-4 shrink-0" />
             {t("All automations")}
           </AutomationNavButton>
@@ -114,7 +118,7 @@ export function AutomationsSettings() {
             <AutomationNavButton
               key={automation.id}
               isCurrent={automation.id === selected?.id}
-              onSelect={() => setSelectedId(automation.id)}
+              onSelect={() => onSelect(automation.id)}
             >
               <span
                 aria-hidden

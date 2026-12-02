@@ -69,6 +69,12 @@ test("sets up, runs, and deletes an automation benchmark", async ({ signIn }) =>
       .getByRole("heading", { name: "Benchmarks" }),
   ).toBeVisible();
 
+  await page.getByRole("link", { name: "Open automation" }).click();
+  await expect(page.getByRole("button", { name: "Actions for Extract unit price" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Actions for Extract unit price" })).toBeVisible();
+  await page.goBack();
+
   await page.getByRole("link", { name: "Add case", exact: true }).click();
   await page.getByLabel("Name", { exact: true }).fill("Typed quote");
   await page.getByLabel("Additional input").fill("Unit price: 42.50 EUR.");
