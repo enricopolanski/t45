@@ -1,0 +1,251 @@
+import type { SessionMessage } from "@opencode/schema/session-message";
+import { parseModelReference } from "@t45/contracts/models/Agent";
+import { AutomationId } from "@t45/contracts/models/Automation";
+import type { ChatAttachment } from "@t45/contracts/models/Attachment";
+import type { BenchmarkCase, Check } from "@t45/contracts/models/Benchmark";
+import { putTicketStep, stepInTicket } from "@t45/contracts/models/Workflow";
+import { BenchmarkTranscript } from "@t45/contracts/resources/Benchmarks";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import { AgentRepository } from "../agents/AgentRepository.ts";
+import { SkillRepository } from "../agents/SkillRepository.ts";
+import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
+import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
+import { ChatEvents } from "../chats/ChatEvents.ts";
+import { rootSessionId } from "../chats/ChatIds.ts";
+import { ChatRepository } from "../chats/ChatRepository.ts";
+import { ChatService } from "../chats/ChatService.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
+import { CollectionRepository } from "../collections/CollectionRepository.ts";
+import { UserRepository } from "../org/UserRepository.ts";
+import { ProjectRepository } from "../workflows/ProjectRepository.ts";
+import { TicketRepository } from "../workflows/TicketRepository.ts";
+import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
+import type { Configuration, SandboxResult } from "./BenchmarkSandbox.ts";
+
+const BENCHMARK_USER = "benchmark-author";
+const BENCHMARK_AUTOMATION = AutomationId.make("benchmark");
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const show = (value: unknown) => (value === undefined ? "no value" : encodeJson(value));
+const encodeTranscript = Schema.encodeSync(BenchmarkTranscript);
+
+const seed = Effect.fnUntraced(function* (configuration: Configuration, example: BenchmarkCase) {
+  const agent = configuration.agent;
+  yield* (yield* CapabilityRepository).saveAll(configuration.capabilities);
+  for (const skill of configuration.skills) yield* (yield* SkillRepository).save(skill);
+  yield* (yield* AgentRepository).save({ ...agent, creatorUserId: null });
+
+  const state = example.state;
+  const collections = yield* CollectionRepository;
+  const records = yield* CollectionRecordRepository;
+  for (const collection of state?.collections ?? []) yield* collections.save(collection);
+  for (const record of state?.records ?? []) yield* records.save(record);
+
+  const workflow = state?.workflow;
+  if (workflow !== undefined) {
+    const users = yield* UserRepository;
+    const actors = new Set([
+      workflow.workflow.creatorUserId,
+      ...workflow.workflow.editorUserIds,
+      ...workflow.project.adminUserIds,
+      ...Object.values(workflow.project.defaultAssignees),
+      workflow.ticket.creatorUserId,
+      ...workflow.ticket.steps.map((step) => step.assignee),
+    ]);
+    const at = workflow.ticket.createdAt;
+    for (const id of actors)
+      if (id !== null && id !== agent.id)
+        yield* users.register({
+          id,
+          email: `${encodeURIComponent(id)}@benchmark.invalid`,
+          displayName: id,
+          createdAt: at,
+        });
+    const repository = yield* WorkflowRepository;
+    yield* repository.save(workflow.workflow);
+    yield* repository.versions.save(workflow.version);
+    const projects = yield* ProjectRepository;
+    yield* projects.insert(workflow.project);
+    for (const { stepId, userId } of workflow.members ?? [])
+      yield* projects.members.add({ projectId: workflow.project.id, stepId, userId });
+    yield* (yield* TicketRepository).insert(workflow.ticket);
+  }
+
+  const attachments = yield* AttachmentRepository;
+  const tickets = yield* TicketRepository;
+  let ticket = workflow?.ticket;
+  const files: Array<ChatAttachment> = [];
+  for (const { upload, bytes, contextId, step: location } of example.files ?? []) {
+    const file = yield* attachments.upload(upload, BENCHMARK_USER, Stream.succeed(bytes));
+    if (workflow !== undefined && ticket !== undefined) {
+      const stepId = location?.id ?? workflow.stepId;
+      const step = stepInTicket(ticket, stepId);
+      if (step === null)
+        return yield* Effect.die(new Error("A benchmark attachment names a missing step."));
+      const fieldKey = location?.fieldKey ?? null;
+      const claimed = yield* attachments.claimForStep({
+        id: file.id,
+        actor: BENCHMARK_USER,
+        stepId,
+        fieldKey,
+      });
+      if (claimed === null)
+        return yield* Effect.die(new Error("A benchmark attachment could not be restored."));
+      if (fieldKey !== null)
+        ticket = putTicketStep(ticket, {
+          ...step,
+          values: { ...step.values, [fieldKey]: file.id },
+        });
+    }
+    files.push({ ...upload, id: file.id, name: file.name, contextId });
+  }
+  if (ticket !== undefined && ticket !== workflow?.ticket) yield* tickets.update(ticket);
+  return files;
+});
+
+const evaluate = Effect.fnUntraced(function* (
+  check: Check,
+  messages: ReadonlyArray<SessionMessage.Info>,
+  answer: string,
+) {
+  if (check._tag === "tool") {
+    const calls = messages.flatMap((message) =>
+      message.type === "assistant"
+        ? message.content.flatMap((part) =>
+            part.type === "tool" && part.name === check.name && part.state.status === "completed"
+              ? [part.state.input]
+              : [],
+          )
+        : [],
+    );
+    return {
+      label: check.label,
+      isCorrect: calls.some((input) => Equal.equals(input, check.input)),
+      detail: `Expected a completed ${check.name} call with ${show(check.input)}. Received ${show(calls)}.`,
+    };
+  }
+  let expected: unknown = check.expected;
+  let actual: unknown;
+  switch (check._tag) {
+    case "recordField": {
+      const row = yield* (yield* CollectionRecordRepository).get(
+        check.collectionId,
+        check.recordKey,
+      );
+      actual = row?.values[check.fieldId];
+      break;
+    }
+    case "recordKeys":
+      actual = (yield* (yield* CollectionRecordRepository).keys(check.collectionId)).toSorted();
+      expected = check.expected.toSorted();
+      break;
+    case "stepField":
+    case "stepStatus": {
+      const ticket = yield* (yield* TicketRepository).get(check.ticketId);
+      const step = ticket === null ? null : stepInTicket(ticket, check.stepId);
+      actual = check._tag === "stepField" ? step?.values[check.fieldId] : step?.status.type;
+      break;
+    }
+    case "answer":
+      actual = answer.trim();
+      break;
+  }
+  return {
+    label: check.label,
+    isCorrect: Equal.equals(actual, expected),
+    detail: `Expected ${show(expected)}. Received ${show(actual)}.`,
+  };
+});
+
+export const runAttempt = Effect.fnUntraced(function* (
+  configuration: Configuration,
+  example: BenchmarkCase,
+  model: string,
+) {
+  const attachments = yield* seed(configuration, example);
+  const repository = yield* ChatRepository;
+  const chats = yield* ChatService;
+  const events = yield* (yield* ChatEvents).subscribe((change) => change.kind === "chat");
+  const workflow = example.state?.workflow;
+  const start = yield* Clock.currentTimeMillis;
+  const chatId = yield* chats.startAutomation(
+    workflow === undefined
+      ? { type: "manual", automationId: BENCHMARK_AUTOMATION, startedByActorId: BENCHMARK_USER }
+      : {
+          type: "step",
+          automationId: workflow.automationId,
+          startedByActorId: configuration.agent.id,
+          stepId: workflow.stepId,
+          ticketId: workflow.ticket.id,
+          isAutomatic: false,
+        },
+    configuration.agent.id,
+    {
+      title: example.title,
+      input: { text: example.input, attachments },
+      uploader: workflow === undefined ? BENCHMARK_USER : null,
+    },
+  );
+  const settled = yield* Effect.repeat(
+    repository
+      .get(chatId)
+      .pipe(
+        Effect.flatMap((chat) =>
+          chat?.status === "running"
+            ? Stream.runHead(events).pipe(Effect.as(null))
+            : Effect.succeed(chat),
+        ),
+      ),
+    { until: (chat) => chat !== null },
+  );
+  const elapsedMs = (yield* Clock.currentTimeMillis) - start;
+  const transcript = yield* repository.transcript(chatId);
+  const messages = transcript.map(({ message }) => message);
+  const root = transcript.filter(({ sessionId }) => sessionId === rootSessionId(chatId));
+  const reply = root
+    .map(({ message }) => message)
+    .findLast((message) => message.type === "assistant");
+  const answer =
+    root.toReversed().flatMap(({ message }) => {
+      if (message.type !== "assistant") return [];
+      const text = message.content
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join("\n")
+        .trim();
+      return text === "" ? [] : [text];
+    })[0] ?? "";
+  const actualModel =
+    reply?.type === "assistant"
+      ? `${reply.model.providerID}/${reply.model.id}${reply.model.variant === undefined ? "" : `#${reply.model.variant}`}`
+      : null;
+  const requested = parseModelReference(model);
+  const actual = actualModel === null ? null : parseModelReference(actualModel);
+  const failure =
+    settled?.status !== null
+      ? (settled?.reports?.at(-1)?.message ?? "The execution did not finish.")
+      : reply?.type === "assistant" && reply.error !== undefined
+        ? reply.error.message
+        : actual === null ||
+            actual.slug !== requested.slug ||
+            (requested.effort !== null && requested.effort !== actual.effort)
+          ? "The runner did not report the requested model and effort."
+          : null;
+  return {
+    answer,
+    transcript: encodeTranscript(transcript),
+    measurement: {
+      model: actualModel,
+      cost: yield* repository.measurement(chatId),
+      elapsedMs,
+      failure,
+    },
+    checks:
+      failure === null
+        ? yield* Effect.forEach(example.checks, (check) => evaluate(check, messages, answer))
+        : [],
+  } satisfies SandboxResult;
+}, Effect.scoped);

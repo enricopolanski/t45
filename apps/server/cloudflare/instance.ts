@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node-shared/NodeCrypto";
 import { DurableObject } from "cloudflare:workers";
 import * as Clock from "effect/Clock";
+import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
@@ -12,14 +13,7 @@ import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientRequest,
-  HttpEffect,
-  HttpRouter,
-  HttpServerRequest,
-} from "effect/http";
+import { FetchHttpClient, HttpEffect, HttpRouter, HttpServerRequest } from "effect/http";
 
 import { Schedules, Wakeups } from "../src/automations/Schedules.ts";
 import * as BuiltIns from "../src/BuiltIns.ts";
@@ -27,7 +21,10 @@ import { ChatRepository } from "../src/chats/ChatRepository.ts";
 import { Restarts } from "../src/chats/Restarts.ts";
 import * as ServerConfig from "../src/config.ts";
 import * as Instance from "../src/Instance.ts";
-import { OwnApi } from "../src/runner/OwnApi.ts";
+import { layerHandler } from "../src/runner/OwnApi.ts";
+import { BenchmarkRepository } from "../src/benchmarks/BenchmarkRepository.ts";
+import * as BenchmarkInstance from "../src/benchmarks/BenchmarkInstance.ts";
+import { BenchmarkSandbox, type SandboxJob } from "../src/benchmarks/BenchmarkSandbox.ts";
 import * as Export from "./Export.ts";
 import * as Files from "./Files.ts";
 import * as Import from "./Import.ts";
@@ -83,27 +80,6 @@ const builtInsSource = (state: DurableObjectState, env: Env, read: { etag?: stri
     }),
   });
 
-/** Relayed agent requests go straight to the instance's own handler: a Worker has no loopback. */
-const ownApi = (own: { handler?: Handler }) =>
-  Layer.effect(
-    OwnApi,
-    Effect.gen(function* () {
-      const client = yield* HttpClient.HttpClient;
-      // The fetch client reads its fetch from the calling fiber, so each request brings this one. A
-      // request off the network states its body's length, which uploads require; this one has none yet.
-      const fetch: typeof globalThis.fetch = (input, init) => {
-        const headers = new Headers(init?.headers);
-        if (init?.body instanceof Uint8Array && !headers.has("content-length"))
-          headers.set("content-length", String(init.body.byteLength));
-        return own.handler!(new Request(input, { ...init, headers }));
-      };
-      return client.pipe(
-        HttpClient.mapRequest(HttpClientRequest.prependUrl("http://instance")),
-        HttpClient.transformResponse(Effect.provideService(FetchHttpClient.Fetch, fetch)),
-      );
-    }),
-  ).pipe(Layer.provide(FetchHttpClient.layer));
-
 /**
  * How often the object wakes while a chat runs. Cloudflare evicts an object after 70 to 140 s with
  * no incoming request or event, and a run's stream to the runner goes with it; a 20-minute run held
@@ -122,11 +98,12 @@ const wakeBy = (state: DurableObjectState, at: number) =>
  * The object starts again on its alarm. A run it held can't continue: the Cloudflare runner keeps no
  * disk, and running it again from its first message could repeat what its tools did.
  */
+const restartsEffect = (state: DurableObjectState) =>
+  Clock.currentTimeMillis.pipe(Effect.flatMap((now) => wakeBy(state, now + WAKE_INTERVAL_MS)));
+
 const restarts = (state: DurableObjectState) =>
   Layer.succeed(Restarts, {
-    whileRunning: Clock.currentTimeMillis.pipe(
-      Effect.flatMap((now) => wakeBy(state, now + WAKE_INTERVAL_MS)),
-    ),
+    whileRunning: restartsEffect(state),
     continuesRunning: false,
   });
 
@@ -163,7 +140,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
             builtInsSource(state, env, builtIns),
             Files.chatDisks(env.FILES, name),
             Files.blobs(env.ATTACHMENTS),
-            ownApi(own),
+            layerHandler((request) => own.handler!(request)),
             restarts(state),
             wakeups(state),
           ),
@@ -174,9 +151,20 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
       ),
       scope,
     );
+    const random = Context.get(services, Crypto.Crypto);
     const app = yield* HttpRouter.toHttpEffect(Layer.merge(Instance.ApiRoutes, upgrade)).pipe(
       Effect.map(Effect.provideContext(services)),
       Effect.provideContext(services),
+      Effect.provideService(BenchmarkSandbox, {
+        wakeWhileRunning: restartsEffect(state),
+        execute: (job) =>
+          Effect.gen(function* () {
+            const id = yield* random.randomUUIDv4().pipe(Effect.orDie);
+            return yield* Effect.promise(() =>
+              env.INSTANCE.getByName(`${BenchmarkInstance.INSTANCE_PREFIX}${id}`).benchmark(job),
+            );
+          }),
+      }),
       Scope.provide(scope),
     );
     // Applied only once the instance started with them.
@@ -191,7 +179,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
 /** One T45 instance: its database, live watches and background work, behind its API. */
 export class InstanceObject extends DurableObject<Env> {
   private readonly own: { handler?: Handler } = {};
-  private services: Context.Context<ChatRepository | Schedules> | undefined;
+  private services: Context.Context<ChatRepository | Schedules | BenchmarkRepository> | undefined;
 
   private started: Promise<void> | undefined;
 
@@ -230,16 +218,39 @@ export class InstanceObject extends DurableObject<Env> {
       Effect.gen(function* () {
         const nextRun = yield* (yield* Schedules).runDue;
         const running = yield* (yield* ChatRepository).owed;
+        const isBenchmarkRunning = yield* (yield* BenchmarkRepository).hasRunning;
         const now = yield* Clock.currentTimeMillis;
         const wakes = [
           ...(nextRun === null ? [] : [DateTime.toEpochMillis(nextRun)]),
-          ...(running.length > 0 ? [now + WAKE_INTERVAL_MS] : []),
+          ...(running.length > 0 || isBenchmarkRunning ? [now + WAKE_INTERVAL_MS] : []),
         ];
         yield* Effect.logDebug("Woke on the alarm", { running: running.length, nextRun });
         if (wakes.length > 0)
           yield* Effect.promise(() => state.storage.setAlarm(Math.min(...wakes)));
       }).pipe(Effect.provideContext(this.services!)),
     );
+  }
+
+  /** A private Durable Object RPC, invoked only for a fresh attempt. */
+  async benchmark(job: typeof SandboxJob.Encoded) {
+    if (!this.ctx.id.name?.startsWith(BenchmarkInstance.INSTANCE_PREFIX))
+      throw new Error("Benchmark attempts require a disposable instance.");
+    try {
+      return await Effect.runPromise(
+        BenchmarkInstance.execute(job, Sqlite.layer(this.ctx.storage), () => Effect.void).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              FetchHttpClient.layer,
+              NodeCrypto.layer,
+              Path.layer,
+              ConfigProvider.layer(configOf(this.env, this.ctx.id.name)),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      await this.ctx.storage.deleteAll();
+    }
   }
 
   /** One step of filling this instance's database from another's; it starts once activated. */

@@ -54,6 +54,7 @@ export interface MessageRow {
 }
 
 const decodeOrigin = Schema.decodeUnknownEffect(Schema.fromJsonString(ChatOrigin));
+const decodeTranscriptMessage = Schema.decodeEffect(Schema.fromJsonString(SessionMessage.Info));
 const encodeTrigger = Schema.encodeSync(Schema.fromJsonString(Trigger));
 const AutomatedRow = Schema.Struct({
   origin: Schema.fromJsonString(AutomationOrigin),
@@ -245,6 +246,25 @@ const make = Effect.gen(function* () {
         Effect.orDie,
       ),
     origins,
+    measurement: (chatId: ChatId) =>
+      sql<{ readonly cost: number }>`SELECT ${sql.literal(sumMessages("cost"))} AS cost
+        FROM chat_messages m WHERE m.chat_id = ${chatId}`.pipe(
+        Effect.map(([row]) => row?.cost ?? 0),
+        Effect.orDie,
+      ),
+    transcript: (chatId: ChatId) =>
+      sql<{
+        readonly json: string;
+        readonly sessionId: string;
+      }>`SELECT json, session_id AS "sessionId"
+        FROM chat_messages WHERE chat_id = ${chatId} ORDER BY rowid`.pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(rows, ({ json, sessionId }) =>
+            decodeTranscriptMessage(json).pipe(Effect.map((message) => ({ sessionId, message }))),
+          ),
+        ),
+        Effect.orDie,
+      ),
     insert: (row: {
       readonly id: ChatId;
       readonly agentId: Agent["id"];

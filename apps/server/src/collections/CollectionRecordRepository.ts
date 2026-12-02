@@ -73,6 +73,7 @@ export class CollectionRecordRepository extends Context.Service<
   CollectionRecordRepository,
   {
     readonly get: (collectionId: string, key: string) => Effect.Effect<CollectionRecord | null>;
+    readonly keys: (collectionId: string) => Effect.Effect<ReadonlyArray<string>>;
     readonly listByKeys: (
       collectionId: string,
       keys: ReadonlyArray<string>,
@@ -406,6 +407,12 @@ export const layer = Layer.effect(
 
     return CollectionRecordRepository.of({
       transaction,
+      keys: (collectionId) =>
+        sql<{ readonly key: string }>`SELECT key FROM collection_records
+          WHERE collection_id = ${collectionId} ORDER BY key`.pipe(
+          Effect.map((rows) => rows.map(({ key }) => key)),
+          Effect.orDie,
+        ),
       listByKeys: (collectionId, keys) =>
         keys.length === 0
           ? Effect.succeed([])

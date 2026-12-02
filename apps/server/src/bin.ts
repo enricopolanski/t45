@@ -11,12 +11,23 @@ import * as Logger from "effect/Logger";
 import * as RcMap from "effect/RcMap";
 import * as References from "effect/References";
 import type * as Types from "effect/Types";
-import { FetchHttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 
 import * as BlobStore from "./attachments/BlobStore.ts";
 import * as BuiltIns from "./BuiltIns.ts";
 import * as ServerConfig from "./config.ts";
 import * as HttpServer from "./http.ts";
+import * as Crypto from "effect/Crypto";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as BenchmarkInstance from "./benchmarks/BenchmarkInstance.ts";
+import { BenchmarkSandbox } from "./benchmarks/BenchmarkSandbox.ts";
 import * as ChatDisks from "./chats/ChatDisks.ts";
 import * as Restarts from "./chats/Restarts.ts";
 import * as Schedules from "./automations/Schedules.ts";
@@ -42,6 +53,57 @@ const InstanceDependencies = Schedules.layerNodeChecks.pipe(
       Schedules.layerWakeupsNode,
     ),
   ),
+);
+
+const benchmarkInstances = new Map<string, BenchmarkInstance.Handler>();
+
+const Benchmarks = Layer.effect(
+  BenchmarkSandbox,
+  Effect.gen(function* () {
+    const crypto = yield* Crypto.Crypto;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const context = yield* Effect.context<
+      Crypto.Crypto | FileSystem.FileSystem | Path.Path | HttpClient.HttpClient
+    >();
+    return BenchmarkSandbox.of({
+      wakeWhileRunning: Effect.void,
+      execute: (job) =>
+        Effect.gen(function* () {
+          const id = `${BenchmarkInstance.INSTANCE_PREFIX}${yield* crypto.randomUUIDv4().pipe(Effect.orDie)}`;
+          const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t45-benchmark-" });
+          return yield* BenchmarkInstance.execute(
+            job,
+            SqlitePersistence.layerFromPath(path.join(directory, "state.sqlite")),
+            (handler) =>
+              Effect.acquireRelease(
+                Effect.sync(() => benchmarkInstances.set(id, handler)),
+                () => Effect.sync(() => benchmarkInstances.delete(id)),
+              ).pipe(Effect.asVoid),
+          ).pipe(
+            Effect.provide(
+              ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ TOOL_INSTANCE: id }), {
+                asPrimary: true,
+              }),
+            ),
+          );
+        }).pipe(Effect.scoped, Effect.provideContext(context), Effect.orDie),
+    });
+  }),
+);
+
+const benchmarkRouting = HttpRouter.middleware(
+  (httpEffect) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const id = request.headers["x-instance-id"];
+      if (id?.startsWith(BenchmarkInstance.INSTANCE_PREFIX) !== true) return yield* httpEffect;
+      const handle = benchmarkInstances.get(id);
+      if (handle === undefined) return HttpServerResponse.empty({ status: 404 });
+      const web = yield* HttpServerRequest.toWeb(request);
+      return HttpServerResponse.fromWeb(yield* Effect.promise(() => handle(web)));
+    }),
+  { global: true },
 );
 
 const Routes = Layer.merge(Instance.ApiRoutes, HttpServer.clientLayer);
@@ -76,7 +138,8 @@ const makeInstanceMiddleware = Effect.gen(function* () {
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const instanceId = request.headers["x-instance-id"];
-      if (instanceId === undefined) return yield* defaultInstance;
+      if (instanceId === undefined || instanceId.startsWith(BenchmarkInstance.INSTANCE_PREFIX))
+        return yield* defaultInstance;
       if (/^[\w-]{1,128}$/u.test(instanceId)) {
         return yield* Effect.flatten(RcMap.get(instances, instanceId));
       }
@@ -96,7 +159,10 @@ const Server = Layer.unwrap(
         const environment = yield* ServerConfig.environment;
         const InstanceMiddleware = HttpRouter.middleware(makeInstanceMiddleware, { global: true });
         return HttpRouter.serve(
-          environment._tag === "development" ? Layer.merge(Routes, InstanceMiddleware) : Routes,
+          Layer.merge(
+            benchmarkRouting,
+            environment._tag === "development" ? Layer.merge(Routes, InstanceMiddleware) : Routes,
+          ),
           { disableLogger: !logRequests },
         );
       }),
@@ -110,6 +176,7 @@ const Server = Layer.unwrap(
         }),
       ),
       Layer.provideMerge(InstanceDependencies),
+      Layer.provideMerge(Benchmarks),
       Layer.provide(Logger.layer([Logger.consolePretty()])),
       Layer.provide(Layer.succeed(References.MinimumLogLevel, logLevel)),
       Layer.provide(Layer.succeed(HttpRouter.RouterConfig, { maxParamLength: 512 })),

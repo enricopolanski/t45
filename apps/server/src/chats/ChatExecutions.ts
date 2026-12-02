@@ -68,7 +68,12 @@ interface Owner {
  * the disk the last finished execution left, and inputs missing from that disk. Stored messages
  * and sessions are retained when execution stops or fails.
  */
-export const make = Effect.gen(function* () {
+export interface ExecutionModel {
+  readonly model: string;
+  readonly key: Redacted.Redacted<string>;
+}
+
+export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
   const crypto = yield* Crypto.Crypto;
   const serverUrl = yield* ServerConfig.serverUrl;
@@ -194,7 +199,13 @@ export const make = Effect.gen(function* () {
   const requestOf = (chat: Chat, token: string) =>
     Effect.gen(function* () {
       const agent = (yield* agents.get(chat.agentId))!;
-      const { model, key } = yield* runKeyFor(agent);
+      const { model, key } =
+        executionModel !== undefined
+          ? {
+              model: executionModel.model,
+              key: { secret: executionModel.key, name: null },
+            }
+          : yield* runKeyFor(agent);
       const origin = yield* repository.origins.get(chat.id);
       const inputs = yield* repository.executionInputs(chat.id);
       const selected = [...(yield* capabilities.listForAgent(agent.id))];
@@ -350,7 +361,11 @@ export const make = Effect.gen(function* () {
                   message.error !== undefined &&
                   isKeyRefusal(message.error),
               );
-              if (refusal?.type === "assistant" && refusal.error !== undefined) {
+              if (
+                keyName !== null &&
+                refusal?.type === "assistant" &&
+                refusal.error !== undefined
+              ) {
                 isKeyRefused = true;
                 yield* refuseKey(
                   collectionRecords,
@@ -393,6 +408,10 @@ export const make = Effect.gen(function* () {
         }
       };
       yield* runner.execute(request).pipe(Stream.runForEach(handle));
+      if (executionModel !== undefined && (yield* repository.get(chatId))?.status === "running")
+        return yield* new ExecutionFailed({
+          reason: "The runner ended without finishing its execution.",
+        });
     }).pipe(
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterruptsOnly(cause),
