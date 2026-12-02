@@ -24,7 +24,6 @@ const BenchmarkInventory = Schema.Struct({
     Schema.Struct({
       id: StringId,
       title: Schema.String,
-      description: Schema.String,
       automationId: Schema.NullOr(AutomationId),
       cases: Schema.Array(
         Schema.Struct({
@@ -83,12 +82,7 @@ export const Benchmarks = RpcGroup.make(
     error: Refused,
   }),
   Rpc.make("update", {
-    payload: {
-      taskId: StringId,
-      title: Title,
-      description: Schema.String,
-      automationId: AutomationId,
-    },
+    payload: { taskId: StringId, automationId: AutomationId },
     error: Refused,
   }),
   Rpc.make("delete", { payload: { taskId: StringId }, error: Refused }),

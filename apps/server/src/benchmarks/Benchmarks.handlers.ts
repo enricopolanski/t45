@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 import { AgentRepository } from "../agents/AgentRepository.ts";
 import { apiKeys } from "../agents/ApiKeys.ts";
 import { SkillRepository } from "../agents/SkillRepository.ts";
@@ -52,6 +53,8 @@ const encodeJob = Schema.encodeSync(SandboxJob);
 const decodeResult = Schema.decodeUnknownSync(SandboxResult);
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const rubricOf = (task: BenchmarkTask) => encodeJson(task.rubric ?? null);
+const titleOf = (task: BenchmarkTask, automationTitle: string | undefined) =>
+  automationTitle ?? task.title ?? "Benchmark";
 const distinct = (ids: ReadonlyArray<string>) => ids.length === new Set(ids).size;
 const failed = (failure: string): SandboxResult => ({
   measurement: { model: null, cost: 0, elapsedMs: 0, failure },
@@ -137,22 +140,22 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
     return Benchmarks.of({
       "benchmarks.create": ({ automationId }) =>
         Effect.gen(function* () {
-          const automation = yield* loadAutomation(automationId);
+          yield* loadAutomation(automationId);
           const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
-          yield* repository.insertTask({ id, title: automation.title, automationId, cases: [] });
+          yield* repository.insertTask({ id, automationId, cases: [] });
           return id;
         }),
-      "benchmarks.update": ({ taskId, ...details }) =>
+      "benchmarks.update": ({ taskId, automationId }) =>
         Effect.gen(function* () {
           const task = yield* loadTask(taskId);
           if (
             task.cases.length > 0 &&
             task.automationId !== undefined &&
-            task.automationId !== details.automationId
+            task.automationId !== automationId
           )
             return yield* refuse("Cases belong to the automation they were created for.");
-          yield* loadAutomation(details.automationId);
-          yield* repository.updateTask({ ...task, ...details });
+          yield* loadAutomation(automationId);
+          yield* repository.updateTask({ ...Struct.omit(task, ["title"]), automationId });
         }).pipe(repository.transaction),
       "benchmarks.delete": ({ taskId }) => repository.remove(taskId),
       "benchmarks.caseSource": ({ taskId, chatId }) =>
@@ -242,12 +245,23 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           const tasks = yield* repository.listTasks;
           const targets = yield* automations.list;
           const names = new Map(targets.map((automation) => [automation.id, automation.title]));
+          const archivedIds = new Set(
+            tasks.flatMap(({ task }) =>
+              task.automationId !== undefined && !names.has(task.automationId)
+                ? [task.automationId]
+                : [],
+            ),
+          );
+          for (const { id, title } of yield* automations.listByIds([...archivedIds]))
+            names.set(id, title);
           return {
             automations: targets.map(({ id, title, agentId }) => ({ id, title, agentId })),
             tasks: tasks.map(({ task, grader }) => ({
               id: task.id,
-              title: task.title,
-              description: task.description ?? "",
+              title: titleOf(
+                task,
+                task.automationId === undefined ? undefined : names.get(task.automationId),
+              ),
               automationId: task.automationId ?? null,
               cases: task.cases.map((example) => ({
                 id: example.id,
@@ -334,10 +348,13 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             if (choice !== null) keys.set(model, (yield* Random.choice(choice.keys)).secret);
           }
           const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+          const [target] = yield* automations.listByIds(
+            task.automationId === undefined ? [] : [task.automationId],
+          );
           const comparison = {
             id,
             taskId,
-            taskTitle: task.title,
+            taskTitle: titleOf(task, target?.title),
             mode,
             startedAt: yield* DateTime.now,
             status: "running",

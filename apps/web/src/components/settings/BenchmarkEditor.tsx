@@ -8,9 +8,7 @@ import { apiQuery, useApiQuery } from "../../state/rpc";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
-import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Textarea } from "../ui/textarea";
 import { BackLink } from "../work/WorkFrame";
 import { PageContent } from "../PageContent";
 
@@ -78,15 +76,13 @@ function BenchmarkForm({
 }) {
   const t = useTranslation();
   const navigate = useNavigate();
-  const [title, setTitle] = useState(task?.title ?? "");
-  const [description, setDescription] = useState(task?.description ?? "");
   const [automationId, setAutomationId] = useState(task?.automationId ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const options = automations.map(({ id, title }) => ({ value: id, label: title }));
   const isLocked = Boolean(task?.automationId && task.cases.length > 0);
   const hasAvailableTarget = automations.some(({ id }) => id === automationId);
-  const canSave = !busy && (task === undefined || title.trim() !== "") && hasAvailableTarget;
+  const canSave = !busy && !isLocked && hasAvailableTarget;
   const save = async () => {
     if (!canSave || automationId === null) return;
     setBusy(true);
@@ -94,13 +90,7 @@ function BenchmarkForm({
     try {
       const taskId =
         task === undefined ? await api("benchmarks.create", { automationId }) : task.id;
-      if (task !== undefined)
-        await api("benchmarks.update", {
-          taskId,
-          title: title.trim(),
-          description: description.trim(),
-          automationId,
-        });
+      if (task !== undefined) await api("benchmarks.update", { taskId, automationId });
       onSaved();
       void navigate({ to: benchmarksPath, search: { taskId } });
     } catch (failure) {
@@ -118,27 +108,6 @@ function BenchmarkForm({
       }}
     >
       <Fieldset disabled={busy}>
-        {task !== undefined && (
-          <>
-            <Field label={t("Name")}>
-              <Input
-                required
-                maxLength={200}
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-              />
-            </Field>
-            <Field
-              label={t("Description")}
-              description={t("Describe what this benchmark should measure.")}
-            >
-              <Textarea
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-              />
-            </Field>
-          </>
-        )}
         <Field label={t("Target automation")}>
           <Select
             items={options}

@@ -11,7 +11,6 @@ export const it = {
   "Automation run": "Esecuzione dell’automazione",
   "Automation run history": "Cronologia delle esecuzioni",
   "Automation unavailable.": "Automazione non disponibile.",
-  "Automation: {0}": "Automazione: {0}",
   "Benchmark unavailable.": "Benchmark non disponibile.",
   "Case source": "Origine del caso",
   "Check result in": "Verifica il risultato in",
@@ -24,7 +23,6 @@ export const it = {
   "Create benchmark": "Crea benchmark",
   "Describe what the expected output means. The agent does not see this description or the expected values.":
     "Descrivi il risultato atteso. L’agente non vede questa descrizione né i valori attesi.",
-  "Describe what this benchmark should measure.": "Descrivi cosa deve misurare questo benchmark.",
   "Edit benchmark": "Modifica benchmark",
   "Expected output": "Output atteso",
   "Expected value": "Valore atteso",

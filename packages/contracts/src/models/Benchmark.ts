@@ -108,8 +108,8 @@ export type BenchmarkCase = typeof BenchmarkCase.Type;
 
 export const BenchmarkTask = Schema.Struct({
   id: StringId,
-  title: Title,
-  description: Schema.optionalKey(Schema.String),
+  /** Previous drafts can have a title without a target automation. */
+  title: Schema.optionalKey(Title),
   automationId: Schema.optionalKey(AutomationId),
   // A new benchmark starts as a draft with no cases.
   cases: Schema.Array(BenchmarkCase),

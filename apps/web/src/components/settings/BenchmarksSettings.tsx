@@ -96,14 +96,6 @@ export function BenchmarksSettings({
           <header className="mb-4 flex flex-wrap items-start gap-2">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
-              {target && (
-                <p className="text-sm text-muted-foreground">
-                  {t("Automation: {0}", target.title)}
-                </p>
-              )}
-              {task?.description && (
-                <p className="mt-1 max-w-prose whitespace-pre-wrap text-sm">{task.description}</p>
-              )}
               {task && (
                 <p className="text-sm text-muted-foreground">
                   {task.cases.length === 0
@@ -123,14 +115,16 @@ export function BenchmarksSettings({
             </div>
             {task && (
               <>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  render={<Link to={benchmarksPath} search={{ view: "edit", taskId: task.id }} />}
-                >
-                  <PencilIcon aria-hidden />
-                  {t("Edit benchmark")}
-                </Button>
+                {(task.automationId === null || task.cases.length === 0) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    render={<Link to={benchmarksPath} search={{ view: "edit", taskId: task.id }} />}
+                  >
+                    <PencilIcon aria-hidden />
+                    {t("Edit benchmark")}
+                  </Button>
+                )}
                 <DeleteBenchmarkButton
                   key={task.id}
                   taskId={task.id}

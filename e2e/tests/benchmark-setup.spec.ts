@@ -28,6 +28,11 @@ test("sets up, runs, and deletes an automation benchmark", async ({ signIn }) =>
     prompt: "Read the quote and report the unit price.",
     agentId: agent.id,
   });
+  await rpc(page, "automations.create", {
+    title: "Initial target",
+    prompt: "Read a quote.",
+    agentId: agent.id,
+  });
   await rpc(page, "automations.runNow", { id: automation.id });
 
   // A fresh instance has no provider key. Wait for the run's change feed to report it ended.
@@ -45,13 +50,19 @@ test("sets up, runs, and deletes an automation benchmark", async ({ signIn }) =>
   const create = page.getByRole("button", { name: "Create benchmark" });
   await expect(create).toBeDisabled();
   await page.getByRole("combobox", { name: "Target automation" }).click();
-  await page.getByRole("option", { name: "Extract unit price", exact: true }).click();
+  await page.getByRole("option", { name: "Initial target", exact: true }).click();
   await expect(create).toBeEnabled();
   await create.click();
+  await expect(page.getByRole("heading", { name: "Initial target", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Edit benchmark", exact: true }).click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Description", { exact: true })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "Target automation" }).click();
+  await page.getByRole("option", { name: "Extract unit price", exact: true }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Extract unit price", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText("Automation: Extract unit price")).toBeVisible();
   await expect(
     page
       .getByRole("navigation", { name: "Benchmarks" })
