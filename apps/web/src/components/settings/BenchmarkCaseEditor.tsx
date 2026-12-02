@@ -398,7 +398,7 @@ function OutputEditor({
     { value: "json", label: t("Object or list") },
   ] satisfies ReadonlyArray<{ value: ValueType; label: string }>;
   return (
-    <div className="relative grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+    <div className="relative grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
       {stepFields.length > 0 && (
         <Field label={t("Check result in")}>
           <Select<OutputRow["source"]>
@@ -407,7 +407,7 @@ function OutputEditor({
               if (value !== null) onChange({ source: value, fieldId: "" });
             }}
           >
-            <SelectTrigger size="sm">
+            <SelectTrigger size="sm" className="min-w-0">
               <SelectValue />
             </SelectTrigger>
             <SelectPopup>
@@ -417,7 +417,10 @@ function OutputEditor({
           </Select>
         </Field>
       )}
-      <Field label={row.source === "answer" ? t("Field key") : t("Workflow step field")}>
+      <Field
+        label={row.source === "answer" ? t("Field key") : t("Workflow step field")}
+        className="sm:col-start-2 sm:row-start-1"
+      >
         {row.source === "answer" ? (
           <Input
             size="sm"
@@ -445,7 +448,7 @@ function OutputEditor({
           </Select>
         )}
       </Field>
-      <Field label={t("Value type")}>
+      <Field label={t("Value type")} className="sm:col-start-1">
         <Select<ValueType>
           items={types}
           value={row.type}
@@ -453,7 +456,7 @@ function OutputEditor({
             if (type !== null) onChange({ type, value: "" });
           }}
         >
-          <SelectTrigger size="sm">
+          <SelectTrigger size="sm" className="min-w-0">
             <SelectValue />
           </SelectTrigger>
           <SelectPopup>
@@ -466,7 +469,7 @@ function OutputEditor({
         </Select>
       </Field>
       {row.type !== "null" && (
-        <Field label={t("Expected value")}>
+        <Field label={t("Expected value")} className="sm:col-start-2 sm:row-start-2">
           {row.type === "boolean" ? (
             <Select
               value={row.value || null}
@@ -504,7 +507,7 @@ function OutputEditor({
           variant="ghost"
           aria-label={t("Remove output field")}
           onClick={onRemove}
-          className="justify-self-start"
+          className="col-span-full justify-self-start"
         >
           <Trash2Icon aria-hidden />
         </Button>
