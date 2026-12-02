@@ -26,7 +26,6 @@ const GraderCandidates = Schema.fromJsonString(
 );
 
 const encodeStartedAt = Schema.encodeSync(BenchmarkRun.fields.startedAt);
-const encodeTask = Schema.encodeSync(TaskJson);
 const decodeTask = Schema.decodeUnknownSync(TaskJson);
 const encodeComparison = Schema.encodeSync(ComparisonJson);
 const decodeComparison = Schema.decodeUnknownSync(ComparisonJson);
@@ -45,9 +44,10 @@ const make = Effect.gen(function* () {
     Effect.orDie,
   );
 
+  // A grader selection could have persisted one of the retired built-in tasks.
   const getTask = (id: string) =>
     sql<{ definition: string; grader: string | null }>`SELECT definition, grader
-      FROM benchmark_tasks WHERE id = ${id}`.pipe(
+      FROM benchmark_tasks WHERE id = ${id} AND id NOT IN ('unit-price', 'review-a-average')`.pipe(
       Effect.map(([row]) =>
         row === undefined
           ? null
@@ -101,13 +101,6 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => rows.filter((row) => row !== null)),
       Effect.orDie,
     ),
-    saveTask: (task: BenchmarkTask, clearGrader: boolean) =>
-      sql`INSERT INTO benchmark_tasks (id, definition) VALUES (${task.id}, ${encodeTask(task)})
-        ON CONFLICT (id) DO UPDATE SET definition = excluded.definition,
-          grader = CASE WHEN ${clearGrader} THEN NULL ELSE grader END`.pipe(
-        Effect.asVoid,
-        Effect.orDie,
-      ),
     setGrader: (taskId: string, grader: typeof Pinned.Type) =>
       sql`UPDATE benchmark_tasks SET grader = ${encodePinned(grader)}
         WHERE id = ${taskId}`.pipe(Effect.asVoid, Effect.orDie),

@@ -1,11 +1,9 @@
 import { useTranslation } from "~/i18n/locale";
 import { canUse } from "@t45/contracts/models/Agent";
-import { BenchmarkTask, type Mode } from "@t45/contracts/models/Benchmark";
-import * as Schema from "effect/Schema";
-import { UploadIcon } from "lucide-react";
+import type { Mode } from "@t45/contracts/models/Benchmark";
 import { useId, useState } from "react";
 
-import { describeFailure, errorMessage } from "../../lib/failures";
+import { describeFailure } from "../../lib/failures";
 import { api, type ApiSuccess } from "../../rpc/api";
 import { agentsList } from "../../state/agents";
 import { apiQuery, useApiQuery } from "../../state/rpc";
@@ -14,7 +12,6 @@ import { Button } from "../ui/button";
 import {
   Dialog,
   DialogClose,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogPanel,
@@ -23,13 +20,11 @@ import {
 } from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
-import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
 type Tasks = ApiSuccess<"benchmarks.inventory">["tasks"];
 const ALL_CASES = "all";
 const modelsQuery = apiQuery("agents.listModels")(undefined);
-const readTask = Schema.decodeUnknownSync(Schema.fromJsonString(BenchmarkTask));
 
 export function RunBenchmarkDialog({
   tasks,
@@ -285,88 +280,5 @@ function BenchmarkChoices({
         </SelectPopup>
       </Select>
     </Field>
-  );
-}
-
-export function ImportBenchmarkDialog({
-  onClose,
-  onImported,
-}: {
-  readonly onClose: () => void;
-  readonly onImported: (taskId: string) => void;
-}) {
-  const t = useTranslation();
-  const [file, setFile] = useState<File | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const formId = useId();
-  const save = async () => {
-    if (file === null || saving) return;
-    setError(null);
-    setSaving(true);
-    try {
-      let task;
-      try {
-        task = readTask(await file.text());
-      } catch (failure) {
-        setError(errorMessage(failure, t("Invalid benchmark task.")));
-        return;
-      }
-      await api("benchmarks.saveTask", task);
-      onImported(task.id);
-    } catch (failure) {
-      setError(describeFailure(failure));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !saving) onClose();
-      }}
-    >
-      <DialogPopup>
-        <DialogHeader>
-          <DialogTitle>{t("Import a benchmark task")}</DialogTitle>
-          <DialogDescription>
-            {t("Choose a JSON file with the task and its cases.")}
-          </DialogDescription>
-        </DialogHeader>
-        <DialogPanel>
-          <form
-            id={formId}
-            onSubmit={(event) => {
-              event.preventDefault();
-              void save();
-            }}
-          >
-            <Fieldset disabled={saving}>
-              <Field label={t("Task definition (JSON)")}>
-                <Input
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={(event) => {
-                    setFile(event.target.files?.[0] ?? null);
-                    setError(null);
-                  }}
-                />
-              </Field>
-              {error !== null && <ErrorText text={error} />}
-            </Fieldset>
-          </form>
-        </DialogPanel>
-        <DialogFooter>
-          <DialogClose render={<Button size="sm" variant="outline" disabled={saving} />}>
-            {t("Cancel")}
-          </DialogClose>
-          <Button size="sm" type="submit" form={formId} disabled={file === null || saving}>
-            <UploadIcon aria-hidden />
-            {t("Import task")}
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
   );
 }

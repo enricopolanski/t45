@@ -7,7 +7,6 @@ import {
   FlaskConicalIcon,
   HistoryIcon,
   PlusIcon,
-  UploadIcon,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -18,7 +17,7 @@ import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
-import { ImportBenchmarkDialog, RunBenchmarkDialog } from "./BenchmarkDialogs";
+import { RunBenchmarkDialog } from "./BenchmarkDialogs";
 import { BenchmarkResults, BenchmarkStatus } from "./BenchmarkResults";
 
 const inventoryQuery = apiQuery("benchmarks.inventory")(undefined);
@@ -32,7 +31,7 @@ export function BenchmarksSettings() {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"import" | "run" | null>(null);
+  const [isRunDialogOpen, setRunDialogOpen] = useState(false);
   const tasks = inventory.data?.tasks ?? [];
   const task = tasks.find(({ id }) => id === taskId);
   const run = runs.data?.find(({ id }) => id === runId);
@@ -83,10 +82,6 @@ export function BenchmarksSettings() {
               <span className="min-w-0 wrap-anywhere">{title}</span>
             </AutomationNavButton>
           ))}
-          <Button size="sm" variant="outline" className="mt-3" onClick={() => setDialog("import")}>
-            <UploadIcon aria-hidden />
-            {t("Import task")}
-          </Button>
         </>
       }
     >
@@ -120,13 +115,8 @@ export function BenchmarksSettings() {
                 </p>
               )}
             </div>
-            {!isEmpty && (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={tasks.length === 0}
-                onClick={() => setDialog("run")}
-              >
+            {!isEmpty && tasks.length > 0 && (
+              <Button size="sm" variant="outline" onClick={() => setRunDialogOpen(true)}>
                 <PlusIcon aria-hidden />
                 {t("New benchmark")}
               </Button>
@@ -136,6 +126,12 @@ export function BenchmarksSettings() {
             <ErrorText text={runs.error} />
           ) : runs.data === null || runId !== null ? (
             <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
+          ) : inventory.data === null && isEmpty ? (
+            !inventory.error && <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
+          ) : isEmpty && tasks.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              {t("No benchmark tasks are configured.")}
+            </p>
           ) : isEmpty ? (
             <section className="flex flex-col items-start gap-3 rounded-xl border bg-card p-4">
               <div className="flex flex-col gap-1">
@@ -144,7 +140,7 @@ export function BenchmarksSettings() {
                   {t("Choose a task, then pick the agents and model settings to compare.")}
                 </p>
               </div>
-              <Button size="sm" disabled={tasks.length === 0} onClick={() => setDialog("run")}>
+              <Button size="sm" onClick={() => setRunDialogOpen(true)}>
                 <PlusIcon aria-hidden />
                 {t("New benchmark")}
               </Button>
@@ -166,25 +162,15 @@ export function BenchmarksSettings() {
           )}
         </>
       )}
-      {dialog === "run" && (
+      {isRunDialogOpen && (
         <RunBenchmarkDialog
           tasks={tasks}
           initialTaskId={taskId}
-          onClose={() => setDialog(null)}
+          onClose={() => setRunDialogOpen(false)}
           onStarted={(id, selectedTaskId) => {
             showTask(selectedTaskId);
             setRunId(id);
-            setDialog(null);
-          }}
-        />
-      )}
-      {dialog === "import" && (
-        <ImportBenchmarkDialog
-          onClose={() => setDialog(null)}
-          onImported={(id) => {
-            inventory.refresh();
-            showTask(id);
-            setDialog(null);
+            setRunDialogOpen(false);
           }}
         />
       )}

@@ -28,7 +28,6 @@ import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
-import { examples } from "./BenchmarkExamples.ts";
 import { gradingPrompt, parseVerdicts } from "./BenchmarkGrading.ts";
 import { BenchmarkRepository } from "./BenchmarkRepository.ts";
 import {
@@ -63,15 +62,6 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
     const chats = yield* ChatRepository;
     const crypto = yield* Crypto.Crypto;
     const scope = yield* Effect.scope;
-
-    const getTask = (id: string) =>
-      repository.getTask(id).pipe(
-        Effect.map((stored) => {
-          if (stored !== null) return stored;
-          const task = examples.find((task) => task.id === id);
-          return task === undefined ? null : { task, grader: null };
-        }),
-      );
 
     const loadConfiguration = Effect.fnUntraced(function* (id: string, userId: string) {
       const agent = yield* agents.get(id);
@@ -124,13 +114,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
     return Benchmarks.of({
       "benchmarks.inventory": () =>
         Effect.gen(function* () {
-          const saved = yield* repository.listTasks;
-          const tasks = [
-            ...saved,
-            ...examples
-              .filter(({ id }) => !saved.some(({ task }) => task.id === id))
-              .map((task) => ({ task, grader: null })),
-          ];
+          const tasks = yield* repository.listTasks;
           const mapped = new Map(
             tasks.flatMap(({ task }) =>
               task.cases.flatMap((example) =>
@@ -167,30 +151,6 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
         }),
       "benchmarks.watchRuns": () => repository.watch,
       "benchmarks.transcript": repository.transcript,
-      "benchmarks.saveTask": (task) =>
-        Effect.gen(function* () {
-          if (!distinct(task.cases.map(({ id }) => id)))
-            return yield* refuse("Give every case a distinct ID.");
-          const rubric = task.rubric;
-          if (
-            rubric !== undefined &&
-            (!distinct(rubric.criteria.map(({ id }) => id)) ||
-              !distinct(rubric.samples.map(({ id }) => id)) ||
-              rubric.samples.some(
-                ({ labels }) =>
-                  Object.keys(labels).length !== rubric.criteria.length ||
-                  rubric.criteria.some(({ id }) => !Object.hasOwn(labels, id)),
-              ))
-          )
-            return yield* refuse(
-              "Use distinct criterion and sample IDs. Label every criterion in each sample.",
-            );
-          const prior = yield* getTask(task.id);
-          yield* repository.saveTask(
-            task,
-            prior === null || rubricOf(prior.task) !== rubricOf(task),
-          );
-        }).pipe(repository.transaction),
       "benchmarks.pinGrader": ({ runId, agentId, model }) =>
         Effect.gen(function* () {
           const graders = yield* repository.loadGraders(runId);
@@ -203,17 +163,15 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             return yield* refuse(
               "Choose a grader that finished scoring every sample in its comparison.",
             );
-          const task = yield* getTask(graders.run.taskId);
+          const task = yield* repository.getTask(graders.run.taskId);
           if (task === null || rubricOf(task.task) !== graders.rubric)
             return yield* refuse("The rubric has changed. Benchmark its graders again.");
-          if ((yield* repository.getTask(task.task.id)) === null)
-            yield* repository.saveTask(task.task, false);
           yield* repository.setGrader(task.task.id, { configuration, model });
         }).pipe(repository.transaction),
       "benchmarks.start": ({ taskId, mode, caseIds, agentIds, models }) =>
         Effect.gen(function* () {
           if (sandbox._tag === "None") return yield* refuse("The benchmark runner is unavailable.");
-          const stored = yield* getTask(taskId);
+          const stored = yield* repository.getTask(taskId);
           if (stored === null) return yield* refuse("This benchmark task is unavailable.");
           const { task, grader } = stored;
           const rubric = task.rubric;

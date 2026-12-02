@@ -2,20 +2,17 @@ import type { Message } from "./de";
 
 export const it = {
   "New benchmark": "Nuovo benchmark",
+  "No benchmark tasks are configured.": "Nessuna attività di benchmark configurata.",
   "No benchmark runs yet.": "Nessuna esecuzione di benchmark.",
   "Choose a task, then pick the agents and model settings to compare.":
     "Scegli un’attività, poi seleziona gli agenti e le impostazioni dei modelli da confrontare.",
   "All benchmarks": "Tutti i benchmark",
   "Benchmark tasks": "Attività di benchmark",
   "Benchmark comparisons": "Confronti del benchmark",
-  "Import task": "Importa attività",
-  "Choose a JSON file with the task and its cases.":
-    "Scegli un file JSON con l’attività e i suoi casi.",
   "Grader pinned": "Valutatore fissato",
   "Could not pin grader": "Impossibile fissare il valutatore",
   Checks: "Verifiche",
   "No messages.": "Nessun messaggio.",
-  "Invalid benchmark task.": "Attività di benchmark non valida.",
   "Benchmark task": "Attività di benchmark",
   Graders: "Valutatori",
   "Benchmark cases": "Casi del benchmark",
@@ -29,8 +26,6 @@ export const it = {
   "{0} runs · {1} grading runs": "{0} esecuzioni · {1} valutazioni",
   "Benchmark comparison": "Confronto del benchmark",
   "{0} of {1} attempts recorded": "{0} tentativi registrati su {1}",
-  "Import a benchmark task": "Importa un’attività di benchmark",
-  "Task definition (JSON)": "Definizione dell’attività (JSON)",
   "Historical automation runs": "Esecuzioni precedenti delle automazioni",
   "Reference needed": "Riferimento mancante",
   "{0} correct / {1} incorrect": "{0} corretti / {1} errati",

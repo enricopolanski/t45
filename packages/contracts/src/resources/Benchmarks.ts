@@ -3,7 +3,7 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import { AdminOnly } from "../auth/Authorization.ts";
-import { BenchmarkRun, BenchmarkTask, Mode, Refused } from "../models/Benchmark.ts";
+import { BenchmarkRun, Mode, Refused } from "../models/Benchmark.ts";
 import { ChatId } from "../models/Chat.ts";
 import { RunStatus } from "../models/ChatOrigin.ts";
 import { StringId, TrimmedNonEmptyString } from "../models/primitives.ts";
@@ -61,7 +61,6 @@ export const Benchmarks = RpcGroup.make(
     },
     success: Schema.NullOr(Schema.String),
   }),
-  Rpc.make("saveTask", { payload: BenchmarkTask, error: Refused }),
   Rpc.make("start", { payload: Selection, success: StringId, error: Refused }),
   Rpc.make("pinGrader", {
     payload: { runId: StringId, agentId: StringId, model: Schema.String },
