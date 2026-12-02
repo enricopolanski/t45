@@ -6,7 +6,7 @@ import {
   ChevronRightIcon,
   FlaskConicalIcon,
   HistoryIcon,
-  PlayIcon,
+  PlusIcon,
   UploadIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -37,6 +37,7 @@ export function BenchmarksSettings() {
   const task = tasks.find(({ id }) => id === taskId);
   const run = runs.data?.find(({ id }) => id === runId);
   const visibleRuns = runs.data?.filter((row) => taskId === null || row.taskId === taskId) ?? [];
+  const isEmpty = runs.data !== null && runId === null && visibleRuns.length === 0;
   const title = task?.title ?? t("All benchmarks");
   const showTask = (id: string | null) => {
     setShowHistory(false);
@@ -119,22 +120,35 @@ export function BenchmarksSettings() {
                 </p>
               )}
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={tasks.length === 0}
-              onClick={() => setDialog("run")}
-            >
-              <PlayIcon aria-hidden />
-              {t("Run benchmark")}
-            </Button>
+            {!isEmpty && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={tasks.length === 0}
+                onClick={() => setDialog("run")}
+              >
+                <PlusIcon aria-hidden />
+                {t("New benchmark")}
+              </Button>
+            )}
           </header>
           {runs.error ? (
             <ErrorText text={runs.error} />
           ) : runs.data === null || runId !== null ? (
             <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
-          ) : visibleRuns.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t("No benchmarks yet.")}</p>
+          ) : isEmpty ? (
+            <section className="flex flex-col items-start gap-3 rounded-xl border bg-card p-4">
+              <div className="flex flex-col gap-1">
+                <h3 className="text-sm font-semibold">{t("No benchmark runs yet.")}</h3>
+                <p className="text-sm text-muted-foreground">
+                  {t("Choose a task, then pick the agents and model settings to compare.")}
+                </p>
+              </div>
+              <Button size="sm" disabled={tasks.length === 0} onClick={() => setDialog("run")}>
+                <PlusIcon aria-hidden />
+                {t("New benchmark")}
+              </Button>
+            </section>
           ) : (
             <section
               aria-label={t("Benchmark comparisons")}

@@ -1,4 +1,8 @@
 export const de = {
+  "New benchmark": "Neuer Benchmark",
+  "No benchmark runs yet.": "Noch keine Benchmark-Läufe.",
+  "Choose a task, then pick the agents and model settings to compare.":
+    "Wähle eine Aufgabe und dann die Agenten und Modelleinstellungen für den Vergleich.",
   "All benchmarks": "Alle Benchmarks",
   "Benchmark tasks": "Benchmark-Aufgaben",
   "Benchmark comparisons": "Benchmark-Vergleiche",
@@ -733,7 +737,6 @@ export const de = {
   "No agents yet.": "Archiviert",
   "No automation has run on this item yet.":
     "Für dieses Ticket wurde noch keine Automatisierung ausgeführt.",
-  "No benchmarks yet.": "Noch keine Benchmarks.",
   "No capabilities available.": "Keine Funktionen verfügbar.",
   "No chats yet. Start one with an agent.":
     "Noch keine Chats. Starte einen Chat mit einem Agenten.",

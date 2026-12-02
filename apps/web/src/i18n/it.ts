@@ -1,6 +1,10 @@
 import type { Message } from "./de";
 
 export const it = {
+  "New benchmark": "Nuovo benchmark",
+  "No benchmark runs yet.": "Nessuna esecuzione di benchmark.",
+  "Choose a task, then pick the agents and model settings to compare.":
+    "Scegli un’attività, poi seleziona gli agenti e le impostazioni dei modelli da confrontare.",
   "All benchmarks": "Tutti i benchmark",
   "Benchmark tasks": "Attività di benchmark",
   "Benchmark comparisons": "Confronti del benchmark",
@@ -735,7 +739,6 @@ export const it = {
   "No agents yet.": "Archiviato",
   "No automation has run on this item yet.":
     "Nessuna automazione è stata ancora eseguita su questo ticket.",
-  "No benchmarks yet.": "Ancora nessun benchmark.",
   "No capabilities available.": "Nessuna funzionalità disponibile.",
   "No chats yet. Start one with an agent.": "Ancora nessuna chat. Avviane una con un agente.",
   "No collection is shared with you yet.": "Nessuna collezione è stata ancora condivisa con te.",

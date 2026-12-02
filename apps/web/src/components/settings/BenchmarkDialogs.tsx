@@ -119,7 +119,7 @@ export function RunBenchmarkDialog({
     >
       <DialogPopup className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>{t("Run benchmark")}</DialogTitle>
+          <DialogTitle>{t("New benchmark")}</DialogTitle>
         </DialogHeader>
         <DialogPanel>
           <form
