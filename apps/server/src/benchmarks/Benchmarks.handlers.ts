@@ -239,13 +239,6 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       "benchmarks.inventory": () =>
         Effect.gen(function* () {
           const tasks = yield* repository.listTasks;
-          const mapped = new Map(
-            tasks.flatMap(({ task }) =>
-              task.cases.flatMap((example) =>
-                (example.sourceChats ?? []).map((chatId) => [chatId, example.title] as const),
-              ),
-            ),
-          );
           const targets = yield* automations.list;
           const names = new Map(targets.map((automation) => [automation.id, automation.title]));
           return {
@@ -275,13 +268,10 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             historicalRuns: (yield* chats.origins.listAutomated).map((run) => ({
               chatId: run.chatId,
               automationId: run.trigger.automationId,
-              name: names.get(run.trigger.automationId) ?? run.trigger.automationId,
               title: run.title ?? names.get(run.trigger.automationId) ?? run.trigger.automationId,
               startedAt: run.startedAt,
               status: run.status,
-              stepId: run.trigger.type === "step" ? run.trigger.stepId : null,
               canUseAsCase: run.status !== "running",
-              caseTitle: mapped.get(run.chatId) ?? null,
             })),
           };
         }),

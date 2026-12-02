@@ -110,7 +110,7 @@ export function RunBenchmarkForm({
     >
       <Fieldset disabled={saving}>
         {initialTaskId === null && (
-          <Field label={t("Benchmark task")}>
+          <Field label={t("Benchmark")}>
             <Select
               items={taskOptions}
               value={taskId}

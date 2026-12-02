@@ -39,6 +39,7 @@ test("sets up an automation benchmark and runs an ad-hoc case and a recorded cas
   ).toBeVisible();
   await expect(page.getByRole("img", { name: "Failed" })).toBeVisible();
   await page.goto("/settings/automations/benchmarks");
+  await expect(page.getByRole("button", { name: "Historical automation runs" })).toHaveCount(0);
   await page.getByRole("link", { name: "New benchmark" }).click();
   await expect(page.getByRole("heading", { name: "New benchmark", exact: true })).toBeVisible();
   await expect(page.getByLabel("Name", { exact: true })).toHaveCount(0);
@@ -53,6 +54,11 @@ test("sets up an automation benchmark and runs an ad-hoc case and a recorded cas
     page.getByRole("heading", { name: "Extract unit price", exact: true }),
   ).toBeVisible();
   await expect(page.getByText("Automation: Extract unit price")).toBeVisible();
+  await expect(
+    page
+      .getByRole("navigation", { name: "Benchmarks" })
+      .getByRole("heading", { name: "Benchmarks" }),
+  ).toBeVisible();
 
   await page.getByRole("link", { name: "Add case", exact: true }).click();
   await page.getByLabel("Name", { exact: true }).fill("Typed quote");

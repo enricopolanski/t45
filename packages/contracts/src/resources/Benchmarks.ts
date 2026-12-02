@@ -45,13 +45,10 @@ const BenchmarkInventory = Schema.Struct({
     Schema.Struct({
       chatId: ChatId,
       automationId: AutomationId,
-      name: Schema.String,
       title: Schema.String,
       startedAt: Schema.DateTimeUtcFromString,
       status: RunStatus,
-      stepId: Schema.NullOr(StringId),
       canUseAsCase: Schema.Boolean,
-      caseTitle: Schema.NullOr(Schema.String),
     }),
   ),
 });

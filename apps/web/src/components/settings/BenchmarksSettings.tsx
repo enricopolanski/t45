@@ -5,25 +5,20 @@ import {
   CalendarIcon,
   ChevronRightIcon,
   FlaskConicalIcon,
-  HistoryIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
 } from "lucide-react";
-import { useState } from "react";
 
-import type { ApiSuccess } from "../../rpc/api";
 import { apiWatch, useApiQuery } from "../../state/rpc";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
-import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
 import { benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
 import { BenchmarkResults, BenchmarkStatus } from "./BenchmarkResults";
 
 const runsQuery = apiWatch("benchmarks.watchRuns", { idleTtlMs: 0 })(undefined);
-type HistoricalRun = ApiSuccess<"benchmarks.inventory">["historicalRuns"][number];
 
 export function BenchmarksSettings({
   taskId,
@@ -36,7 +31,6 @@ export function BenchmarksSettings({
   const navigate = useNavigate();
   const inventory = useApiQuery(benchmarkInventory);
   const runs = useApiQuery(runsQuery);
-  const [showHistory, setShowHistory] = useState(false);
   const tasks = inventory.data?.tasks ?? [];
   const task = tasks.find(({ id }) => id === taskId);
   const target = inventory.data?.automations.find(({ id }) => id === task?.automationId);
@@ -48,37 +42,24 @@ export function BenchmarksSettings({
   const visibleRuns = runs.data?.filter((row) => taskId === null || row.taskId === taskId) ?? [];
   const isEmpty = runs.data !== null && runId === null && visibleRuns.length === 0;
   const title = task?.title ?? t("All benchmarks");
-  const showTask = (id: string | null) => {
-    setShowHistory(false);
+  const showTask = (id: string | null) =>
     void navigate({ to: benchmarksPath, search: id === null ? {} : { taskId: id } });
-  };
   return (
     <AutomationSettingsLayout
       label={t("Benchmarks")}
       navigation={
         <>
-          <AutomationNavButton
-            isCurrent={!showHistory && taskId === null}
-            onSelect={() => showTask(null)}
-          >
+          <AutomationNavButton isCurrent={taskId === null} onSelect={() => showTask(null)}>
             <FlaskConicalIcon aria-hidden className="size-4 shrink-0" />
             {t("All benchmarks")}
           </AutomationNavButton>
-          <AutomationNavButton isCurrent={showHistory} onSelect={() => setShowHistory(true)}>
-            <HistoryIcon aria-hidden className="size-4 shrink-0" />
-            {t("Historical automation runs")}
-          </AutomationNavButton>
           {tasks.length > 0 && (
             <h2 className="mt-3 px-2 text-xs leading-6 font-medium text-muted-foreground">
-              {t("Benchmark tasks")}
+              {t("Benchmarks")}
             </h2>
           )}
           {tasks.map(({ id, title }) => (
-            <AutomationNavButton
-              key={id}
-              isCurrent={!showHistory && id === taskId}
-              onSelect={() => showTask(id)}
-            >
+            <AutomationNavButton key={id} isCurrent={id === taskId} onSelect={() => showTask(id)}>
               <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-info/8 text-info-foreground">
                 <FlaskConicalIcon aria-hidden className="size-3" />
               </span>
@@ -89,9 +70,7 @@ export function BenchmarksSettings({
       }
     >
       {inventory.error && <ErrorText text={inventory.error} className="mb-4" />}
-      {showHistory ? (
-        <HistoricalRuns runs={inventory.data?.historicalRuns} />
-      ) : run !== undefined ? (
+      {run !== undefined ? (
         <BenchmarkResults
           key={run.id}
           run={run}
@@ -220,11 +199,7 @@ export function BenchmarksSettings({
             !inventory.error && <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
           ) : isEmpty ? (
             <p className="text-sm text-muted-foreground">
-              {t(
-                tasks.length === 0
-                  ? "No benchmark tasks are configured."
-                  : "No benchmark runs yet.",
-              )}
+              {t(tasks.length === 0 ? "No benchmarks yet." : "No benchmark runs yet.")}
             </p>
           ) : (
             <section
@@ -295,67 +270,5 @@ function BenchmarkRunRow({
         />
       </button>
     </li>
-  );
-}
-
-function HistoricalRuns({ runs }: { readonly runs: ReadonlyArray<HistoricalRun> | undefined }) {
-  const t = useTranslation();
-  return (
-    <>
-      <h2 className="mb-4 text-2xl font-semibold tracking-tight">
-        {t("Historical automation runs")}
-      </h2>
-      {runs === undefined ? (
-        <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
-      ) : runs.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t("No runs yet.")}</p>
-      ) : (
-        <section aria-label={t("Runs")} className="overflow-hidden rounded-xl border bg-card">
-          <h3 className="bg-muted/40 px-4 py-2.5 text-xs font-medium text-muted-foreground">
-            {runs.length === 1 ? t("1 run") : t("{0} runs", runs.length)}
-          </h3>
-          <ol>
-            {runs.map(({ chatId, stepId, name, status, caseTitle }) => {
-              const { label, Icon, tone } = RUN_STATUSES[status];
-              const linkClass = "font-semibold hover:underline";
-              return (
-                <li
-                  key={chatId}
-                  className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-4 py-3 text-sm"
-                >
-                  <div className="flex min-w-0 grow basis-60 items-center gap-2">
-                    <span role="img" aria-label={t(label)} className="flex size-4 shrink-0">
-                      <Icon aria-hidden className={`size-4 ${tone}`} />
-                    </span>
-                    {stepId === null ? (
-                      <Link
-                        to="/settings/automations/runs/$chatId"
-                        params={{ chatId }}
-                        className={linkClass}
-                      >
-                        {name}
-                      </Link>
-                    ) : (
-                      <Link
-                        to="/my-work/$stepId/runs/$chatId"
-                        params={{ stepId, chatId }}
-                        className={linkClass}
-                      >
-                        {name}
-                      </Link>
-                    )}
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    <RunDetail Icon={FlaskConicalIcon}>
-                      {caseTitle ?? t("Reference needed")}
-                    </RunDetail>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </section>
-      )}
-    </>
   );
 }
