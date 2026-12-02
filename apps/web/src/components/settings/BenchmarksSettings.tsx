@@ -128,7 +128,7 @@ export function BenchmarksSettings() {
                 {t("Run benchmark")}
               </Button>
             )}
-            <Button size="sm" variant="outline" onClick={() => setDialog("create")}>
+            <Button size="sm" onClick={() => setDialog("create")}>
               <PlusIcon aria-hidden />
               {t("New benchmark")}
             </Button>
