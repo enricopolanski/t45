@@ -41,20 +41,13 @@ export const attachmentInputs = Effect.fnUntraced(function* (
   );
 });
 
-export const historyInput = Effect.fnUntraced(function* (
-  automationId: AutomationId,
-  chatId: ChatId,
-) {
+export const historyInput = Effect.fnUntraced(function* (agentId: string, chatId: ChatId) {
   const repository = yield* ChatRepository;
   const origin = yield* repository.origins.get(chatId);
   const chat = yield* repository.get(chatId);
-  if (
-    origin?.kind !== "automation" ||
-    origin.trigger.automationId !== automationId ||
-    chat === null
-  )
-    return yield* refuse("Choose a run of this benchmark's automation.");
-  if (chat.status === "running") return yield* refuse("Wait until the automation run ends.");
+  if (origin?.kind !== "automation" || chat?.agentId !== agentId)
+    return yield* refuse("Choose a recorded run by this benchmark's agent.");
+  if (chat.status === "running") return yield* refuse("Wait until the agent's run ends.");
   const input = yield* repository.firstInput(chatId);
   if (input === null) return yield* refuse("This run has no saved input.");
   return { input, trigger: origin.trigger };

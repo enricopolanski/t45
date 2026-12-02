@@ -2,7 +2,6 @@ import { useTranslation } from "~/i18n/locale";
 import type { BenchmarkRun } from "@t45/contracts/models/Benchmark";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
-  BotIcon,
   CalendarIcon,
   ChevronRightIcon,
   FlaskConicalIcon,
@@ -48,7 +47,7 @@ export function BenchmarksSettings({
   const runs = useApiQuery(runsQuery);
   const tasks = inventory.data?.tasks ?? [];
   const task = tasks.find(({ id }) => id === taskId);
-  const target = inventory.data?.automations.find(({ id }) => id === task?.automationId);
+  const target = inventory.data?.agents.find(({ id }) => id === task?.agentId);
   const runnableTasks = tasks.filter(
     (candidate) => candidate.samples.length > 0 || candidate.cases.some(({ isReady }) => isReady),
   );
@@ -114,30 +113,16 @@ export function BenchmarksSettings({
                 </p>
               )}
             </div>
-            {target && (
-              <Button
-                size="sm"
-                variant="outline"
-                render={
-                  <Link to="/settings/automations/runs" search={{ automationId: target.id }} />
-                }
-              >
-                <BotIcon aria-hidden />
-                {t("Open automation")}
-              </Button>
-            )}
             {task && (
               <>
-                {(task.automationId === null || task.cases.length === 0) && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    render={<Link to={benchmarksPath} search={{ view: "edit", taskId: task.id }} />}
-                  >
-                    <PencilIcon aria-hidden />
-                    {t("Edit benchmark")}
-                  </Button>
-                )}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  render={<Link to={benchmarksPath} search={{ view: "edit", taskId: task.id }} />}
+                >
+                  <PencilIcon aria-hidden />
+                  {t("Edit benchmark")}
+                </Button>
                 <DeleteBenchmarkButton
                   key={task.id}
                   taskId={task.id}
@@ -191,7 +176,7 @@ export function BenchmarksSettings({
               </h3>
               {target === undefined && task.cases.length === 0 ? (
                 <p className="border-t px-4 py-3 text-sm text-muted-foreground">
-                  {t("Choose an available automation in benchmark settings.")}
+                  {t("Choose an available agent in benchmark settings.")}
                 </p>
               ) : task.cases.length === 0 ? (
                 <p className="border-t px-4 py-3 text-sm text-muted-foreground">

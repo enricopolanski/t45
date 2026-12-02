@@ -202,7 +202,7 @@ export const runAttempt = Effect.fnUntraced(function* (
     workflow === undefined
       ? {
           type: "manual",
-          automationId: example.automationId ?? BENCHMARK_AUTOMATION,
+          automationId: BENCHMARK_AUTOMATION,
           startedByActorId: BENCHMARK_USER,
         }
       : {

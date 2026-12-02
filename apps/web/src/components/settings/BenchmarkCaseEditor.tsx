@@ -78,7 +78,7 @@ export function BenchmarkCaseEditor({ taskId }: { readonly taskId: string }) {
   const t = useTranslation();
   const inventory = useApiQuery(benchmarkInventory);
   const task = inventory.data?.tasks.find(({ id }) => id === taskId);
-  const target = inventory.data?.automations.find(({ id }) => id === task?.automationId);
+  const target = inventory.data?.agents.find(({ id }) => id === task?.agentId);
   return (
     <BenchmarkPage title={t("Add case")} taskId={taskId}>
       {inventory.error ? (
@@ -87,15 +87,14 @@ export function BenchmarkCaseEditor({ taskId }: { readonly taskId: string }) {
         <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
       ) : task === undefined || target === undefined ? (
         <p className="text-sm text-muted-foreground">
-          {t("Choose an available automation in benchmark settings.")}
+          {t("Choose an available agent in benchmark settings.")}
         </p>
       ) : (
         <CaseForm
           key={taskId}
           taskId={taskId}
-          automationTitle={target.title}
           history={inventory.data.historicalRuns.filter(
-            (run) => run.automationId === target.id && run.canUseAsCase,
+            (run) => run.agentId === target.id && run.canUseAsCase,
           )}
           onSaved={inventory.refresh}
         />
@@ -106,12 +105,10 @@ export function BenchmarkCaseEditor({ taskId }: { readonly taskId: string }) {
 
 function CaseForm({
   taskId,
-  automationTitle,
   history,
   onSaved,
 }: {
   readonly taskId: string;
-  readonly automationTitle: string;
   readonly history: History;
   readonly onSaved: () => void;
 }) {
@@ -142,7 +139,10 @@ function CaseForm({
     fieldId: fieldId.trim(),
     expected: expectedValue({ ...row, source, fieldId }),
   }));
-  const inputsReady = origin === "adHoc" || (selectedRun !== null && savedInput.data !== null);
+  const inputsReady =
+    origin === "adHoc"
+      ? input.trim() !== "" || files.length > 0
+      : selectedRun !== null && savedInput.data !== null;
   const ready =
     !busy &&
     inputsReady &&
@@ -223,16 +223,13 @@ function CaseForm({
               </SelectTrigger>
               <SelectPopup>
                 <SelectItem value="adHoc">{t("Ad-hoc case")}</SelectItem>
-                <SelectItem value="history">{t("Automation run history")}</SelectItem>
+                <SelectItem value="history">{t("Recorded run")}</SelectItem>
               </SelectPopup>
             </Select>
           </Field>
           {origin === "adHoc" ? (
             <>
-              <Field
-                label={t("Additional input")}
-                description={t("This input is appended to the prompt for {0}.", automationTitle)}
-              >
+              <Field label={t("Case input")}>
                 <Textarea value={input} onChange={(event) => setInput(event.target.value)} />
               </Field>
               <Field label={t("Attachments")}>
@@ -245,7 +242,7 @@ function CaseForm({
             </>
           ) : (
             <>
-              <Field label={t("Automation run")}>
+              <Field label={t("Choose a run")}>
                 <Select
                   items={historyOptions}
                   value={selectedRun}
@@ -268,7 +265,7 @@ function CaseForm({
                 </Select>
                 {history.length === 0 && (
                   <p className="text-sm text-muted-foreground">
-                    {t("This automation has no finished runs.")}
+                    {t("This agent has no finished runs.")}
                   </p>
                 )}
               </Field>

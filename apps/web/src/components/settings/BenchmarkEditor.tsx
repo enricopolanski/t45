@@ -55,7 +55,7 @@ export function BenchmarkEditor({ taskId }: { readonly taskId?: string }) {
         <BenchmarkForm
           key={taskId}
           task={task}
-          automations={inventory.data.automations}
+          agents={inventory.data.agents}
           onSaved={inventory.refresh}
         />
       )}
@@ -67,30 +67,28 @@ type Inventory = ApiSuccess<"benchmarks.inventory">;
 
 function BenchmarkForm({
   task,
-  automations,
+  agents,
   onSaved,
 }: {
   readonly task: Inventory["tasks"][number] | undefined;
-  readonly automations: Inventory["automations"];
+  readonly agents: Inventory["agents"];
   readonly onSaved: () => void;
 }) {
   const t = useTranslation();
   const navigate = useNavigate();
-  const [automationId, setAutomationId] = useState(task?.automationId ?? null);
+  const [agentId, setAgentId] = useState(task?.agentId ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const options = automations.map(({ id, title }) => ({ value: id, label: title }));
-  const isLocked = Boolean(task?.automationId && task.cases.length > 0);
-  const hasAvailableTarget = automations.some(({ id }) => id === automationId);
-  const canSave = !busy && !isLocked && hasAvailableTarget;
+  const options = agents.map(({ id, name }) => ({ value: id, label: name }));
+  const hasAvailableTarget = agents.some(({ id }) => id === agentId);
+  const canSave = !busy && hasAvailableTarget;
   const save = async () => {
-    if (!canSave || automationId === null) return;
+    if (!canSave || agentId === null) return;
     setBusy(true);
     setError(null);
     try {
-      const taskId =
-        task === undefined ? await api("benchmarks.create", { automationId }) : task.id;
-      if (task !== undefined) await api("benchmarks.update", { taskId, automationId });
+      const taskId = task === undefined ? await api("benchmarks.create", { agentId }) : task.id;
+      if (task !== undefined) await api("benchmarks.update", { taskId, agentId });
       onSaved();
       void navigate({ to: benchmarksPath, search: { taskId } });
     } catch (failure) {
@@ -108,15 +106,15 @@ function BenchmarkForm({
       }}
     >
       <Fieldset disabled={busy}>
-        <Field label={t("Target automation")}>
+        <Field label={t("Target agent")}>
           <Select
             items={options}
-            value={automationId}
-            onValueChange={setAutomationId}
-            disabled={isLocked || options.length === 0}
+            value={agentId}
+            onValueChange={setAgentId}
+            disabled={options.length === 0}
           >
             <SelectTrigger>
-              <SelectValue placeholder={t("Choose an automation")} />
+              <SelectValue placeholder={t("Choose an agent")} />
             </SelectTrigger>
             <SelectPopup>
               {options.map(({ value, label }) => (
@@ -126,12 +124,9 @@ function BenchmarkForm({
               ))}
             </SelectPopup>
           </Select>
-          {isLocked && !hasAvailableTarget && (
-            <p className="text-sm text-muted-foreground">{t("Automation unavailable.")}</p>
-          )}
           {options.length === 0 && (
-            <Link to="/settings/automations" className="w-fit text-sm text-primary hover:underline">
-              {t("Create an automation first")}
+            <Link to="/settings/agents" className="w-fit text-sm text-primary hover:underline">
+              {t("Create an agent first")}
             </Link>
           )}
         </Field>

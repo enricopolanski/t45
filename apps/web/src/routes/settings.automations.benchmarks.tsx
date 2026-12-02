@@ -41,10 +41,6 @@ function RunBenchmarkPage({ taskId }: { readonly taskId: string | undefined }) {
   const tasks = inventory.data?.tasks.filter(
     (task) => task.samples.length > 0 || task.cases.some(({ isReady }) => isReady),
   );
-  const target = inventory.data?.tasks.find(({ id }) => id === taskId);
-  const agentId = inventory.data?.automations.find(
-    ({ id }) => id === target?.automationId,
-  )?.agentId;
   return (
     <BenchmarkPage title={t("Run benchmark")} taskId={taskId}>
       {inventory.error ? (
@@ -57,7 +53,6 @@ function RunBenchmarkPage({ taskId }: { readonly taskId: string | undefined }) {
         <RunBenchmarkForm
           tasks={tasks}
           initialTaskId={taskId ?? null}
-          initialAgentId={agentId}
           onStarted={(runId, taskId) =>
             void navigate({ to: benchmarksPath, search: { taskId, runId } })
           }

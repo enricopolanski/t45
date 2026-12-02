@@ -20,12 +20,10 @@ const modelsQuery = apiQuery("agents.listModels")(undefined);
 export function RunBenchmarkForm({
   tasks,
   initialTaskId,
-  initialAgentId,
   onStarted,
 }: {
   readonly tasks: Tasks;
   readonly initialTaskId: string | null;
-  readonly initialAgentId: string | undefined;
   readonly onStarted: (id: string, taskId: string) => void;
 }) {
   const t = useTranslation();
@@ -54,8 +52,10 @@ export function RunBenchmarkForm({
       .map(({ id, name }) => ({ value: id, label: name })) ?? [];
   const agentIds =
     selectedAgents ??
-    (initialAgentId !== undefined && agentOptions.some(({ value }) => value === initialAgentId)
-      ? [initialAgentId]
+    (mode === "candidates" &&
+    task?.agentId &&
+    agentOptions.some(({ value }) => value === task.agentId)
+      ? [task.agentId]
       : []);
   const planned = caseCount * agentIds.length * modelIds.length;
   const modelOptions =
@@ -117,6 +117,7 @@ export function RunBenchmarkForm({
               onValueChange={(id) => {
                 if (id === null) return;
                 setTaskId(id);
+                setSelectedAgents(null);
                 setMode("candidates");
                 setCaseId(ALL_CASES);
               }}

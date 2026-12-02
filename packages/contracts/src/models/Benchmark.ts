@@ -80,7 +80,6 @@ export const BenchmarkCase = Schema.Struct({
   id: StringId,
   title: Title,
   input: Schema.String,
-  automationId: Schema.optionalKey(AutomationId),
   phase: Schema.optionalKey(Schema.Int),
   resultDescription: Schema.optionalKey(TrimmedNonEmptyString),
   sourceChats: Schema.optionalKey(Schema.UniqueArray(ChatId)),
@@ -108,9 +107,9 @@ export type BenchmarkCase = typeof BenchmarkCase.Type;
 
 export const BenchmarkTask = Schema.Struct({
   id: StringId,
-  /** Previous drafts can have a title without a target automation. */
+  /** Previous drafts can have a title without a target agent. */
   title: Schema.optionalKey(Title),
-  automationId: Schema.optionalKey(AutomationId),
+  agentId: Schema.optionalKey(StringId),
   // A new benchmark starts as a draft with no cases.
   cases: Schema.Array(BenchmarkCase),
   rubric: Schema.optionalKey(

@@ -58,6 +58,7 @@ const decodeTranscriptMessage = Schema.decodeEffect(Schema.fromJsonString(Sessio
 const encodeTrigger = Schema.encodeSync(Schema.fromJsonString(Trigger));
 const AutomatedRow = Schema.Struct({
   origin: Schema.fromJsonString(AutomationOrigin),
+  agentId: Chat.fields.agentId,
   title: Schema.NullOr(Schema.String),
   chatStatus: Schema.NullOr(ChatStatus),
   startedAt: Schema.DateTimeUtcFromString,
@@ -109,7 +110,7 @@ const makeOrigins = Effect.gen(function* () {
     select(sql`chat_id = ${chatId}`).pipe(Effect.map((rows) => rows[0] ?? null));
   const runColumns = sql.literal(`json_object('kind', 'automation', 'chatId', o.chat_id,
       'trigger', json(o.trigger)) AS origin,
-    c.title AS "title", c.status AS "chatStatus", c.created_at AS "startedAt",
+    c.title AS "title", c.agent_id AS "agentId", c.status AS "chatStatus", c.created_at AS "startedAt",
     CASE WHEN c.status = 'running' THEN NULL ELSE c.updated_at END AS "endedAt",
     json_extract(c.reports, '$[#-1]') AS "latestReport"`);
   return {

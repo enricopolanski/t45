@@ -4,7 +4,6 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import { AdminOnly } from "../auth/Authorization.ts";
 import { AttachmentId } from "../models/Attachment.ts";
-import { AutomationId } from "../models/Automation.ts";
 import { BenchmarkRun, Mode, Refused } from "../models/Benchmark.ts";
 import { ChatId } from "../models/Chat.ts";
 import { RunStatus } from "../models/ChatOrigin.ts";
@@ -19,12 +18,12 @@ const Selection = {
 };
 
 const BenchmarkInventory = Schema.Struct({
-  automations: Schema.Array(Schema.Struct({ id: AutomationId, title: Title, agentId: StringId })),
+  agents: Schema.Array(Schema.Struct({ id: StringId, name: TrimmedNonEmptyString })),
   tasks: Schema.Array(
     Schema.Struct({
       id: StringId,
       title: Schema.String,
-      automationId: Schema.NullOr(AutomationId),
+      agentId: Schema.NullOr(StringId),
       cases: Schema.Array(
         Schema.Struct({
           id: StringId,
@@ -43,7 +42,7 @@ const BenchmarkInventory = Schema.Struct({
   historicalRuns: Schema.Array(
     Schema.Struct({
       chatId: ChatId,
-      automationId: AutomationId,
+      agentId: StringId,
       title: Schema.String,
       startedAt: Schema.DateTimeUtcFromString,
       status: RunStatus,
@@ -77,12 +76,12 @@ export const BenchmarkTranscript = Schema.fromJsonString(
 
 export const Benchmarks = RpcGroup.make(
   Rpc.make("create", {
-    payload: { automationId: AutomationId },
+    payload: { agentId: StringId },
     success: StringId,
     error: Refused,
   }),
   Rpc.make("update", {
-    payload: { taskId: StringId, automationId: AutomationId },
+    payload: { taskId: StringId, agentId: StringId },
     error: Refused,
   }),
   Rpc.make("delete", { payload: { taskId: StringId }, error: Refused }),

@@ -1,8 +1,8 @@
 # Benchmarks
 
-Open **Settings › Automations › Benchmarks** and choose **New benchmark**. Select the automation you want to test, then choose **Create benchmark**. The benchmark takes its name from the automation.
+Open **Settings › Benchmarks** and choose **New benchmark**. Select the agent you want to test, then choose **Create benchmark**. The benchmark takes its name from the agent and selects it by default when you start a comparison.
 
-Choose **Add case**. Enter input and attach files for an ad-hoc case, or pick a finished run from the target automation's history. A historical case uses the recorded run input. For a workflow run, saving the case also freezes a copy of the current ticket and its linked records. Checked step fields start empty in the copy.
+Choose **Add case**. Enter input and attach files for an ad-hoc case, or pick a recorded run by the target agent. A recorded case uses the original input. For a workflow run, saving the case also freezes a copy of the current ticket and its linked records and starts checked step fields empty.
 
 Describe a good result and enter the expected values. Check fields in the agent's structured response or in the saved workflow step. The description stays with the case and its results. Each structured check compares the actual value with the expected value.
 

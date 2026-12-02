@@ -37,7 +37,10 @@ export function PageBreadcrumb({
   const t = useTranslation();
   useTabTitle(tabTitle ?? (typeof title === "string" ? title : ""));
   const pathname = useLocation({ select: (location) => location.pathname });
-  const section = SECTIONS.find(({ to }) => pathname.startsWith(`${to}/`));
+  const section =
+    pathname === "/settings/automations/benchmarks"
+      ? undefined
+      : SECTIONS.find(({ to }) => pathname.startsWith(`${to}/`));
   return (
     <nav aria-label={t("Page breadcrumb")} className={cn("min-w-0", className)}>
       <ol className="m-0 flex min-w-0 list-none items-center gap-2 p-0 text-sm sm:gap-3">

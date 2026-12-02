@@ -3,6 +3,7 @@ import {
   Building2Icon,
   CalendarClockIcon,
   DatabaseIcon,
+  FlaskConicalIcon,
   UsersIcon,
   WorkflowIcon,
 } from "lucide-react";
@@ -26,17 +27,17 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
         to: "/settings/automations",
         label: "Automations",
         icon: <CalendarClockIcon />,
-        children: [
-          { to: "/settings/automations/runs", label: "Runs" },
-          { to: "/settings/automations/benchmarks", label: "Benchmarks" },
-        ],
+        children: [{ to: "/settings/automations/runs", label: "Runs" }],
       },
       { to: "/settings/collections", label: "Collections", icon: <DatabaseIcon /> },
     ],
   },
   {
     label: "AI Team",
-    links: [{ to: "/settings/agents", label: "Agents", icon: <BotIcon /> }],
+    links: [
+      { to: "/settings/agents", label: "Agents", icon: <BotIcon /> },
+      { to: "/settings/automations/benchmarks", label: "Benchmarks", icon: <FlaskConicalIcon /> },
+    ],
   },
   {
     label: "Organization",
