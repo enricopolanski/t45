@@ -5,5 +5,5 @@
     "types": ["node"],
     "lib": ["ESNext"]
   },
-  "include": ["worker.ts", "worker-configuration.d.ts"]
+  "include": ["worker.ts", "opencode-worker.ts", "opencode-sdk.d.ts", "worker-configuration.d.ts"]
 }

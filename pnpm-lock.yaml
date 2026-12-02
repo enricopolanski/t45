@@ -39,6 +39,9 @@ catalogs:
     aws4fetch:
       specifier: 1.0.20
       version: 1.0.20
+    esbuild:
+      specifier: 0.28.2
+      version: 0.28.2
     jose:
       specifier: 6.2.2
       version: 6.2.2
@@ -142,6 +145,9 @@ importers:
       '@types/node':
         specifier: 24.12.4
         version: 24.12.4
+      esbuild:
+        specifier: 'catalog:'
+        version: 0.28.2
       wrangler:
         specifier: 4.166.0
         version: 4.166.0(@types/node@24.12.4)(vitest@5.0.1)

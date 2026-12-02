@@ -43,6 +43,7 @@ catalog:
   "@types/node": 24.12.4
   aws4fetch: 1.0.20
   effect: 4.0.6
+  esbuild: 0.28.2
   jose: 6.2.2
   lightningcss: 1.33.0
   playwright: 1.65.0
