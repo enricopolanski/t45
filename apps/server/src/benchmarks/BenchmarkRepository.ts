@@ -105,6 +105,9 @@ const make = Effect.gen(function* () {
     insertTask: (task: BenchmarkTask) =>
       sql`INSERT INTO benchmark_tasks (id, definition)
         VALUES (${task.id}, ${encodeTask(task)})`.pipe(Effect.asVoid, Effect.orDie),
+    updateTask: (task: BenchmarkTask) =>
+      sql`UPDATE benchmark_tasks SET definition = ${encodeTask(task)}
+        WHERE id = ${task.id}`.pipe(Effect.asVoid, Effect.orDie),
     setGrader: (taskId: string, grader: typeof Pinned.Type) =>
       sql`UPDATE benchmark_tasks SET grader = ${encodePinned(grader)}
         WHERE id = ${taskId}`.pipe(Effect.asVoid, Effect.orDie),

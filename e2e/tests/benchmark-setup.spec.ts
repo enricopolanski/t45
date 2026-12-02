@@ -1,0 +1,94 @@
+import { expect, test } from "../fixtures.ts";
+import { rpc } from "../rpc.ts";
+
+test("sets up an automation benchmark and runs an ad-hoc case and a recorded case", async ({
+  signIn,
+}) => {
+  const page = await signIn("benchmark-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Benchmark setup",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const { models } = await rpc<{ models: ReadonlyArray<{ slug: string; name: string }> }>(
+    page,
+    "agents.listModels",
+    null,
+  );
+  const model = models[0]!;
+  const agent = await rpc<{ id: string }>(page, "agents.create", {
+    name: "Extraction agent",
+    model: model.slug,
+    instructions: "",
+    skills: [],
+    capabilities: [],
+    files: {},
+    permissions: { network: "provider" },
+    isConversational: false,
+  });
+  const automation = await rpc<{ id: string }>(page, "automations.create", {
+    title: "Extract unit price",
+    prompt: "Read the quote and report the unit price.",
+    agentId: agent.id,
+  });
+  await rpc(page, "automations.runNow", { id: automation.id });
+
+  // A fresh instance has no provider key. Wait for the run's change feed to report it ended.
+  await page.goto("/settings/automations/runs");
+  await expect(
+    page.getByRole("region", { name: "Runs" }).getByText("Extract unit price", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByRole("img", { name: "Failed" })).toBeVisible();
+  await page.goto("/settings/automations/benchmarks");
+  await page.getByRole("link", { name: "New benchmark" }).click();
+  await expect(page.getByRole("heading", { name: "New benchmark", exact: true })).toBeVisible();
+  await page.getByLabel("Name", { exact: true }).fill("Price precision");
+  await page.getByLabel("Description", { exact: true }).fill("Check the amount before VAT.");
+  await page.getByRole("combobox", { name: "Target automation" }).click();
+  await page.getByRole("option", { name: "Extract unit price", exact: true }).click();
+  await page.getByRole("button", { name: "Create benchmark" }).click();
+  await expect(page.getByText("Check the amount before VAT.")).toBeVisible();
+  await expect(page.getByText("Automation: Extract unit price")).toBeVisible();
+
+  await page.getByRole("link", { name: "Add case", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Typed quote");
+  await page.getByLabel("Additional input").fill("Unit price: 42.50 EUR.");
+  await page.getByLabel("Attachments").setInputFiles({
+    name: "quote.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Unit price: 42.50 EUR."),
+  });
+  await page.getByLabel("Result description").fill("The net price from the quote.");
+  await page.getByLabel("Field key").fill("unitPrice");
+  await page.getByRole("combobox", { name: "Value type" }).click();
+  await page.getByRole("option", { name: "Number", exact: true }).click();
+  await page.getByLabel("Expected value").fill("42.50");
+  await page.getByRole("button", { name: "Save case" }).click();
+  await page.getByText("Typed quote", { exact: true }).click();
+  await expect(page.getByText("42.5", { exact: true })).toBeVisible();
+
+  await page.getByRole("link", { name: "Add case", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Recorded quote");
+  await page.getByRole("combobox", { name: "Case source" }).click();
+  await page.getByRole("option", { name: "Automation run history" }).click();
+  await page.getByRole("combobox", { name: "Automation run", exact: true }).click();
+  await page.getByRole("option", { name: /Extract unit price/ }).click();
+  await page.getByText("Recorded input", { exact: true }).click();
+  await expect(page.getByText("Read the quote and report the unit price.")).toBeVisible();
+  await page.getByLabel("Result description").fill("Check the currency in the recorded case.");
+  await page.getByLabel("Field key").fill("currency");
+  await page.getByLabel("Expected value").fill("EUR");
+  await page.getByRole("button", { name: "Save case" }).click();
+  await expect(page.getByText("Recorded quote", { exact: true })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByText("Typed quote", { exact: true })).toBeVisible();
+  await expect(page.getByText("Recorded quote", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Run benchmark" }).click();
+  await expect(page.getByRole("combobox", { name: "Agents" })).toContainText("Extraction agent");
+  await page.getByRole("combobox", { name: "Models and efforts" }).click();
+  await page.getByRole("option", { name: model.name, exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Run benchmark", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Completed" })).toBeVisible();
+  await expect(page.getByText("2 of 2 attempts recorded")).toBeVisible();
+});

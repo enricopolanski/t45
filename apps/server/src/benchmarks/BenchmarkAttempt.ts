@@ -3,7 +3,7 @@ import { parseModelReference } from "@t45/contracts/models/Agent";
 import { AutomationId } from "@t45/contracts/models/Automation";
 import type { ChatAttachment } from "@t45/contracts/models/Attachment";
 import type { BenchmarkCase, Check } from "@t45/contracts/models/Benchmark";
-import { putTicketStep, stepInTicket } from "@t45/contracts/models/Workflow";
+import { putTicketStep, stepInTicket, topLevelStep } from "@t45/contracts/models/Workflow";
 import { BenchmarkTranscript } from "@t45/contracts/resources/Benchmarks";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -30,6 +30,9 @@ import type { Configuration, SandboxResult } from "./BenchmarkSandbox.ts";
 const BENCHMARK_USER = "benchmark-author";
 const BENCHMARK_AUTOMATION = AutomationId.make("benchmark");
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const decodeAnswer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
+);
 const show = (value: unknown) => (value === undefined ? "no value" : encodeJson(value));
 const encodeTranscript = Schema.encodeSync(BenchmarkTranscript);
 
@@ -55,6 +58,7 @@ const seed = Effect.fnUntraced(function* (configuration: Configuration, example:
       ...Object.values(workflow.project.defaultAssignees),
       workflow.ticket.creatorUserId,
       ...workflow.ticket.steps.map((step) => step.assignee),
+      ...(workflow.members ?? []).map(({ userId }) => userId),
     ]);
     const at = workflow.ticket.createdAt;
     for (const id of actors)
@@ -71,15 +75,25 @@ const seed = Effect.fnUntraced(function* (configuration: Configuration, example:
     const projects = yield* ProjectRepository;
     yield* projects.insert(workflow.project);
     for (const { stepId, userId } of workflow.members ?? [])
-      yield* projects.members.add({ projectId: workflow.project.id, stepId, userId });
+      if (userId !== agent.id)
+        yield* projects.members.add({ projectId: workflow.project.id, stepId, userId });
+    const target = stepInTicket(workflow.ticket, workflow.stepId);
+    if (target !== null)
+      yield* projects.members.add({
+        projectId: workflow.project.id,
+        stepId: topLevelStep(workflow.ticket, target).stepDefinitionId,
+        userId: agent.id,
+      });
     yield* (yield* TicketRepository).insert(workflow.ticket);
   }
 
   const attachments = yield* AttachmentRepository;
   const tickets = yield* TicketRepository;
   let ticket = workflow?.ticket;
+  let text = example.input;
   const files: Array<ChatAttachment> = [];
-  for (const { upload, bytes, contextId, step: location } of example.files ?? []) {
+  for (const { upload, bytes, sourceId, contextId, step: location, stepOnly } of example.files ??
+    []) {
     const file = yield* attachments.upload(upload, BENCHMARK_USER, Stream.succeed(bytes));
     if (workflow !== undefined && ticket !== undefined) {
       const stepId = location?.id ?? workflow.stepId;
@@ -101,10 +115,11 @@ const seed = Effect.fnUntraced(function* (configuration: Configuration, example:
           values: { ...step.values, [fieldKey]: file.id },
         });
     }
-    files.push({ ...upload, id: file.id, name: file.name, contextId });
+    if (sourceId !== undefined) text = text.replaceAll(sourceId, file.id);
+    if (!stepOnly) files.push({ ...upload, id: file.id, name: file.name, contextId });
   }
   if (ticket !== undefined && ticket !== workflow?.ticket) yield* tickets.update(ticket);
-  return files;
+  return { text, files };
 });
 
 const evaluate = Effect.fnUntraced(function* (
@@ -153,6 +168,14 @@ const evaluate = Effect.fnUntraced(function* (
     case "answer":
       actual = answer.trim();
       break;
+    case "answerField": {
+      const output = decodeAnswer(answer.replace(/^```(?:json)?\s*/u, "").replace(/\s*```$/u, ""));
+      actual =
+        output._tag === "Some" && Object.hasOwn(output.value, check.fieldId)
+          ? output.value[check.fieldId]
+          : undefined;
+      break;
+    }
   }
   return {
     label: check.label,
@@ -166,15 +189,22 @@ export const runAttempt = Effect.fnUntraced(function* (
   example: BenchmarkCase,
   model: string,
 ) {
-  const attachments = yield* seed(configuration, example);
+  const { text, files } = yield* seed(configuration, example);
   const repository = yield* ChatRepository;
   const chats = yield* ChatService;
   const events = yield* (yield* ChatEvents).subscribe((change) => change.kind === "chat");
   const workflow = example.state?.workflow;
+  const answerFields = example.checks.flatMap((check) =>
+    check._tag === "answerField" ? [check.fieldId] : [],
+  );
   const start = yield* Clock.currentTimeMillis;
   const chatId = yield* chats.startAutomation(
     workflow === undefined
-      ? { type: "manual", automationId: BENCHMARK_AUTOMATION, startedByActorId: BENCHMARK_USER }
+      ? {
+          type: "manual",
+          automationId: example.automationId ?? BENCHMARK_AUTOMATION,
+          startedByActorId: BENCHMARK_USER,
+        }
       : {
           type: "step",
           automationId: workflow.automationId,
@@ -182,11 +212,18 @@ export const runAttempt = Effect.fnUntraced(function* (
           stepId: workflow.stepId,
           ticketId: workflow.ticket.id,
           isAutomatic: false,
+          ...(example.phase === undefined ? {} : { phase: example.phase }),
         },
     configuration.agent.id,
     {
       title: example.title,
-      input: { text: example.input, attachments },
+      input: {
+        text:
+          answerFields.length === 0
+            ? text
+            : `${text}\n\nReturn your final answer as a JSON object with these top-level keys: ${encodeJson(answerFields)}.`,
+        attachments: files,
+      },
       uploader: workflow === undefined ? BENCHMARK_USER : null,
     },
   );

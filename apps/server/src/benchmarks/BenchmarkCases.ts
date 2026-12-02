@@ -1,0 +1,184 @@
+import {
+  type AttachmentId,
+  ChatAttachment,
+  isAttachmentImageMimeType,
+  limitRefusal,
+} from "@t45/contracts/models/Attachment";
+import type { AutomationId } from "@t45/contracts/models/Automation";
+import { type BenchmarkCase, Refused, type State } from "@t45/contracts/models/Benchmark";
+import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
+import { isSecretField, recordKeys, resolveFieldPath } from "@t45/contracts/models/Field";
+import { findStep, ownFields, stepInTicket } from "@t45/contracts/models/Workflow";
+import { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
+import { ChatRepository } from "../chats/ChatRepository.ts";
+import { CollectionRepository } from "../collections/CollectionRepository.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
+import { ProjectRepository } from "../workflows/ProjectRepository.ts";
+import { TicketRepository } from "../workflows/TicketRepository.ts";
+import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
+
+const refuse = (message: string) => new Refused({ message });
+const decodeChatAttachment = Schema.decodeEffect(ChatAttachment);
+const decodeUploadInput = Schema.decodeUnknownOption(AttachmentUploadInput);
+
+export const attachmentInputs = Effect.fnUntraced(function* (
+  ids: ReadonlyArray<AttachmentId>,
+  uploader: string,
+) {
+  const files = yield* (yield* AttachmentRepository).forIds(ids);
+  if (files.length !== ids.length || files.some((file) => file.uploader !== uploader))
+    return yield* refuse("Some case attachments are unavailable.");
+  return yield* Effect.forEach(files, (file) =>
+    decodeChatAttachment({
+      ...file,
+      type: isAttachmentImageMimeType(file.mimeType) ? "image" : "file",
+    }).pipe(Effect.mapError(() => refuse("Some case attachments could not be copied."))),
+  );
+});
+
+export const historyInput = Effect.fnUntraced(function* (
+  automationId: AutomationId,
+  chatId: ChatId,
+) {
+  const repository = yield* ChatRepository;
+  const origin = yield* repository.origins.get(chatId);
+  const chat = yield* repository.get(chatId);
+  if (
+    origin?.kind !== "automation" ||
+    origin.trigger.automationId !== automationId ||
+    chat === null
+  )
+    return yield* refuse("Choose a run of this benchmark's automation.");
+  if (chat.status === "running") return yield* refuse("Wait until the automation run ends.");
+  const input = yield* repository.firstInput(chatId);
+  if (input === null) return yield* refuse("This run has no saved input.");
+  return { input, trigger: origin.trigger };
+});
+
+export const loadStepContext = Effect.fnUntraced(function* (
+  automationId: AutomationId,
+  stepId: string,
+) {
+  const ticket = yield* (yield* TicketRepository).getByStepId(stepId);
+  if (ticket === null) return yield* refuse("This run's ticket is unavailable.");
+  const step = stepInTicket(ticket, stepId);
+  const projects = yield* ProjectRepository;
+  const project = yield* projects.get(ticket.projectId);
+  const workflows = yield* WorkflowRepository;
+  const version = yield* workflows.versions.get(ticket.workflowVersionId);
+  if (project === null || version === null || step === null)
+    return yield* refuse("This run's workflow step is unavailable.");
+  const workflow = yield* workflows.get(project.workflowId);
+  const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+  if (workflow === null || definition === undefined)
+    return yield* refuse("This run's workflow definition is unavailable.");
+  return { workflow, project, version, ticket, step, definition, automationId };
+});
+
+type StepContext = Effect.Success<ReturnType<typeof loadStepContext>>;
+type CaseFile = NonNullable<BenchmarkCase["files"]>[number];
+
+export const captureFiles = Effect.fnUntraced(function* (
+  input: InputPayload["attachments"],
+  stepContext?: StepContext,
+) {
+  if (limitRefusal(input) !== null) return yield* refuse("The case has too many attachments.");
+  const repository = yield* AttachmentRepository;
+  const byId = new Map(input.map((file) => [file.id, file]));
+  const steps = stepContext?.ticket.steps ?? [];
+  const files = yield* repository.forIds([...byId.keys()]);
+  if (files.length !== byId.size) return yield* refuse("Some case attachments are unavailable.");
+  const stepFiles = (yield* Effect.forEach(steps, ({ id }) => repository.forStep(id))).flat();
+  const attachedFiles = new Map([...files, ...stepFiles].map((file) => [file.id, file]));
+  return yield* Effect.forEach([...attachedFiles.values()], (file) =>
+    Effect.gen(function* () {
+      const upload = decodeUploadInput({
+        type:
+          byId.get(file.id)?.type ?? (isAttachmentImageMimeType(file.mimeType) ? "image" : "file"),
+        name: file.name,
+        mimeType: file.mimeType,
+        sizeBytes: file.sizeBytes,
+      });
+      const blob = yield* repository.read(file.id);
+      if (upload._tag === "None" || blob === null)
+        return yield* refuse("Some case attachments could not be copied.");
+      const contextId = byId.get(file.id)?.contextId;
+      return {
+        upload: upload.value,
+        bytes: yield* Stream.mkUint8Array(blob.stream),
+        sourceId: file.id,
+        ...(contextId === undefined ? {} : { contextId }),
+        ...(file.stepId === null || !steps.some(({ id }) => id === file.stepId)
+          ? {}
+          : {
+              step: {
+                id: file.stepId,
+                ...(file.fieldKey === null ? {} : { fieldKey: file.fieldKey }),
+              },
+            }),
+        ...(byId.has(file.id) ? {} : { stepOnly: true }),
+      } satisfies CaseFile;
+    }),
+  );
+});
+
+export const captureStepState = Effect.fnUntraced(function* (
+  context: StepContext,
+  checkedFields: ReadonlyArray<string>,
+) {
+  const { workflow, project, version, ticket, step, automationId } = context;
+  const projects = yield* ProjectRepository;
+  const collections = yield* CollectionRepository;
+  const records = yield* CollectionRecordRepository;
+  const keysByCollection = new Map<string, Set<string>>();
+  const includesField = (path: string) =>
+    checkedFields.some((key) => path === key || path.startsWith(`${key}.`));
+  const reopened = {
+    ...step,
+    values: Object.fromEntries(Object.entries(step.values).filter(([key]) => !includesField(key))),
+    proposals: (step.proposals ?? []).filter(({ fieldKey }) => !includesField(fieldKey)),
+    status: { type: "working", at: step.status.at } as const,
+  };
+  const steps = ticket.steps.map((entry) => (entry.id === step.id ? reopened : entry));
+  for (const entry of steps) {
+    const stepDefinition = findStep(version.steps, entry.stepDefinitionId)?.step;
+    if (stepDefinition === undefined) continue;
+    for (const field of ownFields(stepDefinition)) {
+      if (field.type !== "records") continue;
+      const keys = keysByCollection.get(field.collectionId) ?? new Set<string>();
+      for (const key of recordKeys(entry.values[field.id])) keys.add(key);
+      keysByCollection.set(field.collectionId, keys);
+    }
+  }
+  const snapshots = yield* Effect.forEach([...keysByCollection], ([id, keys]) =>
+    Effect.gen(function* () {
+      const collection = yield* collections.get(id);
+      if (collection === null || collection.fields.some(isSecretField)) return null;
+      return { collection, records: yield* records.listByKeys(id, [...keys]) };
+    }),
+  );
+  const members = yield* projects.members.listForProject(project.id);
+  return {
+    collections: snapshots.flatMap((entry) => (entry === null ? [] : [entry.collection])),
+    records: snapshots.flatMap((entry) => entry?.records ?? []),
+    workflow: {
+      workflow,
+      version,
+      project: { ...project, workflowVersionId: version.id },
+      ticket: { ...ticket, status: { type: "open" }, steps },
+      stepId: step.id,
+      automationId,
+      members,
+    },
+  } satisfies State;
+});
+
+export const expectedStepField = (context: StepContext, key: string) => {
+  const resolved = resolveFieldPath(context.definition.fields, key);
+  return typeof resolved === "string" ? undefined : resolved.field;
+};

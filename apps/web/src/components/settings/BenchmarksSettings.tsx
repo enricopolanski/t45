@@ -1,40 +1,45 @@
 import { useTranslation } from "~/i18n/locale";
 import type { BenchmarkRun } from "@t45/contracts/models/Benchmark";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import {
   CalendarIcon,
   ChevronRightIcon,
   FlaskConicalIcon,
   HistoryIcon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import type { ApiSuccess } from "../../rpc/api";
-import { apiQuery, apiWatch, useApiQuery } from "../../state/rpc";
+import { apiWatch, useApiQuery } from "../../state/rpc";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
-import { CreateBenchmarkDialog, RunBenchmarkDialog } from "./BenchmarkDialogs";
+import { benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
 import { BenchmarkResults, BenchmarkStatus } from "./BenchmarkResults";
 
-const inventoryQuery = apiQuery("benchmarks.inventory")(undefined);
 const runsQuery = apiWatch("benchmarks.watchRuns", { idleTtlMs: 0 })(undefined);
 type HistoricalRun = ApiSuccess<"benchmarks.inventory">["historicalRuns"][number];
 
-export function BenchmarksSettings() {
+export function BenchmarksSettings({
+  taskId,
+  runId,
+}: {
+  readonly taskId: string | null;
+  readonly runId: string | null;
+}) {
   const t = useTranslation();
-  const inventory = useApiQuery(inventoryQuery);
+  const navigate = useNavigate();
+  const inventory = useApiQuery(benchmarkInventory);
   const runs = useApiQuery(runsQuery);
-  const [taskId, setTaskId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const [runId, setRunId] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"create" | "run" | null>(null);
   const tasks = inventory.data?.tasks ?? [];
   const task = tasks.find(({ id }) => id === taskId);
+  const target = inventory.data?.automations.find(({ id }) => id === task?.automationId);
   const runnableTasks = tasks.filter(
     (candidate) => candidate.samples.length > 0 || candidate.cases.some(({ isReady }) => isReady),
   );
@@ -45,8 +50,7 @@ export function BenchmarksSettings() {
   const title = task?.title ?? t("All benchmarks");
   const showTask = (id: string | null) => {
     setShowHistory(false);
-    setRunId(null);
-    setTaskId(id);
+    void navigate({ to: benchmarksPath, search: id === null ? {} : { taskId: id } });
   };
   return (
     <AutomationSettingsLayout
@@ -60,13 +64,7 @@ export function BenchmarksSettings() {
             <FlaskConicalIcon aria-hidden className="size-4 shrink-0" />
             {t("All benchmarks")}
           </AutomationNavButton>
-          <AutomationNavButton
-            isCurrent={showHistory}
-            onSelect={() => {
-              setShowHistory(true);
-              setRunId(null);
-            }}
-          >
+          <AutomationNavButton isCurrent={showHistory} onSelect={() => setShowHistory(true)}>
             <HistoryIcon aria-hidden className="size-4 shrink-0" />
             {t("Historical automation runs")}
           </AutomationNavButton>
@@ -97,7 +95,7 @@ export function BenchmarksSettings() {
         <BenchmarkResults
           key={run.id}
           run={run}
-          onBack={() => setRunId(null)}
+          onBack={() => showTask(run.taskId)}
           onPinned={inventory.refresh}
         />
       ) : (
@@ -105,6 +103,14 @@ export function BenchmarksSettings() {
           <header className="mb-4 flex flex-wrap items-start gap-2">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
+              {target && (
+                <p className="text-sm text-muted-foreground">
+                  {t("Automation: {0}", target.title)}
+                </p>
+              )}
+              {task?.description && (
+                <p className="mt-1 max-w-prose whitespace-pre-wrap text-sm">{task.description}</p>
+              )}
               {task && (
                 <p className="text-sm text-muted-foreground">
                   {task.cases.length === 0
@@ -122,17 +128,90 @@ export function BenchmarksSettings() {
                 </p>
               )}
             </div>
+            {task && (
+              <Button
+                size="sm"
+                variant="outline"
+                render={<Link to={benchmarksPath} search={{ view: "edit", taskId: task.id }} />}
+              >
+                <PencilIcon aria-hidden />
+                {t("Edit benchmark")}
+              </Button>
+            )}
+            {task && target && (
+              <Button
+                size="sm"
+                variant={canRun ? "outline" : "default"}
+                render={<Link to={benchmarksPath} search={{ view: "case", taskId: task.id }} />}
+              >
+                <PlusIcon aria-hidden />
+                {t("Add case")}
+              </Button>
+            )}
             {canRun && (
-              <Button size="sm" variant="outline" onClick={() => setDialog("run")}>
+              <Button
+                size="sm"
+                variant={task === undefined ? "outline" : "default"}
+                render={
+                  <Link
+                    to={benchmarksPath}
+                    search={{ view: "run", ...(task === undefined ? {} : { taskId: task.id }) }}
+                  />
+                }
+              >
                 <PlayIcon aria-hidden />
                 {t("Run benchmark")}
               </Button>
             )}
-            <Button size="sm" onClick={() => setDialog("create")}>
-              <PlusIcon aria-hidden />
-              {t("New benchmark")}
-            </Button>
+            {!task && (
+              <Button size="sm" render={<Link to={benchmarksPath} search={{ view: "new" }} />}>
+                <PlusIcon aria-hidden />
+                {t("New benchmark")}
+              </Button>
+            )}
           </header>
+          {task && (
+            <section
+              aria-label={t("Benchmark cases")}
+              className="mb-6 overflow-hidden rounded-xl border bg-card"
+            >
+              <h3 className="bg-muted/40 px-4 py-2.5 text-xs font-medium text-muted-foreground">
+                {t("Benchmark cases")}
+              </h3>
+              {target === undefined && task.cases.length === 0 ? (
+                <p className="border-t px-4 py-3 text-sm text-muted-foreground">
+                  {t("Choose an available automation in benchmark settings.")}
+                </p>
+              ) : task.cases.length === 0 ? (
+                <p className="border-t px-4 py-3 text-sm text-muted-foreground">
+                  {t("Add a case to run this benchmark.")}
+                </p>
+              ) : (
+                task.cases.map((example) => (
+                  <details key={example.id} className="border-t px-4 py-3 text-sm">
+                    <summary className="cursor-pointer font-medium">{example.title}</summary>
+                    <div className="mt-3 space-y-3">
+                      {example.resultDescription && (
+                        <p className="whitespace-pre-wrap">{example.resultDescription}</p>
+                      )}
+                      {example.checks.length > 0 && (
+                        <dl className="space-y-2">
+                          {example.checks.map(({ id, label, expected }) => (
+                            <div key={id} className="grid gap-1 sm:grid-cols-2">
+                              <dt className="text-muted-foreground">{label}</dt>
+                              <dd className="min-w-0 wrap-anywhere font-mono">
+                                {JSON.stringify(expected)}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      )}
+                    </div>
+                  </details>
+                ))
+              )}
+            </section>
+          )}
           {runs.error ? (
             <ErrorText text={runs.error} />
           ) : runs.data === null || runId !== null ? (
@@ -157,34 +236,21 @@ export function BenchmarksSettings() {
               </h3>
               <ol>
                 {visibleRuns.map((row) => (
-                  <BenchmarkRunRow key={row.id} run={row} onSelect={() => setRunId(row.id)} />
+                  <BenchmarkRunRow
+                    key={row.id}
+                    run={row}
+                    onSelect={() =>
+                      void navigate({
+                        to: benchmarksPath,
+                        search: { taskId: row.taskId, runId: row.id },
+                      })
+                    }
+                  />
                 ))}
               </ol>
             </section>
           )}
         </>
-      )}
-      {dialog === "create" && (
-        <CreateBenchmarkDialog
-          onClose={() => setDialog(null)}
-          onCreated={(id) => {
-            inventory.refresh();
-            showTask(id);
-            setDialog(null);
-          }}
-        />
-      )}
-      {dialog === "run" && (
-        <RunBenchmarkDialog
-          tasks={runnableTasks}
-          initialTaskId={taskId}
-          onClose={() => setDialog(null)}
-          onStarted={(id, selectedTaskId) => {
-            showTask(selectedTaskId);
-            setRunId(id);
-            setDialog(null);
-          }}
-        />
       )}
     </AutomationSettingsLayout>
   );

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ChatContextId } from "./Attachment.ts";
+import { AttachmentId, ChatContextId } from "./Attachment.ts";
 import { AutomationId } from "./Automation.ts";
 import { ChatId } from "./Chat.ts";
 import { Title, StringId, TrimmedNonEmptyString } from "./primitives.ts";
@@ -49,6 +49,11 @@ const Check = Schema.Union([
     input: Schema.Json,
   }),
   Schema.TaggedStruct("answer", { label: Title, expected: Schema.String }),
+  Schema.TaggedStruct("answerField", {
+    label: Title,
+    fieldId: TrimmedNonEmptyString,
+    expected: Schema.Json,
+  }),
 ]);
 export type Check = typeof Check.Type;
 
@@ -75,12 +80,17 @@ export const BenchmarkCase = Schema.Struct({
   id: StringId,
   title: Title,
   input: Schema.String,
+  automationId: Schema.optionalKey(AutomationId),
+  phase: Schema.optionalKey(Schema.Int),
+  resultDescription: Schema.optionalKey(TrimmedNonEmptyString),
   sourceChats: Schema.optionalKey(Schema.UniqueArray(ChatId)),
   files: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         upload: AttachmentUploadInput,
         bytes: Schema.Uint8ArrayFromBase64,
+        sourceId: Schema.optionalKey(AttachmentId),
+        stepOnly: Schema.optionalKey(Schema.Boolean),
         contextId: Schema.optionalKey(ChatContextId),
         step: Schema.optionalKey(
           Schema.Struct({
@@ -99,6 +109,8 @@ export type BenchmarkCase = typeof BenchmarkCase.Type;
 export const BenchmarkTask = Schema.Struct({
   id: StringId,
   title: Title,
+  description: Schema.optionalKey(Schema.String),
+  automationId: Schema.optionalKey(AutomationId),
   // A new benchmark starts as a draft with no cases.
   cases: Schema.Array(BenchmarkCase),
   rubric: Schema.optionalKey(
@@ -128,6 +140,7 @@ export const Measurement = Schema.Struct({
 export const Attempt = Schema.Struct({
   caseId: StringId,
   caseTitle: Title,
+  resultDescription: Schema.optionalKey(TrimmedNonEmptyString),
   agentId: StringId,
   model: Schema.String,
   candidate: Measurement,

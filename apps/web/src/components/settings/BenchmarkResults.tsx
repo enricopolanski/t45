@@ -295,6 +295,9 @@ function AttemptDetails({
               )}
             </TabsList>
             <TabsPanel value="checks">
+              {attempt.resultDescription && (
+                <p className="mb-3 whitespace-pre-wrap text-sm">{attempt.resultDescription}</p>
+              )}
               {attempt.checks.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t("No results recorded yet.")}</p>
               ) : (

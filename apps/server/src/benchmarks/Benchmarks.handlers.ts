@@ -5,9 +5,11 @@ import {
   type BenchmarkCase,
   type BenchmarkRun,
   type BenchmarkTask,
+  type Check,
   isReady,
   Refused,
 } from "@t45/contracts/models/Benchmark";
+import type { AutomationId } from "@t45/contracts/models/Automation";
 import { runModel } from "@t45/contracts/models/Provider";
 import {
   RUN_REPORTING_CAPABILITY_ID,
@@ -28,6 +30,14 @@ import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
+import {
+  attachmentInputs,
+  captureFiles,
+  captureStepState,
+  expectedStepField,
+  historyInput,
+  loadStepContext,
+} from "./BenchmarkCases.ts";
 import { gradingPrompt, parseVerdicts } from "./BenchmarkGrading.ts";
 import { BenchmarkRepository } from "./BenchmarkRepository.ts";
 import {
@@ -62,6 +72,19 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
     const chats = yield* ChatRepository;
     const crypto = yield* Crypto.Crypto;
     const scope = yield* Effect.scope;
+
+    const loadTask = Effect.fnUntraced(function* (id: string) {
+      const stored = yield* repository.getTask(id);
+      if (stored === null) return yield* refuse("This benchmark is unavailable.");
+      return stored.task;
+    });
+
+    const loadAutomation = Effect.fnUntraced(function* (id: AutomationId | undefined) {
+      if (id === undefined) return yield* refuse("Choose an automation for this benchmark.");
+      const automation = yield* automations.get(id);
+      if (automation === null) return yield* refuse("Choose an available automation.");
+      return automation;
+    });
 
     const loadConfiguration = Effect.fnUntraced(function* (id: string, userId: string) {
       const agent = yield* agents.get(id);
@@ -112,12 +135,107 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       });
 
     return Benchmarks.of({
-      "benchmarks.create": ({ title }) =>
+      "benchmarks.create": (details) =>
         Effect.gen(function* () {
+          yield* loadAutomation(details.automationId);
           const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
-          yield* repository.insertTask({ id, title, cases: [] });
+          yield* repository.insertTask({ id, ...details, cases: [] });
           return id;
         }),
+      "benchmarks.update": ({ taskId, ...details }) =>
+        Effect.gen(function* () {
+          const task = yield* loadTask(taskId);
+          if (
+            task.cases.length > 0 &&
+            task.automationId !== undefined &&
+            task.automationId !== details.automationId
+          )
+            return yield* refuse("Cases belong to the automation they were created for.");
+          yield* loadAutomation(details.automationId);
+          yield* repository.updateTask({ ...task, ...details });
+        }).pipe(repository.transaction),
+      "benchmarks.caseSource": ({ taskId, chatId }) =>
+        Effect.gen(function* () {
+          const task = yield* loadTask(taskId);
+          const automation = yield* loadAutomation(task.automationId);
+          const { input, trigger } = yield* historyInput(automation.id, chatId);
+          const context =
+            trigger.type === "step" ? yield* loadStepContext(automation.id, trigger.stepId) : null;
+          return {
+            input: input.text,
+            files: input.attachments.map(({ name }) => name),
+            stepFields: context?.definition.fields.map(({ id, label }) => ({ id, label })) ?? [],
+          };
+        }),
+      "benchmarks.addCase": ({ taskId, title, resultDescription, source, outputs }) =>
+        Effect.gen(function* () {
+          const task = yield* loadTask(taskId);
+          const automation = yield* loadAutomation(task.automationId);
+          const actor = yield* CurrentActor;
+          if (!distinct(outputs.map(({ source, fieldId }) => `${source}:${fieldId}`)))
+            return yield* refuse("Choose each output field once.");
+          const history =
+            source._tag === "history" ? yield* historyInput(automation.id, source.chatId) : null;
+          const trigger = history?.trigger;
+          const context =
+            trigger?.type === "step"
+              ? yield* loadStepContext(automation.id, trigger.stepId)
+              : undefined;
+          const checks: Array<Check> = [];
+          for (const { source, fieldId, expected } of outputs) {
+            if (source === "answer") {
+              checks.push({
+                _tag: "answerField",
+                label: fieldId.slice(0, 200).trim(),
+                fieldId,
+                expected,
+              });
+              continue;
+            }
+            const field = context === undefined ? undefined : expectedStepField(context, fieldId);
+            if (context === undefined || field === undefined)
+              return yield* refuse("Choose an output field from this workflow step.");
+            checks.push({
+              _tag: "stepField",
+              label: field.label.slice(0, 200).trim(),
+              fieldId,
+              expected,
+              ticketId: context.ticket.id,
+              stepId: context.step.id,
+            });
+          }
+          const checkedFields = checks.flatMap((check) =>
+            check._tag === "stepField" ? [check.fieldId] : [],
+          );
+          const payload =
+            source._tag === "adHoc"
+              ? {
+                  text: [automation.prompt, source.input].filter(Boolean).join("\n\n"),
+                  attachments: yield* attachmentInputs(source.attachments, actor.id),
+                }
+              : history?.input;
+          if (payload === undefined) return yield* refuse("This run has no saved input.");
+          const files = yield* captureFiles(payload.attachments, context);
+          const state =
+            context === undefined ? undefined : yield* captureStepState(context, checkedFields);
+          const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+          const example = {
+            id,
+            title,
+            automationId: automation.id,
+            input: payload.text,
+            resultDescription,
+            checks,
+            ...(source._tag === "history" ? { sourceChats: [source.chatId] } : {}),
+            ...(files.length > 0 ? { files } : {}),
+            ...(state === undefined ? {} : { state }),
+            ...(trigger?.type === "step" && trigger.phase !== undefined
+              ? { phase: trigger.phase }
+              : {}),
+          } satisfies BenchmarkCase;
+          yield* repository.updateTask({ ...task, cases: [...task.cases, example] });
+          return id;
+        }).pipe(repository.transaction),
       "benchmarks.inventory": () =>
         Effect.gen(function* () {
           const tasks = yield* repository.listTasks;
@@ -128,17 +246,25 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
               ),
             ),
           );
-          const names = new Map(
-            (yield* automations.list).map((automation) => [automation.id, automation.title]),
-          );
+          const targets = yield* automations.list;
+          const names = new Map(targets.map((automation) => [automation.id, automation.title]));
           return {
+            automations: targets.map(({ id, title, agentId }) => ({ id, title, agentId })),
             tasks: tasks.map(({ task, grader }) => ({
               id: task.id,
               title: task.title,
+              description: task.description ?? "",
+              automationId: task.automationId ?? null,
               cases: task.cases.map((example) => ({
                 id: example.id,
                 title: example.title,
                 isReady: isReady(task, example),
+                resultDescription: example.resultDescription ?? null,
+                checks: example.checks.map((check) => ({
+                  id: encodeJson(check),
+                  label: check.label,
+                  expected: check._tag === "tool" ? check.input : check.expected,
+                })),
               })),
               samples: task.rubric?.samples.map(({ id, title }) => ({ id, title })) ?? [],
               pinnedGrader:
@@ -148,9 +274,13 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             })),
             historicalRuns: (yield* chats.origins.listAutomated).map((run) => ({
               chatId: run.chatId,
+              automationId: run.trigger.automationId,
               name: names.get(run.trigger.automationId) ?? run.trigger.automationId,
+              title: run.title ?? names.get(run.trigger.automationId) ?? run.trigger.automationId,
+              startedAt: run.startedAt,
               status: run.status,
               stepId: run.trigger.type === "step" ? run.trigger.stepId : null,
+              canUseAsCase: run.status !== "running",
               caseTitle: mapped.get(run.chatId) ?? null,
             })),
           };
@@ -295,6 +425,9 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
                   const attempt = {
                     caseId: example.id,
                     caseTitle: example.title,
+                    ...("resultDescription" in example && example.resultDescription !== undefined
+                      ? { resultDescription: example.resultDescription }
+                      : {}),
                     agentId: configuration.agent.id,
                     model,
                     candidate,

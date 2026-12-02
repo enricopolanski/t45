@@ -3,6 +3,8 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import { AdminOnly } from "../auth/Authorization.ts";
+import { AttachmentId } from "../models/Attachment.ts";
+import { AutomationId } from "../models/Automation.ts";
 import { BenchmarkRun, Mode, Refused } from "../models/Benchmark.ts";
 import { ChatId } from "../models/Chat.ts";
 import { RunStatus } from "../models/ChatOrigin.ts";
@@ -17,12 +19,23 @@ const Selection = {
 };
 
 const BenchmarkInventory = Schema.Struct({
+  automations: Schema.Array(Schema.Struct({ id: AutomationId, title: Title, agentId: StringId })),
   tasks: Schema.Array(
     Schema.Struct({
       id: StringId,
       title: Schema.String,
+      description: Schema.String,
+      automationId: Schema.NullOr(AutomationId),
       cases: Schema.Array(
-        Schema.Struct({ id: StringId, title: Schema.String, isReady: Schema.Boolean }),
+        Schema.Struct({
+          id: StringId,
+          title: Schema.String,
+          isReady: Schema.Boolean,
+          resultDescription: Schema.NullOr(Schema.String),
+          checks: Schema.Array(
+            Schema.Struct({ id: Schema.String, label: Schema.String, expected: Schema.Json }),
+          ),
+        }),
       ),
       samples: Schema.Array(Schema.Struct({ id: StringId, title: Schema.String })),
       pinnedGrader: Schema.NullOr(Schema.Struct({ name: Schema.String, model: Schema.String })),
@@ -31,12 +44,36 @@ const BenchmarkInventory = Schema.Struct({
   historicalRuns: Schema.Array(
     Schema.Struct({
       chatId: ChatId,
+      automationId: AutomationId,
       name: Schema.String,
+      title: Schema.String,
+      startedAt: Schema.DateTimeUtcFromString,
       status: RunStatus,
       stepId: Schema.NullOr(StringId),
+      canUseAsCase: Schema.Boolean,
       caseTitle: Schema.NullOr(Schema.String),
     }),
   ),
+});
+
+const Details = {
+  title: Title,
+  description: TrimmedNonEmptyString,
+  automationId: AutomationId,
+};
+
+const CaseSource = Schema.Union([
+  Schema.TaggedStruct("adHoc", {
+    input: Schema.String,
+    attachments: Schema.UniqueArray(AttachmentId),
+  }),
+  Schema.TaggedStruct("history", { chatId: ChatId }),
+]);
+
+const ExpectedOutput = Schema.Struct({
+  source: Schema.Literals(["answer", "step"]),
+  fieldId: TrimmedNonEmptyString,
+  expected: Schema.Json,
 });
 
 export const BenchmarkTranscript = Schema.fromJsonString(
@@ -49,7 +86,28 @@ export const BenchmarkTranscript = Schema.fromJsonString(
 );
 
 export const Benchmarks = RpcGroup.make(
-  Rpc.make("create", { payload: { title: Title }, success: StringId }),
+  Rpc.make("create", { payload: Details, success: StringId, error: Refused }),
+  Rpc.make("update", { payload: { taskId: StringId, ...Details }, error: Refused }),
+  Rpc.make("caseSource", {
+    payload: { taskId: StringId, chatId: ChatId },
+    success: Schema.Struct({
+      input: Schema.String,
+      files: Schema.Array(Schema.String),
+      stepFields: Schema.Array(Schema.Struct({ id: StringId, label: Schema.String })),
+    }),
+    error: Refused,
+  }),
+  Rpc.make("addCase", {
+    payload: {
+      taskId: StringId,
+      title: Title,
+      source: CaseSource,
+      resultDescription: TrimmedNonEmptyString,
+      outputs: Schema.NonEmptyArray(ExpectedOutput),
+    },
+    success: StringId,
+    error: Refused,
+  }),
   Rpc.make("inventory", { success: BenchmarkInventory }),
   Rpc.make("watchRuns", { success: Schema.Array(BenchmarkRun), stream: true }),
   Rpc.make("transcript", {
