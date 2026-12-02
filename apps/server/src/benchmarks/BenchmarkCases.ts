@@ -7,7 +7,13 @@ import {
 import type { AutomationId } from "@t45/contracts/models/Automation";
 import { type BenchmarkCase, Refused, type State } from "@t45/contracts/models/Benchmark";
 import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
-import { isSecretField, recordKeys, resolveFieldPath } from "@t45/contracts/models/Field";
+import {
+  type Field,
+  GroupField,
+  isSecretField,
+  recordKeys,
+  resolveFieldPath,
+} from "@t45/contracts/models/Field";
 import { findStep, ownFields, stepInTicket } from "@t45/contracts/models/Workflow";
 import { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
 import * as Effect from "effect/Effect";
@@ -75,6 +81,26 @@ export const loadStepContext = Effect.fnUntraced(function* (
 
 type StepContext = Effect.Success<ReturnType<typeof loadStepContext>>;
 type CaseFile = NonNullable<BenchmarkCase["files"]>[number];
+
+function getOutputFields(fields: ReadonlyArray<Field>): ReadonlyArray<Field> {
+  return fields
+    .filter((field) => field.type !== "file" && !isSecretField(field))
+    .map((field) =>
+      field.type === "group"
+        ? GroupField.make({ ...field, fields: getOutputFields(field.fields) })
+        : field,
+    );
+}
+
+export function getStepOutputs({ definition, step }: StepContext) {
+  const stepFields = getOutputFields(definition.fields);
+  const stepValues = Object.fromEntries(
+    Object.entries(step.values).filter(
+      ([path]) => typeof resolveFieldPath(stepFields, path) !== "string",
+    ),
+  );
+  return { stepFields, stepValues };
+}
 
 export const captureFiles = Effect.fnUntraced(function* (
   input: InputPayload["attachments"],

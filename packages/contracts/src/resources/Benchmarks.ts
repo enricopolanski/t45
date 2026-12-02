@@ -7,6 +7,7 @@ import { AttachmentId } from "../models/Attachment.ts";
 import { BenchmarkRun, Mode, Refused } from "../models/Benchmark.ts";
 import { ChatId } from "../models/Chat.ts";
 import { RunStatus } from "../models/ChatOrigin.ts";
+import { Field, FieldValues } from "../models/Field.ts";
 import { StringId, Title, TrimmedNonEmptyString } from "../models/primitives.ts";
 
 const Selection = {
@@ -90,13 +91,8 @@ export const Benchmarks = RpcGroup.make(
     success: Schema.Struct({
       input: Schema.String,
       files: Schema.Array(Schema.String),
-      stepFields: Schema.Array(
-        Schema.Struct({
-          id: StringId,
-          label: Schema.String,
-          value: Schema.optionalKey(Schema.Json),
-        }),
-      ),
+      stepFields: Schema.Array(Field),
+      stepValues: FieldValues,
     }),
     error: Refused,
   }),

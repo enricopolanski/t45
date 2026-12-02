@@ -3,6 +3,13 @@ import type * as Schema from "effect/Schema";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useRef, useState } from "react";
 import { isAttachmentImageMimeType } from "@t45/contracts/models/Attachment";
+import { readStepOutput } from "@t45/contracts/models/Benchmark";
+import {
+  type Field as WorkflowField,
+  type FieldValues,
+  withFieldValue,
+} from "@t45/contracts/models/Field";
+import { buildFieldViews } from "@t45/core/fieldViews";
 import { useTranslation } from "~/i18n/locale";
 
 import { attachmentUploadUrl, decodeUploadResult } from "../../lib/attachmentUrl";
@@ -16,6 +23,7 @@ import { Field, Fieldset } from "../ui/field";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { FieldInputs } from "../work/StepFields";
 import { RUN_STATUSES } from "../work/StepPage";
 import { BenchmarkPage, benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
 
@@ -28,9 +36,11 @@ type OutputRow = {
   readonly fieldId: string;
   readonly type: ValueType;
   readonly value: string;
+  readonly groupValues?: FieldValues | undefined;
 };
 
 const caseSource = apiQuery("benchmarks.caseSource");
+const noMissingFields = new Set<string>();
 
 const newOutput = (id: number, source: OutputRow["source"]): OutputRow => ({
   id,
@@ -60,7 +70,13 @@ function recordedOutput(id: number, fieldId: string, value: Schema.Json): Output
   };
 }
 
-function expectedValue(row: OutputRow): Schema.Json | undefined {
+function expectedValue(
+  row: OutputRow,
+  field: WorkflowField | undefined,
+  stepValues: FieldValues,
+): Schema.Json | undefined {
+  if (field?.type === "group")
+    return readStepOutput(field, row.groupValues ?? stepValues) ?? (field.repeatable ? [] : {});
   switch (row.type) {
     case "text":
       return row.value;
@@ -154,16 +170,25 @@ function CaseForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stepFields = savedInput.data?.stepFields ?? [];
-  const recordedRows = stepFields.flatMap(({ id, value }, index) =>
-    value === undefined ? [] : [recordedOutput(-1 - index, id, value)],
-  );
+  const stepValues = savedInput.data?.stepValues ?? {};
+  const recordedRows = stepFields.flatMap((field, index) => {
+    const value = readStepOutput(field, stepValues);
+    if (value === undefined) return [];
+    return field.type === "group"
+      ? [{ ...newOutput(-1 - index, "step"), fieldId: field.id, groupValues: stepValues }]
+      : [recordedOutput(-1 - index, field.id, value)];
+  });
   const rows = editedRows ?? (recordedRows.length > 0 ? recordedRows : [newOutput(0, "answer")]);
   const isLoadingRun = origin === "history" && selectedRun !== null && savedInput.data === null;
-  const outputs = rows.map(({ source, fieldId, ...row }) => ({
-    source,
-    fieldId: fieldId.trim(),
-    expected: expectedValue({ ...row, source, fieldId }),
-  }));
+  const outputs = rows.map((row) => {
+    const field =
+      row.source === "step" ? stepFields.find(({ id }) => id === row.fieldId) : undefined;
+    return {
+      source: row.source,
+      fieldId: row.fieldId.trim(),
+      expected: expectedValue(row, field, stepValues),
+    };
+  });
   const inputsReady =
     origin === "adHoc"
       ? input.trim() !== "" || files.length > 0
@@ -344,6 +369,7 @@ function CaseForm({
                 key={row.id}
                 row={row}
                 stepFields={stepFields}
+                stepValues={stepValues}
                 onChange={(patch) => updateRow(row.id, patch)}
                 onRemove={
                   rows.length === 1
@@ -381,15 +407,20 @@ function CaseForm({
 function OutputEditor({
   row,
   stepFields,
+  stepValues,
   onChange,
   onRemove,
 }: {
   readonly row: OutputRow;
-  readonly stepFields: ReadonlyArray<{ id: string; label: string }>;
+  readonly stepFields: ReadonlyArray<WorkflowField>;
+  readonly stepValues: FieldValues;
   readonly onChange: (patch: Partial<OutputRow>) => void;
   readonly onRemove: (() => void) | undefined;
 }) {
   const t = useTranslation();
+  const field = row.source === "step" ? stepFields.find(({ id }) => id === row.fieldId) : undefined;
+  const group = field?.type === "group" ? field : undefined;
+  const groupValues = row.groupValues ?? stepValues;
   const types = [
     { value: "text", label: t("Text") },
     { value: "number", label: t("Number") },
@@ -404,7 +435,7 @@ function OutputEditor({
           <Select<OutputRow["source"]>
             value={row.source}
             onValueChange={(value) => {
-              if (value !== null) onChange({ source: value, fieldId: "" });
+              if (value !== null) onChange({ source: value, fieldId: "", groupValues: undefined });
             }}
           >
             <SelectTrigger size="sm" className="min-w-0">
@@ -433,7 +464,7 @@ function OutputEditor({
           <Select
             items={stepFields.map(({ id, label }) => ({ value: id, label }))}
             value={row.fieldId || null}
-            onValueChange={(value) => onChange({ fieldId: value ?? "" })}
+            onValueChange={(value) => onChange({ fieldId: value ?? "", groupValues: undefined })}
           >
             <SelectTrigger size="sm">
               <SelectValue placeholder={t("Choose a field")} />
@@ -448,58 +479,72 @@ function OutputEditor({
           </Select>
         )}
       </Field>
-      <Field label={t("Value type")} className="sm:col-start-1">
-        <Select<ValueType>
-          items={types}
-          value={row.type}
-          onValueChange={(type) => {
-            if (type !== null) onChange({ type, value: "" });
-          }}
-        >
-          <SelectTrigger size="sm" className="min-w-0">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectPopup>
-            {types.map(({ value, label }) => (
-              <SelectItem key={value} value={value}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      </Field>
-      {row.type !== "null" && (
-        <Field label={t("Expected value")} className="sm:col-start-2 sm:row-start-2">
-          {row.type === "boolean" ? (
-            <Select
-              value={row.value || null}
-              onValueChange={(value) => onChange({ value: value ?? "" })}
+      {group !== undefined ? (
+        <div key={group.id} className="col-span-full min-w-0">
+          <FieldInputs
+            fields={buildFieldViews([group], groupValues, () => null)}
+            missing={noMissingFields}
+            onSave={(key, value) =>
+              onChange({ groupValues: withFieldValue([group], groupValues, key, value) })
+            }
+          />
+        </div>
+      ) : (
+        <>
+          <Field label={t("Value type")} className="sm:col-start-1">
+            <Select<ValueType>
+              items={types}
+              value={row.type}
+              onValueChange={(type) => {
+                if (type !== null) onChange({ type, value: "" });
+              }}
             >
-              <SelectTrigger size="sm">
+              <SelectTrigger size="sm" className="min-w-0">
                 <SelectValue />
               </SelectTrigger>
               <SelectPopup>
-                <SelectItem value="true">{t("True")}</SelectItem>
-                <SelectItem value="false">{t("False")}</SelectItem>
+                {types.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
               </SelectPopup>
             </Select>
-          ) : row.type === "json" ? (
-            <Textarea
-              required
-              placeholder='{"example": 1}'
-              value={row.value}
-              onChange={(event) => onChange({ value: event.target.value })}
-            />
-          ) : (
-            <Input
-              size="sm"
-              type={row.type}
-              step="any"
-              value={row.value}
-              onChange={(event) => onChange({ value: event.target.value })}
-            />
+          </Field>
+          {row.type !== "null" && (
+            <Field label={t("Expected value")} className="sm:col-start-2 sm:row-start-2">
+              {row.type === "boolean" ? (
+                <Select
+                  value={row.value || null}
+                  onValueChange={(value) => onChange({ value: value ?? "" })}
+                >
+                  <SelectTrigger size="sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="true">{t("True")}</SelectItem>
+                    <SelectItem value="false">{t("False")}</SelectItem>
+                  </SelectPopup>
+                </Select>
+              ) : row.type === "json" ? (
+                <Textarea
+                  required
+                  placeholder='{"example": 1}'
+                  value={row.value}
+                  onChange={(event) => onChange({ value: event.target.value })}
+                />
+              ) : (
+                <Input
+                  size="sm"
+                  type={row.type}
+                  step="any"
+                  value={row.value}
+                  onChange={(event) => onChange({ value: event.target.value })}
+                />
+              )}
+            </Field>
           )}
-        </Field>
+        </>
       )}
       {onRemove !== undefined && (
         <Button

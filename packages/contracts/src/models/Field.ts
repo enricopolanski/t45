@@ -349,7 +349,7 @@ export const RecordEntryReview = Schema.Struct({
 });
 export type RecordEntryReview = typeof RecordEntryReview.Type;
 
-class GroupField extends Schema.Class<GroupField>("GroupField")({
+export class GroupField extends Schema.Class<GroupField>("GroupField")({
   ...FieldBase,
   type: Schema.Literal("group"),
   repeatable: Schema.Boolean.annotate({ description: "Whether the group allows multiple rows." }),

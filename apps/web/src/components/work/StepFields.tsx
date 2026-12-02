@@ -244,7 +244,7 @@ type EditorProps = RecordAssociationProps & {
   /** Paths of the fields to flag as still empty. */
   readonly missing: ReadonlySet<string>;
   readonly onSave: (fieldKey: string, value: StepFieldValue) => void;
-  readonly onUpload: (fieldKey: string, file: File) => void;
+  readonly onUpload?: ((fieldKey: string, file: File) => void) | undefined;
   /**
    * Adds an entry per file to the repeatable group at `groupKey`, whose only field is a file, after
    * the rows `rowIds` it has.
@@ -551,11 +551,13 @@ function FieldControl({
           ) : (
             <AttachmentLink attachment={field.file} />
           )}
-          <FilePickButton
-            {...control}
-            label={field.file === null ? t("Upload") : t("Replace")}
-            onPick={(file) => onUpload(field.key, file)}
-          />
+          {onUpload !== undefined && (
+            <FilePickButton
+              {...control}
+              label={field.file === null ? t("Upload") : t("Replace")}
+              onPick={(file) => onUpload(field.key, file)}
+            />
+          )}
         </div>
       );
     case "foreignKey":
@@ -1531,11 +1533,13 @@ function CellControl({
       return (
         <div className="flex min-h-9 flex-wrap items-center gap-2 px-1.5 py-1">
           {field.file === null ? null : <AttachmentLink attachment={field.file} />}
-          <FilePickButton
-            {...control}
-            label={field.file === null ? t("Upload") : t("Replace")}
-            onPick={(file) => onUpload(field.key, file)}
-          />
+          {onUpload !== undefined && (
+            <FilePickButton
+              {...control}
+              label={field.file === null ? t("Upload") : t("Replace")}
+              onPick={(file) => onUpload(field.key, file)}
+            />
+          )}
         </div>
       );
     case "foreignKey":

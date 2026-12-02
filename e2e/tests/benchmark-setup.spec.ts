@@ -185,7 +185,16 @@ test("prefills editable expectations from the recorded run's workflow step", asy
           type: "group",
           label: "Quote items",
           repeatable: true,
-          fields: [{ id: "product_name", type: "text", label: "Product" }],
+          fields: [
+            { id: "product_name", type: "text", label: "Product" },
+            {
+              id: "specifications",
+              type: "group",
+              label: "Specifications",
+              repeatable: true,
+              fields: [{ id: "finish", type: "text", label: "Finish" }],
+            },
+          ],
         },
       },
       { type: "attach_automation", stepId: stepDefinitionId, automationId: automation.id },
@@ -226,6 +235,16 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     fieldKey: "quote_items.first_item.product_name",
     value: "Steel bolts",
   });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    fieldKey: "quote_items.first_item.specifications",
+    value: ["first_specification"],
+  });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    fieldKey: "quote_items.first_item.specifications.first_specification.finish",
+    value: "Zinc",
+  });
   await rpc(page, "workflows.runStepAutomation", { stepId, automationId: automation.id });
   await page.goto("/settings/automations/runs");
   await expect(page.getByRole("img", { name: "Failed" })).toBeVisible();
@@ -245,14 +264,16 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await showRecordedInput.click();
   await expect(recordedInput).toBeVisible();
   await expect(page.getByRole("spinbutton", { name: "Expected value" })).toHaveValue("42.5");
-  await expect(page.getByRole("textbox", { name: "Expected value" })).toHaveValue(
-    JSON.stringify([{ product_name: "Steel bolts" }], null, 2),
-  );
+  await expect(page.getByRole("textbox", { name: "Product" })).toHaveValue("Steel bolts");
+  const finish = page.getByRole("textbox", { name: "Finish, entry 1" });
+  await expect(finish).toHaveValue("Zinc");
   await page.getByRole("spinbutton", { name: "Expected value" }).fill("40");
   await page.getByLabel("Name", { exact: true }).fill("Recorded quote");
   await page.getByLabel("Result description").fill("Check the net unit price and quote items.");
+  await finish.fill("Polished");
   await page.getByRole("button", { name: "Save case" }).click();
   await page.getByText("Recorded quote", { exact: true }).click();
   await expect(page.getByText("40", { exact: true })).toBeVisible();
   await expect(page.getByText(/Steel bolts/)).toBeVisible();
+  await expect(page.getByText(/Polished/)).toBeVisible();
 });

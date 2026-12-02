@@ -175,9 +175,10 @@ const evaluate = Effect.fnUntraced(function* (
         const definition = findStep(version.steps, step.stepDefinitionId)?.step;
         const resolved = resolveFieldPath(definition?.fields ?? [], check.fieldId);
         actual =
-          typeof resolved === "string"
+          typeof resolved === "string" || resolved.field.type !== "group"
             ? undefined
-            : readStepOutput(resolved.field, step.values, check.fieldId);
+            : (readStepOutput(resolved.field, step.values, check.fieldId) ??
+              (resolved.field.repeatable ? [] : {}));
       }
       break;
     }
