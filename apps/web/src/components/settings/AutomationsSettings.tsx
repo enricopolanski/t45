@@ -19,7 +19,7 @@ import {
   TimerIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -59,6 +59,7 @@ import { toastManager } from "../ui/toast";
 import { RunHistory } from "../work/RunPage";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { runNumber, runTitle } from "../work/workLogic";
+import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
 import {
   draftOf,
   type DraftPhase,
@@ -98,96 +99,95 @@ export function AutomationsSettings() {
       (a, b) => DateTime.toEpochMillis(b.run.startedAt) - DateTime.toEpochMillis(a.run.startedAt),
     );
   return (
-    <div className="flex min-h-0 flex-1 flex-wrap overflow-y-auto">
-      <nav
-        aria-label={t("Automations")}
-        className="flex shrink-0 grow basis-60 flex-col gap-1 border-e px-3 py-4"
-      >
-        <AutomationNavButton isCurrent={selected === null} onSelect={() => setSelectedId(null)}>
-          <CirclePlayIcon aria-hidden className="size-4 shrink-0" />
-          {t("All automations")}
-        </AutomationNavButton>
-        <h2 className="mt-3 px-2 text-xs leading-6 font-medium text-muted-foreground">
-          {t("Automations")}
-        </h2>
-        {(automations ?? []).map((automation) => (
-          <AutomationNavButton
-            key={automation.id}
-            isCurrent={automation.id === selected?.id}
-            onSelect={() => setSelectedId(automation.id)}
-          >
-            <span
-              aria-hidden
-              className="flex size-5 shrink-0 items-center justify-center rounded-full bg-info/8 text-info-foreground"
-            >
-              <BotIcon className="size-3" />
-            </span>
-            <span className="min-w-0">{automation.title}</span>
+    <AutomationSettingsLayout
+      label={t("Automations")}
+      navigation={
+        <>
+          <AutomationNavButton isCurrent={selected === null} onSelect={() => setSelectedId(null)}>
+            <CirclePlayIcon aria-hidden className="size-4 shrink-0" />
+            {t("All automations")}
           </AutomationNavButton>
-        ))}
-        <Button
-          size="sm"
-          variant="outline"
-          className="mt-3"
-          onClick={() => setEditor({ automation: null })}
-        >
-          <PlusIcon aria-hidden />
-          {t("New automation")}
-        </Button>
-      </nav>
-      <div className="min-w-0 shrink grow-[999] basis-120 p-6">
-        <div className="mb-4 flex items-start gap-2">
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <h2 className="text-2xl font-semibold tracking-tight">
-              {selected?.title ?? t("All automations")}
-            </h2>
+          <h2 className="mt-3 px-2 text-xs leading-6 font-medium text-muted-foreground">
+            {t("Automations")}
+          </h2>
+          {(automations ?? []).map((automation) => (
+            <AutomationNavButton
+              key={automation.id}
+              isCurrent={automation.id === selected?.id}
+              onSelect={() => setSelectedId(automation.id)}
+            >
+              <span
+                aria-hidden
+                className="flex size-5 shrink-0 items-center justify-center rounded-full bg-info/8 text-info-foreground"
+              >
+                <BotIcon className="size-3" />
+              </span>
+              <span className="min-w-0">{automation.title}</span>
+            </AutomationNavButton>
+          ))}
+          <Button
+            size="sm"
+            variant="outline"
+            className="mt-3"
+            onClick={() => setEditor({ automation: null })}
+          >
+            <PlusIcon aria-hidden />
+            {t("New automation")}
+          </Button>
+        </>
+      }
+    >
+      <div className="mb-4 flex items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <h2 className="text-2xl font-semibold tracking-tight">
+            {selected?.title ?? t("All automations")}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {selected === null
+              ? t("Showing runs from all automations")
+              : t("Showing runs from this automation")}
+          </p>
+          {selected?.schedule !== undefined && (
             <p className="text-sm text-muted-foreground">
-              {selected === null
-                ? t("Showing runs from all automations")
-                : t("Showing runs from this automation")}
+              {selected.schedule.type === "webhook"
+                ? t("Runs on each request to its webhook URL")
+                : selected.nextRunAt === undefined
+                  ? null
+                  : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
             </p>
-            {selected?.schedule !== undefined && (
-              <p className="text-sm text-muted-foreground">
-                {selected.schedule.type === "webhook"
-                  ? t("Runs on each request to its webhook URL")
-                  : selected.nextRunAt === undefined
-                    ? null
-                    : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
-              </p>
-            )}
-          </div>
-          {selected !== null && (
-            <AutomationActions
-              automation={selected}
-              onEdit={() => setEditor({ automation: selected })}
-              onArchived={automationsQuery.refresh}
-            />
           )}
         </div>
-        {automationsQuery.error ? (
-          <ErrorText text={automationsQuery.error} />
-        ) : !automations ? (
-          <p className="text-sm text-muted-foreground">{t("Loading automations…")}</p>
-        ) : runs.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t("No runs yet.")}</p>
-        ) : (
-          <section aria-label={t("Runs")} className="overflow-hidden rounded-xl border bg-card">
-            <h3 className="bg-muted/40 px-4 py-2.5 text-xs font-medium text-muted-foreground">
-              {runs.length === 1 ? t("1 run") : t("{0} runs", runs.length)}
-            </h3>
-            <ol>
-              {runs.map(({ run, automation, number }) => (
-                <AutomationRunRow
-                  key={run.chatId}
-                  run={run}
-                  automation={automation}
-                  number={number}
-                />
-              ))}
-            </ol>
-          </section>
+        {selected !== null && (
+          <AutomationActions
+            automation={selected}
+            onEdit={() => setEditor({ automation: selected })}
+            onArchived={automationsQuery.refresh}
+          />
         )}
       </div>
+      {automationsQuery.error ? (
+        <ErrorText text={automationsQuery.error} />
+      ) : !automations ? (
+        <p className="text-sm text-muted-foreground">{t("Loading automations…")}</p>
+      ) : runs.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t("No runs yet.")}</p>
+      ) : (
+        <section aria-label={t("Runs")} className="overflow-hidden rounded-xl border bg-card">
+          <h3 className="bg-muted/40 px-4 py-2.5 text-xs font-medium text-muted-foreground">
+            {runs.length === 1 ? t("1 run") : t("{0} runs", runs.length)}
+          </h3>
+          <ol>
+            {runs.map(({ run, automation, number }) => (
+              <AutomationRunRow
+                key={run.chatId}
+                run={run}
+                automation={automation}
+                number={number}
+              />
+            ))}
+          </ol>
+        </section>
+      )}
       {editor ? (
         <AutomationEditorDialog
           automation={editor.automation}
@@ -195,32 +195,7 @@ export function AutomationsSettings() {
           onClose={() => setEditor(null)}
         />
       ) : null}
-    </div>
-  );
-}
-
-function AutomationNavButton({
-  isCurrent,
-  onSelect,
-  children,
-}: {
-  readonly isCurrent: boolean;
-  readonly onSelect: () => void;
-  readonly children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      aria-current={isCurrent || undefined}
-      onClick={onSelect}
-      className={`flex min-h-8 items-center gap-2 rounded-md px-2 py-1 text-start text-sm ${
-        isCurrent
-          ? "bg-accent font-medium text-foreground"
-          : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-      }`}
-    >
-      {children}
-    </button>
+    </AutomationSettingsLayout>
   );
 }
 

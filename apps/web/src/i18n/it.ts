@@ -1,6 +1,16 @@
 import type { Message } from "./de";
 
 export const it = {
+  "All benchmarks": "Tutti i benchmark",
+  "Benchmark tasks": "Attività di benchmark",
+  "Benchmark comparisons": "Confronti del benchmark",
+  "Import task": "Importa attività",
+  "Choose a JSON file with the task and its cases.":
+    "Scegli un file JSON con l’attività e i suoi casi.",
+  "Grader pinned": "Valutatore fissato",
+  "Could not pin grader": "Impossibile fissare il valutatore",
+  Checks: "Verifiche",
+  "No messages.": "Nessun messaggio.",
   "Invalid benchmark task.": "Attività di benchmark non valida.",
   "Benchmark task": "Attività di benchmark",
   Graders: "Valutatori",

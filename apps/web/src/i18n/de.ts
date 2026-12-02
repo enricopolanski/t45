@@ -1,4 +1,14 @@
 export const de = {
+  "All benchmarks": "Alle Benchmarks",
+  "Benchmark tasks": "Benchmark-Aufgaben",
+  "Benchmark comparisons": "Benchmark-Vergleiche",
+  "Import task": "Aufgabe importieren",
+  "Choose a JSON file with the task and its cases.":
+    "Wähle eine JSON-Datei mit der Aufgabe und ihren Fällen aus.",
+  "Grader pinned": "Bewerter ausgewählt",
+  "Could not pin grader": "Bewerter konnte nicht ausgewählt werden",
+  Checks: "Prüfungen",
+  "No messages.": "Keine Nachrichten.",
   "Invalid benchmark task.": "Ungültige Benchmark-Aufgabe.",
   "Benchmark task": "Benchmark-Aufgabe",
   Graders: "Bewerter",
