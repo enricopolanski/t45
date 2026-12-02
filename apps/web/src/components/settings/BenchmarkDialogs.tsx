@@ -12,6 +12,7 @@ import { Button } from "../ui/button";
 import {
   Dialog,
   DialogClose,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogPanel,
@@ -20,11 +21,81 @@ import {
 } from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
+import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
 type Tasks = ApiSuccess<"benchmarks.inventory">["tasks"];
 const ALL_CASES = "all";
 const modelsQuery = apiQuery("agents.listModels")(undefined);
+
+export function CreateBenchmarkDialog({
+  onClose,
+  onCreated,
+}: {
+  readonly onClose: () => void;
+  readonly onCreated: (id: string) => void;
+}) {
+  const t = useTranslation();
+  const formId = useId();
+  const [name, setName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canCreate = name.trim().length > 0 && !saving;
+  const create = async () => {
+    if (!canCreate) return;
+    setSaving(true);
+    setError(null);
+    try {
+      onCreated(await api("benchmarks.create", { title: name.trim() }));
+    } catch (failure) {
+      setError(describeFailure(failure));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !saving) onClose();
+      }}
+    >
+      <DialogPopup>
+        <DialogHeader>
+          <DialogTitle>{t("New benchmark")}</DialogTitle>
+        </DialogHeader>
+        <DialogPanel>
+          <form
+            id={formId}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void create();
+            }}
+          >
+            <Field label={t("Name")}>
+              <Input
+                required
+                maxLength={200}
+                disabled={saving}
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+            </Field>
+            {error !== null && <ErrorText text={error} className="mt-3" />}
+          </form>
+        </DialogPanel>
+        <DialogFooter>
+          <DialogClose render={<Button size="sm" variant="outline" disabled={saving} />}>
+            {t("Cancel")}
+          </DialogClose>
+          <Button size="sm" type="submit" form={formId} disabled={!canCreate}>
+            {t("Save")}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </Dialog>
+  );
+}
 
 export function RunBenchmarkDialog({
   tasks,
@@ -114,7 +185,10 @@ export function RunBenchmarkDialog({
     >
       <DialogPopup className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>{t("New benchmark")}</DialogTitle>
+          <DialogTitle>{t("Run benchmark")}</DialogTitle>
+          <DialogDescription>
+            {t("Choose a task, then pick the agents and model settings to compare.")}
+          </DialogDescription>
         </DialogHeader>
         <DialogPanel>
           <form

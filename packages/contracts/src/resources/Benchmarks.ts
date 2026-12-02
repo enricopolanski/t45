@@ -6,7 +6,7 @@ import { AdminOnly } from "../auth/Authorization.ts";
 import { BenchmarkRun, Mode, Refused } from "../models/Benchmark.ts";
 import { ChatId } from "../models/Chat.ts";
 import { RunStatus } from "../models/ChatOrigin.ts";
-import { StringId, TrimmedNonEmptyString } from "../models/primitives.ts";
+import { StringId, Title, TrimmedNonEmptyString } from "../models/primitives.ts";
 
 const Selection = {
   taskId: StringId,
@@ -49,6 +49,7 @@ export const BenchmarkTranscript = Schema.fromJsonString(
 );
 
 export const Benchmarks = RpcGroup.make(
+  Rpc.make("create", { payload: { title: Title }, success: StringId }),
   Rpc.make("inventory", { success: BenchmarkInventory }),
   Rpc.make("watchRuns", { success: Schema.Array(BenchmarkRun), stream: true }),
   Rpc.make("transcript", {

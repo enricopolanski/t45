@@ -26,6 +26,7 @@ const GraderCandidates = Schema.fromJsonString(
 );
 
 const encodeStartedAt = Schema.encodeSync(BenchmarkRun.fields.startedAt);
+const encodeTask = Schema.encodeSync(TaskJson);
 const decodeTask = Schema.decodeUnknownSync(TaskJson);
 const encodeComparison = Schema.encodeSync(ComparisonJson);
 const decodeComparison = Schema.decodeUnknownSync(ComparisonJson);
@@ -101,6 +102,9 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => rows.filter((row) => row !== null)),
       Effect.orDie,
     ),
+    insertTask: (task: BenchmarkTask) =>
+      sql`INSERT INTO benchmark_tasks (id, definition)
+        VALUES (${task.id}, ${encodeTask(task)})`.pipe(Effect.asVoid, Effect.orDie),
     setGrader: (taskId: string, grader: typeof Pinned.Type) =>
       sql`UPDATE benchmark_tasks SET grader = ${encodePinned(grader)}
         WHERE id = ${taskId}`.pipe(Effect.asVoid, Effect.orDie),

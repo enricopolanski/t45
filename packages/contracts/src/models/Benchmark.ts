@@ -99,7 +99,8 @@ export type BenchmarkCase = typeof BenchmarkCase.Type;
 export const BenchmarkTask = Schema.Struct({
   id: StringId,
   title: Title,
-  cases: Schema.NonEmptyArray(BenchmarkCase),
+  // A new benchmark starts as a draft with no cases.
+  cases: Schema.Array(BenchmarkCase),
   rubric: Schema.optionalKey(
     Schema.Struct({
       criteria: Schema.NonEmptyArray(Criterion),

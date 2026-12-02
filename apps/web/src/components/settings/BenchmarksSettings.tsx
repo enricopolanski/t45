@@ -6,6 +6,7 @@ import {
   ChevronRightIcon,
   FlaskConicalIcon,
   HistoryIcon,
+  PlayIcon,
   PlusIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -17,7 +18,7 @@ import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
-import { RunBenchmarkDialog } from "./BenchmarkDialogs";
+import { CreateBenchmarkDialog, RunBenchmarkDialog } from "./BenchmarkDialogs";
 import { BenchmarkResults, BenchmarkStatus } from "./BenchmarkResults";
 
 const inventoryQuery = apiQuery("benchmarks.inventory")(undefined);
@@ -31,9 +32,13 @@ export function BenchmarksSettings() {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [runId, setRunId] = useState<string | null>(null);
-  const [isRunDialogOpen, setRunDialogOpen] = useState(false);
+  const [dialog, setDialog] = useState<"create" | "run" | null>(null);
   const tasks = inventory.data?.tasks ?? [];
   const task = tasks.find(({ id }) => id === taskId);
+  const runnableTasks = tasks.filter(
+    (candidate) => candidate.samples.length > 0 || candidate.cases.some(({ isReady }) => isReady),
+  );
+  const canRun = runnableTasks.some((candidate) => taskId === null || candidate.id === taskId);
   const run = runs.data?.find(({ id }) => id === runId);
   const visibleRuns = runs.data?.filter((row) => taskId === null || row.taskId === taskId) ?? [];
   const isEmpty = runs.data !== null && runId === null && visibleRuns.length === 0;
@@ -102,11 +107,13 @@ export function BenchmarksSettings() {
               <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
               {task && (
                 <p className="text-sm text-muted-foreground">
-                  {t(
-                    "{0} of {1} ready",
-                    task.cases.filter(({ isReady }) => isReady).length,
-                    task.cases.length,
-                  )}
+                  {task.cases.length === 0
+                    ? `${t("Benchmark cases")} · ${t("None")}`
+                    : t(
+                        "{0} of {1} ready",
+                        task.cases.filter(({ isReady }) => isReady).length,
+                        task.cases.length,
+                      )}
                 </p>
               )}
               {task?.pinnedGrader && (
@@ -115,12 +122,16 @@ export function BenchmarksSettings() {
                 </p>
               )}
             </div>
-            {!isEmpty && tasks.length > 0 && (
-              <Button size="sm" variant="outline" onClick={() => setRunDialogOpen(true)}>
-                <PlusIcon aria-hidden />
-                {t("New benchmark")}
+            {canRun && (
+              <Button size="sm" variant="outline" onClick={() => setDialog("run")}>
+                <PlayIcon aria-hidden />
+                {t("Run benchmark")}
               </Button>
             )}
+            <Button size="sm" variant="outline" onClick={() => setDialog("create")}>
+              <PlusIcon aria-hidden />
+              {t("New benchmark")}
+            </Button>
           </header>
           {runs.error ? (
             <ErrorText text={runs.error} />
@@ -128,23 +139,14 @@ export function BenchmarksSettings() {
             <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
           ) : inventory.data === null && isEmpty ? (
             !inventory.error && <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
-          ) : isEmpty && tasks.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {t("No benchmark tasks are configured.")}
-            </p>
           ) : isEmpty ? (
-            <section className="flex flex-col items-start gap-3 rounded-xl border bg-card p-4">
-              <div className="flex flex-col gap-1">
-                <h3 className="text-sm font-semibold">{t("No benchmark runs yet.")}</h3>
-                <p className="text-sm text-muted-foreground">
-                  {t("Choose a task, then pick the agents and model settings to compare.")}
-                </p>
-              </div>
-              <Button size="sm" onClick={() => setRunDialogOpen(true)}>
-                <PlusIcon aria-hidden />
-                {t("New benchmark")}
-              </Button>
-            </section>
+            <p className="text-sm text-muted-foreground">
+              {t(
+                tasks.length === 0
+                  ? "No benchmark tasks are configured."
+                  : "No benchmark runs yet.",
+              )}
+            </p>
           ) : (
             <section
               aria-label={t("Benchmark comparisons")}
@@ -162,15 +164,25 @@ export function BenchmarksSettings() {
           )}
         </>
       )}
-      {isRunDialogOpen && (
+      {dialog === "create" && (
+        <CreateBenchmarkDialog
+          onClose={() => setDialog(null)}
+          onCreated={(id) => {
+            inventory.refresh();
+            showTask(id);
+            setDialog(null);
+          }}
+        />
+      )}
+      {dialog === "run" && (
         <RunBenchmarkDialog
-          tasks={tasks}
+          tasks={runnableTasks}
           initialTaskId={taskId}
-          onClose={() => setRunDialogOpen(false)}
+          onClose={() => setDialog(null)}
           onStarted={(id, selectedTaskId) => {
             showTask(selectedTaskId);
             setRunId(id);
-            setRunDialogOpen(false);
+            setDialog(null);
           }}
         />
       )}

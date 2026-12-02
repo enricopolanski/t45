@@ -112,6 +112,12 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       });
 
     return Benchmarks.of({
+      "benchmarks.create": ({ title }) =>
+        Effect.gen(function* () {
+          const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+          yield* repository.insertTask({ id, title, cases: [] });
+          return id;
+        }),
       "benchmarks.inventory": () =>
         Effect.gen(function* () {
           const tasks = yield* repository.listTasks;
