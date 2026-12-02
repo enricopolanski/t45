@@ -90,7 +90,13 @@ export const Benchmarks = RpcGroup.make(
     success: Schema.Struct({
       input: Schema.String,
       files: Schema.Array(Schema.String),
-      stepFields: Schema.Array(Schema.Struct({ id: StringId, label: Schema.String })),
+      stepFields: Schema.Array(
+        Schema.Struct({
+          id: StringId,
+          label: Schema.String,
+          value: Schema.optionalKey(Schema.Json),
+        }),
+      ),
     }),
     error: Refused,
   }),

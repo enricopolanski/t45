@@ -7,8 +7,10 @@ import {
   type BenchmarkTask,
   type Check,
   isReady,
+  readStepOutput,
   Refused,
 } from "@t45/contracts/models/Benchmark";
+import { isSecretField } from "@t45/contracts/models/Field";
 import { runModel } from "@t45/contracts/models/Provider";
 import {
   RUN_REPORTING_CAPABILITY_ID,
@@ -161,7 +163,17 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           return {
             input: input.text,
             files: input.attachments.map(({ name }) => name),
-            stepFields: context?.definition.fields.map(({ id, label }) => ({ id, label })) ?? [],
+            stepFields:
+              context?.definition.fields
+                .filter((field) => field.type !== "file" && !isSecretField(field))
+                .map((field) => {
+                  const value = readStepOutput(field, context.step.values);
+                  return {
+                    id: field.id,
+                    label: field.label,
+                    ...(value === undefined ? {} : { value }),
+                  };
+                }) ?? [],
           };
         }),
       "benchmarks.addCase": ({ taskId, title, resultDescription, source, outputs }) =>
@@ -197,6 +209,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
               label: field.label.slice(0, 200).trim(),
               fieldId,
               expected,
+              ...(field.type === "group" ? { isGroup: true } : {}),
               ticketId: context.ticket.id,
               stepId: context.step.id,
             });

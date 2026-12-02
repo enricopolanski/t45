@@ -135,3 +135,124 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await page.reload();
   await expect(page.getByText("No benchmarks yet.")).toBeVisible();
 });
+
+test("prefills editable expectations from the recorded run's workflow step", async ({ signIn }) => {
+  const page = await signIn("benchmark-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Benchmark setup",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const { userId } = (await (await page.request.get("/api/auth/session")).json()) as {
+    userId: string;
+  };
+  const { models } = await rpc<{ models: ReadonlyArray<{ slug: string }> }>(
+    page,
+    "agents.listModels",
+    null,
+  );
+  const agent = await rpc<{ id: string }>(page, "agents.create", {
+    name: "Extraction agent",
+    model: models[0]!.slug,
+    instructions: "",
+    skills: [],
+    capabilities: ["step-operations"],
+    files: {},
+    permissions: { network: "provider" },
+    isConversational: false,
+  });
+  const automation = await rpc<{ id: string }>(page, "automations.create", {
+    title: "Extract quote",
+    prompt: "Read the quote and record the items.",
+    agentId: agent.id,
+  });
+  const stepDefinitionId = "intake";
+  const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
+    name: "Quote workflow",
+    edits: [
+      { type: "add_step", stepId: stepDefinitionId, parentStepId: null, index: 0, name: "Intake" },
+      {
+        type: "add_field",
+        stepId: stepDefinitionId,
+        index: 0,
+        field: { id: "unit_price", type: "number", label: "Unit price" },
+      },
+      {
+        type: "add_field",
+        stepId: stepDefinitionId,
+        index: 1,
+        field: {
+          id: "quote_items",
+          type: "group",
+          label: "Quote items",
+          repeatable: true,
+          fields: [{ id: "product_name", type: "text", label: "Product" }],
+        },
+      },
+      { type: "attach_automation", stepId: stepDefinitionId, automationId: automation.id },
+    ],
+  });
+  const { projectId } = await rpc<{ projectId: string }>(page, "workflows.createProject", {
+    workflowId,
+    name: "Quotes",
+  });
+  const { version } = await rpc<{ version: { id: string; revision: number } }>(
+    page,
+    "workflows.getWorkflow",
+    { workflowId },
+  );
+  for (const member of [userId, agent.id])
+    await rpc(page, "workflows.addStepMember", {
+      projectId,
+      stepId: stepDefinitionId,
+      userId: member,
+    });
+  await rpc(page, "workflows.adoptWorkflowVersion", {
+    projectId,
+    versionId: version.id,
+    revision: version.revision,
+  });
+  const { stepId } = await rpc<{ stepId: string }>(page, "workflows.startTicket", {
+    projectId,
+    title: "Supplier quote",
+  });
+  await rpc(page, "workflows.setStepField", { stepId, fieldKey: "unit_price", value: 42.5 });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    fieldKey: "quote_items",
+    value: ["first_item"],
+  });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    fieldKey: "quote_items.first_item.product_name",
+    value: "Steel bolts",
+  });
+  await rpc(page, "workflows.runStepAutomation", { stepId, automationId: automation.id });
+  await page.goto("/settings/automations/runs");
+  await expect(page.getByRole("img", { name: "Failed" })).toBeVisible();
+
+  const taskId = await rpc<string>(page, "benchmarks.create", { agentId: agent.id });
+  await page.goto(`/settings/automations/benchmarks?taskId=${taskId}`);
+  await page.getByRole("link", { name: "Add case", exact: true }).click();
+  await page.getByRole("combobox", { name: "Case source" }).click();
+  await page.getByRole("option", { name: "Recorded run" }).click();
+  await page.getByRole("combobox", { name: "Choose a run", exact: true }).click();
+  await page.getByRole("option", { name: /Supplier quote/ }).click();
+
+  const recordedInput = page.getByText("Read the quote and record the items.");
+  const showRecordedInput = page.getByText("Recorded input", { exact: true });
+  await expect(showRecordedInput).toBeVisible();
+  await expect(recordedInput).toBeHidden();
+  await showRecordedInput.click();
+  await expect(recordedInput).toBeVisible();
+  await expect(page.getByRole("spinbutton", { name: "Expected value" })).toHaveValue("42.5");
+  await expect(page.getByRole("textbox", { name: "Expected value" })).toHaveValue(
+    JSON.stringify([{ product_name: "Steel bolts" }], null, 2),
+  );
+  await page.getByRole("spinbutton", { name: "Expected value" }).fill("40");
+  await page.getByLabel("Name", { exact: true }).fill("Recorded quote");
+  await page.getByLabel("Result description").fill("Check the net unit price and quote items.");
+  await page.getByRole("button", { name: "Save case" }).click();
+  await page.getByText("Recorded quote", { exact: true }).click();
+  await expect(page.getByText("40", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Steel bolts/)).toBeVisible();
+});

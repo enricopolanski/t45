@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import { AttachmentId, ChatContextId } from "./Attachment.ts";
 import { AutomationId } from "./Automation.ts";
 import { ChatId } from "./Chat.ts";
+import { type Field, type FieldValues, groupRows, isSecretField } from "./Field.ts";
 import { Title, StringId, TrimmedNonEmptyString } from "./primitives.ts";
 import { Collection, CollectionRecord } from "./Collection.ts";
 import { Project, Ticket, Workflow, WorkflowVersion } from "./Workflow.ts";
@@ -36,6 +37,7 @@ const Check = Schema.Union([
     stepId: StringId,
     fieldId: TrimmedNonEmptyString,
     expected: Schema.Json,
+    isGroup: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.TaggedStruct("stepStatus", {
     label: Title,
@@ -164,6 +166,29 @@ export type BenchmarkRun = typeof BenchmarkRun.Type;
 
 export const isReady = (task: BenchmarkTask, example: BenchmarkCase) =>
   example.checks.length > 0 || task.rubric !== undefined;
+
+/** Groups compare their row contents because a replay can assign different row IDs. */
+export function readStepOutput(
+  field: Field,
+  values: FieldValues,
+  path = field.id,
+): Schema.Json | undefined {
+  if (field.type === "file" || isSecretField(field)) return undefined;
+  const value = Object.hasOwn(values, path) ? values[path] : undefined;
+  if (field.type !== "group") return value;
+  const rows = groupRows(field, value).map((rowId) => {
+    const prefix = rowId === null ? path : `${path}.${rowId}`;
+    return Object.fromEntries(
+      field.fields.flatMap((child) => {
+        const output = readStepOutput(child, values, `${prefix}.${child.id}`);
+        return output === undefined ? [] : [[child.id, output]];
+      }),
+    );
+  });
+  if (field.repeatable) return value === undefined ? undefined : rows;
+  const [row] = rows;
+  return row !== undefined && Object.keys(row).length > 0 ? row : undefined;
+}
 
 export const isComplete = (attempt: Attempt) =>
   attempt.candidate.failure === null && (attempt.grader?.failure ?? null) === null;

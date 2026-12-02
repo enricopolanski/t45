@@ -40,6 +40,26 @@ const newOutput = (id: number, source: OutputRow["source"]): OutputRow => ({
   value: "",
 });
 
+function recordedOutput(id: number, fieldId: string, value: Schema.Json): OutputRow {
+  const type =
+    value === null
+      ? "null"
+      : typeof value === "string"
+        ? "text"
+        : typeof value === "object"
+          ? "json"
+          : typeof value === "number"
+            ? "number"
+            : "boolean";
+  return {
+    id,
+    source: "step",
+    fieldId,
+    type,
+    value: type === "json" ? JSON.stringify(value, null, 2) : String(value),
+  };
+}
+
 function expectedValue(row: OutputRow): Schema.Json | undefined {
   switch (row.type) {
     case "text":
@@ -130,10 +150,15 @@ function CaseForm({
   const [input, setInput] = useState("");
   const [files, setFiles] = useState<ReadonlyArray<File>>([]);
   const [description, setDescription] = useState("");
-  const [rows, setRows] = useState([newOutput(0, "answer")]);
+  const [editedRows, setEditedRows] = useState<ReadonlyArray<OutputRow> | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stepFields = savedInput.data?.stepFields ?? [];
+  const recordedRows = stepFields.flatMap(({ id, value }, index) =>
+    value === undefined ? [] : [recordedOutput(-1 - index, id, value)],
+  );
+  const rows = editedRows ?? (recordedRows.length > 0 ? recordedRows : [newOutput(0, "answer")]);
+  const isLoadingRun = origin === "history" && selectedRun !== null && savedInput.data === null;
   const outputs = rows.map(({ source, fieldId, ...row }) => ({
     source,
     fieldId: fieldId.trim(),
@@ -155,9 +180,7 @@ function CaseForm({
         (source === "answer" || stepFields.some(({ id }) => id === fieldId)),
     );
   const updateRow = (id: number, patch: Partial<OutputRow>) =>
-    setRows((current) => current.map((row) => (row.id === id ? { ...row, ...patch } : row)));
-  const resetOutputTargets = (source: OutputRow["source"]) =>
-    setRows((current) => current.map((row) => ({ ...row, source, fieldId: "" })));
+    setEditedRows(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
   const save = async () => {
     if (!ready) return;
     const valid = outputs.flatMap(({ source, fieldId, expected }) =>
@@ -215,7 +238,7 @@ function CaseForm({
               onValueChange={(value) => {
                 if (value === null || value === origin) return;
                 setOrigin(value);
-                resetOutputTargets("answer");
+                setEditedRows(null);
               }}
             >
               <SelectTrigger>
@@ -247,8 +270,9 @@ function CaseForm({
                   items={historyOptions}
                   value={selectedRun}
                   onValueChange={(value) => {
+                    if (value === selectedRun) return;
                     setSelectedRun(value);
-                    resetOutputTargets("answer");
+                    setEditedRows(null);
                   }}
                   disabled={history.length === 0}
                 >
@@ -269,10 +293,13 @@ function CaseForm({
                   </p>
                 )}
               </Field>
+              {isLoadingRun && savedInput.error === null && (
+                <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
+              )}
               {savedInput.error !== null && <ErrorText text={savedInput.error} />}
               {savedInput.data !== null && (
                 <div className="space-y-2 text-sm text-muted-foreground">
-                  <details>
+                  <details key={selectedRun}>
                     <summary className="cursor-pointer font-medium">{t("Recorded input")}</summary>
                     <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">
                       {savedInput.data.input}
@@ -296,7 +323,7 @@ function CaseForm({
       </section>
 
       <section className="rounded-xl border border-border bg-card p-5">
-        <Fieldset disabled={busy}>
+        <Fieldset disabled={busy || isLoadingRun}>
           <h2 className="text-base font-semibold">{t("Good result")}</h2>
           <Field
             label={t("Result description")}
@@ -321,7 +348,7 @@ function CaseForm({
                 onRemove={
                   rows.length === 1
                     ? undefined
-                    : () => setRows((current) => current.filter(({ id }) => id !== row.id))
+                    : () => setEditedRows(rows.filter(({ id }) => id !== row.id))
                 }
               />
             ))}
@@ -331,10 +358,7 @@ function CaseForm({
               className="self-start"
               onClick={() => {
                 const id = rowId.current++;
-                setRows((current) => [
-                  ...current,
-                  newOutput(id, stepFields.length > 0 ? "step" : "answer"),
-                ]);
+                setEditedRows([...rows, newOutput(id, stepFields.length > 0 ? "step" : "answer")]);
               }}
             >
               <PlusIcon aria-hidden />

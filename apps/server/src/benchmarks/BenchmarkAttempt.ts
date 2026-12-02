@@ -2,8 +2,15 @@ import type { SessionMessage } from "@opencode/schema/session-message";
 import { parseModelReference } from "@t45/contracts/models/Agent";
 import { AutomationId } from "@t45/contracts/models/Automation";
 import type { ChatAttachment } from "@t45/contracts/models/Attachment";
-import type { BenchmarkCase, Check } from "@t45/contracts/models/Benchmark";
-import { putTicketStep, stepInTicket, topLevelStep } from "@t45/contracts/models/Workflow";
+import { type BenchmarkCase, type Check, readStepOutput } from "@t45/contracts/models/Benchmark";
+import { resolveFieldPath } from "@t45/contracts/models/Field";
+import {
+  findStep,
+  putTicketStep,
+  stepInTicket,
+  topLevelStep,
+  type WorkflowVersion,
+} from "@t45/contracts/models/Workflow";
 import { BenchmarkTranscript } from "@t45/contracts/resources/Benchmarks";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -126,6 +133,7 @@ const evaluate = Effect.fnUntraced(function* (
   check: Check,
   messages: ReadonlyArray<SessionMessage.Info>,
   answer: string,
+  version: WorkflowVersion | undefined,
 ) {
   if (check._tag === "tool") {
     const calls = messages.flatMap((message) =>
@@ -163,6 +171,14 @@ const evaluate = Effect.fnUntraced(function* (
       const ticket = yield* (yield* TicketRepository).get(check.ticketId);
       const step = ticket === null ? null : stepInTicket(ticket, check.stepId);
       actual = check._tag === "stepField" ? step?.values[check.fieldId] : step?.status.type;
+      if (check._tag === "stepField" && check.isGroup && step !== null && version !== undefined) {
+        const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+        const resolved = resolveFieldPath(definition?.fields ?? [], check.fieldId);
+        actual =
+          typeof resolved === "string"
+            ? undefined
+            : readStepOutput(resolved.field, step.values, check.fieldId);
+      }
       break;
     }
     case "answer":
@@ -282,7 +298,9 @@ export const runAttempt = Effect.fnUntraced(function* (
     },
     checks:
       failure === null
-        ? yield* Effect.forEach(example.checks, (check) => evaluate(check, messages, answer))
+        ? yield* Effect.forEach(example.checks, (check) =>
+            evaluate(check, messages, answer, workflow?.version),
+          )
         : [],
   } satisfies SandboxResult;
 }, Effect.scoped);
