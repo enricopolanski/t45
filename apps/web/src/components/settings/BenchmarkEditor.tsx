@@ -85,16 +85,22 @@ function BenchmarkForm({
   const [error, setError] = useState<string | null>(null);
   const options = automations.map(({ id, title }) => ({ value: id, label: title }));
   const isLocked = Boolean(task?.automationId && task.cases.length > 0);
-  const target = automations.find(({ id }) => id === automationId);
+  const hasAvailableTarget = automations.some(({ id }) => id === automationId);
+  const canSave = !busy && (task === undefined || title.trim() !== "") && hasAvailableTarget;
   const save = async () => {
-    if (busy || !title.trim() || !description.trim() || automationId === null) return;
+    if (!canSave || automationId === null) return;
     setBusy(true);
     setError(null);
     try {
-      const details = { title: title.trim(), description: description.trim(), automationId };
-      let taskId = task?.id;
-      if (taskId === undefined) taskId = await api("benchmarks.create", details);
-      else await api("benchmarks.update", { ...details, taskId });
+      const taskId =
+        task === undefined ? await api("benchmarks.create", { automationId }) : task.id;
+      if (task !== undefined)
+        await api("benchmarks.update", {
+          taskId,
+          title: title.trim(),
+          description: description.trim(),
+          automationId,
+        });
       onSaved();
       void navigate({ to: benchmarksPath, search: { taskId } });
     } catch (failure) {
@@ -112,24 +118,27 @@ function BenchmarkForm({
       }}
     >
       <Fieldset disabled={busy}>
-        <Field label={t("Name")}>
-          <Input
-            required
-            maxLength={200}
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-          />
-        </Field>
-        <Field
-          label={t("Description")}
-          description={t("Describe what this benchmark should measure.")}
-        >
-          <Textarea
-            required
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </Field>
+        {task !== undefined && (
+          <>
+            <Field label={t("Name")}>
+              <Input
+                required
+                maxLength={200}
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+              />
+            </Field>
+            <Field
+              label={t("Description")}
+              description={t("Describe what this benchmark should measure.")}
+            >
+              <Textarea
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+              />
+            </Field>
+          </>
+        )}
         <Field label={t("Target automation")}>
           <Select
             items={options}
@@ -148,7 +157,7 @@ function BenchmarkForm({
               ))}
             </SelectPopup>
           </Select>
-          {isLocked && target === undefined && (
+          {isLocked && !hasAvailableTarget && (
             <p className="text-sm text-muted-foreground">{t("Automation unavailable.")}</p>
           )}
           {options.length === 0 && (
@@ -159,10 +168,7 @@ function BenchmarkForm({
         </Field>
         {error !== null && <ErrorText text={error} />}
         <div>
-          <Button
-            type="submit"
-            disabled={!title.trim() || !description.trim() || target === undefined}
-          >
+          <Button type="submit" disabled={!canSave}>
             {task === undefined ? t("Create benchmark") : t("Save")}
           </Button>
         </div>

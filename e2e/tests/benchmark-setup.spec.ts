@@ -41,12 +41,17 @@ test("sets up an automation benchmark and runs an ad-hoc case and a recorded cas
   await page.goto("/settings/automations/benchmarks");
   await page.getByRole("link", { name: "New benchmark" }).click();
   await expect(page.getByRole("heading", { name: "New benchmark", exact: true })).toBeVisible();
-  await page.getByLabel("Name", { exact: true }).fill("Price precision");
-  await page.getByLabel("Description", { exact: true }).fill("Check the amount before VAT.");
+  await expect(page.getByLabel("Name", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("Description", { exact: true })).toHaveCount(0);
+  const create = page.getByRole("button", { name: "Create benchmark" });
+  await expect(create).toBeDisabled();
   await page.getByRole("combobox", { name: "Target automation" }).click();
   await page.getByRole("option", { name: "Extract unit price", exact: true }).click();
-  await page.getByRole("button", { name: "Create benchmark" }).click();
-  await expect(page.getByText("Check the amount before VAT.")).toBeVisible();
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(
+    page.getByRole("heading", { name: "Extract unit price", exact: true }),
+  ).toBeVisible();
   await expect(page.getByText("Automation: Extract unit price")).toBeVisible();
 
   await page.getByRole("link", { name: "Add case", exact: true }).click();

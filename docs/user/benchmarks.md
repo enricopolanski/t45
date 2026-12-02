@@ -1,6 +1,6 @@
 # Benchmarks
 
-Open **Settings › Automations › Benchmarks** and choose **New benchmark**. Name it, describe what you want to measure, and select the automation to test.
+Open **Settings › Automations › Benchmarks** and choose **New benchmark**. Select the automation you want to test, then choose **Create benchmark**. The benchmark takes its name from the automation.
 
 Choose **Add case**. Enter input and attach files for an ad-hoc case, or pick a finished run from the target automation's history. A historical case uses the recorded run input. For a workflow run, saving the case also freezes a copy of the current ticket and its linked records. Checked step fields start empty in the copy.
 

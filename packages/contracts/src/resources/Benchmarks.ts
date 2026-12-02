@@ -56,12 +56,6 @@ const BenchmarkInventory = Schema.Struct({
   ),
 });
 
-const Details = {
-  title: Title,
-  description: TrimmedNonEmptyString,
-  automationId: AutomationId,
-};
-
 const CaseSource = Schema.Union([
   Schema.TaggedStruct("adHoc", {
     input: Schema.String,
@@ -86,8 +80,20 @@ export const BenchmarkTranscript = Schema.fromJsonString(
 );
 
 export const Benchmarks = RpcGroup.make(
-  Rpc.make("create", { payload: Details, success: StringId, error: Refused }),
-  Rpc.make("update", { payload: { taskId: StringId, ...Details }, error: Refused }),
+  Rpc.make("create", {
+    payload: { automationId: AutomationId },
+    success: StringId,
+    error: Refused,
+  }),
+  Rpc.make("update", {
+    payload: {
+      taskId: StringId,
+      title: Title,
+      description: Schema.String,
+      automationId: AutomationId,
+    },
+    error: Refused,
+  }),
   Rpc.make("caseSource", {
     payload: { taskId: StringId, chatId: ChatId },
     success: Schema.Struct({
