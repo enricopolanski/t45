@@ -815,6 +815,8 @@ export const it = {
   of: "di",
   "On demand": "Su richiesta",
   "On step entry": "All’ingresso nel passaggio",
+  "When the step-entry automations finish":
+    "Quando finiscono le automazioni all’ingresso nel passaggio",
   "When a comment mentions it": "Quando un commento la menziona",
   "Once the workflow is saved, every ticket shows the new layout, without a new version.":
     "Salvando il flusso, il nuovo layout appare in tutti i ticket senza creare una nuova versione.",

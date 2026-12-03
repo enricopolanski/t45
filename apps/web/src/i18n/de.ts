@@ -814,6 +814,7 @@ export const de = {
   of: "von",
   "On demand": "Bei Bedarf",
   "On step entry": "Bei Schrittbeginn",
+  "When the step-entry automations finish": "Wenn die Automationen bei Schrittbeginn fertig sind",
   "When a comment mentions it": "Wenn ein Kommentar sie erwähnt",
   "Once the workflow is saved, every ticket shows the new layout, without a new version.":
     "Nach dem Speichern des Workflows zeigen alle Tickets das neue Layout. Eine neue Version ist dafür nicht nötig.",
