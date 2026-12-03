@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 
 import { AttachmentId } from "./Attachment.ts";
-import { CalculationEdits, CalculationPreview, CalculationReview } from "./CalculationReview.ts";
+import { CalculationEdits, CalculationReview } from "./CalculationReview.ts";
 import {
   type Field,
   FieldPathSegment,
@@ -12,7 +12,6 @@ import {
   valuesProblem,
 } from "./Field.ts";
 import { NonNegativeInt, StringId, TrimmedNonEmptyString } from "./primitives.ts";
-import { StepPreviewColumns } from "./StepPreview.ts";
 import {
   StepResultSnapshot,
   type StepResultGroup,
@@ -59,11 +58,9 @@ export const StepCalculator = Schema.Struct({
   version: NonNegativeInt,
   kind: Schema.optionalKey(Schema.Literal("script")),
   review: Schema.optionalKey(Schema.Literal(true)),
-  sourceStepId: StringId,
   inputs: Schema.Record(TrimmedNonEmptyString, CalculatorInput),
   outputs: Schema.Record(TrimmedNonEmptyString, FieldPathSegment),
   labels: Schema.optionalKey(CalculatorLabels),
-  previewColumns: Schema.optionalKey(StepPreviewColumns),
   exportTemplateId: Schema.optionalKey(AttachmentId),
   exportAutomationId: Schema.optionalKey(StringId),
   items: Schema.optionalKey(CalculatorItems),
@@ -234,12 +231,29 @@ export const StepCalculation = Schema.Struct({
   items: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, FieldValues)),
   /** Records people chose to leave out of the calculation, by key. */
   excludedItems: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, ItemExclusion)),
+  /** By a candidate record's key, the source records people no longer compare it with. */
+  removedCandidates: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.UniqueArray(TrimmedNonEmptyString)),
+  ),
 });
+
+/** Candidates without the source records people removed them from; with none left, they go. */
+export const withoutRemovedCandidates = <
+  R extends { readonly key: string; readonly sourceRecordKeys: ReadonlyArray<string> },
+>(
+  rows: ReadonlyArray<R>,
+  removed: Readonly<Record<string, ReadonlyArray<string>>> = {},
+): ReadonlyArray<R> =>
+  rows.flatMap((row) => {
+    const gone = removed[row.key];
+    if (gone === undefined) return [row];
+    const kept = row.sourceRecordKeys.filter((key) => !gone.includes(key));
+    return kept.length === 0 ? [] : [{ ...row, sourceRecordKeys: kept }];
+  });
 
 export const CalculationResult = Schema.Struct({
   ...StepResultSnapshot.fields,
   review: Schema.optionalKey(CalculationReview),
-  preview: Schema.optionalKey(CalculationPreview),
   data: Schema.optionalKey(Schema.Json),
 });
 export type CalculationResult = typeof CalculationResult.Type;
@@ -247,7 +261,6 @@ export type CalculationResult = typeof CalculationResult.Type;
 const ScriptedReview = Schema.Struct({
   outputs: Schema.Record(TrimmedNonEmptyString, Schema.Json),
   review: Schema.optionalKey(CalculationReview),
-  preview: Schema.optionalKey(CalculationPreview),
   data: Schema.optionalKey(Schema.Json),
 });
 const decodeScriptedReview = Schema.decodeUnknownOption(ScriptedReview);

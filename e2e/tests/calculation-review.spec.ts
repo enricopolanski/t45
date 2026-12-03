@@ -6,15 +6,7 @@ const program = `import { readFile } from "node:fs/promises";
 const { base, $review } = JSON.parse(await readFile(process.argv[2], "utf8"));
 const discount = $review.edits.rows.editor?.discount ?? 0;
 const value = base - discount;
-const amount = { id: "amount", type: "number", value };
 const outputs = { value };
-const preview = {
-  columns: [{ id: "$label", label: "Name" }, { id: "amount", label: "Total" }],
-  rows: [{
-    key: "record", label: "Request", cells: { amount: { values: [amount] } },
-    history: { results: [amount], sources: [] },
-  }],
-};
 const review = {
   canApprove: true,
   sections: [{
@@ -30,7 +22,7 @@ const review = {
   }],
 };
 
-console.log(JSON.stringify($review.isPreview ? { outputs, preview } : { outputs, review }));
+console.log(JSON.stringify({ outputs, review }));
 `;
 
 test("recalculates manual inputs and completes the step with the approved version", async ({
@@ -133,12 +125,10 @@ test("recalculates manual inputs and completes the step with the approved versio
     title: "November request",
   });
   await rpc(page, "workflows.setStepField", { stepId, fieldKey: "base_total", value: 100 });
-  await page.goto(`/my-work/${stepId}`);
-  await page.getByRole("link", { name: /Review result.*Preliminary results/ }).click();
-  await expect(page.getByRole("cell", { name: "100", exact: true })).toBeVisible();
   const { nextStepId } = await rpc<{ nextStepId: string }>(page, "workflows.markStepDone", {
     stepId,
   });
+  await page.goto(`/my-work/${nextStepId}`);
   const getStep = () =>
     rpc<{
       calculatedReview?: { result: { revision: string } | null };

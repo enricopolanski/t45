@@ -200,16 +200,19 @@ export const layer = Layer.effect(
         SELECT value FROM json_each(${JSON.stringify(fields)})
         EXCEPT SELECT field_id FROM collection_search_fields WHERE collection_id = ${collectionId}
       `;
+      // The projection lacks fields it doesn't hold, and holds the last layout's while being redone.
+      const isUncovered = sql`EXISTS (${missingFields}) OR EXISTS (
+        SELECT 1 FROM collection_record_search_state WHERE collection_id = ${collectionId})`;
       // Coverage and record values must be read from the same layout snapshot. Coverage limits each
       // side to all or none of its rows: as a WHERE term, the records' side still read every record.
       return sql`(
         SELECT * FROM (SELECT collection_id, key, field_values FROM collection_record_search
           WHERE collection_id = ${collectionId} ${indexed}
-          LIMIT CASE WHEN EXISTS (${missingFields}) THEN 0 ELSE -1 END)
+          LIMIT CASE WHEN ${isUncovered} THEN 0 ELSE -1 END)
         UNION ALL
         SELECT * FROM (SELECT collection_id, key, field_values FROM collection_records
           WHERE collection_id = ${collectionId}
-          LIMIT CASE WHEN EXISTS (${missingFields}) THEN -1 ELSE 0 END)
+          LIMIT CASE WHEN ${isUncovered} THEN -1 ELSE 0 END)
       )`;
     };
     const queryValueCounts = (
@@ -231,6 +234,60 @@ export const layer = Layer.effect(
     };
     const asChoice = ({ value, count, link }: ValueCountRow): FilterChoice =>
       link === null ? { value, count } : { value, count, link };
+
+    /** The fields of a collection whose values the value index holds for every record. */
+    const valueIndexedFields = (collectionId: string) =>
+      sql<{ readonly fieldId: string }>`SELECT field_id AS "fieldId" FROM collection_value_index
+        WHERE collection_id = ${collectionId} AND is_complete = 1 AND is_removed = 0`.pipe(
+        Effect.map((rows) => new Set(rows.map(({ fieldId }) => fieldId))),
+      );
+    /** The keys of the records whose value-indexed field holds the filter's value, or lies in its range. */
+    const filteredKeys = (collectionId: string, fieldId: string, filter: Filters[string]) =>
+      sql`SELECT key FROM collection_record_values
+        WHERE collection_id = ${collectionId} AND field_id = ${fieldId} AND ${
+          typeof filter === "object"
+            ? sql.and([
+                ...(filter.min === undefined ? [] : [sql`value >= ${filter.min}`]),
+                ...(filter.max === undefined ? [] : [sql`value <= ${filter.max}`]),
+              ])
+            : sql`value = json_extract(${JSON.stringify(filter)}, '$')`
+        }`;
+    /**
+     * A value-indexed field's values, counted among the records `keys` selects, or all of them
+     * without it, each with the link one of their records holds in `linkFieldId`.
+     */
+    const indexedValueCounts = (
+      collectionId: string,
+      { fieldId, linkFieldId }: ValueField,
+      keys: Fragment | null,
+      selected?: Filters[string],
+    ) => {
+      const counted =
+        keys === null
+          ? sql`SELECT value, count, (SELECT key FROM collection_record_values sample
+                WHERE sample.collection_id = ${collectionId} AND sample.field_id = ${fieldId}
+                  AND sample.value = counted.value LIMIT 1) AS sample_key
+              FROM collection_value_counts counted
+              WHERE collection_id = ${collectionId} AND field_id = ${fieldId}`
+          : // CROSS JOIN keeps the matching records first: each one's value is then looked up by key.
+            sql`SELECT held.value, count(*) AS count, min(held.key) AS sample_key
+              FROM (${keys}) matched CROSS JOIN collection_record_values held
+                INDEXED BY collection_record_values_by_key
+                ON held.collection_id = ${collectionId} AND held.key = matched.key
+                  AND held.field_id = ${fieldId}
+              GROUP BY held.value`;
+      const link =
+        linkFieldId === undefined
+          ? sql`NULL`
+          : sql`(SELECT ${valueOf(linkFieldId)} FROM collection_records
+              WHERE collection_id = ${collectionId} AND key = sample_key)`;
+      const selectedFirst =
+        selected === undefined
+          ? sql``
+          : sql`value IS json_extract(${JSON.stringify(selected)}, '$') DESC,`;
+      return sql<ValueCountRow>`SELECT value, count, ${link} AS link FROM (${counted})
+        ORDER BY ${selectedFirst} value LIMIT 500`;
+    };
 
     const searchPage = Effect.fnUntraced(function* (
       search: RecordPage,
@@ -256,58 +313,93 @@ export const layer = Layer.effect(
               FROM collection_record_text_state WHERE collection_id = ${collectionId}`.pipe(
               Effect.map((rows) => rows.map((row) => row.isComplete === 1)),
             );
-      const source = searchSource(
-        collectionId,
-        search.words.length === 0
-          ? [...projectedFields]
-          : search.fields === null
-            ? null
-            : [...projectedFields, ...search.fields],
-        isIndexed === true ? indexedWords : [],
-      );
+      // Text narrows the records more cheaply through its own index than values do by key.
+      const valueIndexed =
+        search.words.length === 0 ? yield* valueIndexedFields(collectionId) : new Set<string>();
+      const isValueIndexed =
+        search.words.length === 0 &&
+        [...filterIds, ...fields.map(({ fieldId }) => fieldId)].every((id) => valueIndexed.has(id));
       const ctes: Array<Fragment> = [];
       const choices: Array<Fragment> = [];
-      let matching = hasCriteria
-        ? sql`SELECT key FROM ${source}
-            WHERE ${matchText(search)} AND ${matchFilters(filters, valueOf, listFieldIds)}`
-        : sql`SELECT key FROM collection_records WHERE ${inCollection}`;
-
-      if (fields.length > 0) {
-        const columns = new Map(
-          [...projectedFields].map((fieldId, index) => [fieldId, sql`${sql(`field_${index}`)}`]),
-        );
-        const projectedValue = (fieldId: string) => columns.get(fieldId)!;
-        const projection = [...columns].map(
-          ([fieldId, column]) => sql`${valueOf(fieldId)} AS ${column}`,
-        );
-        // Menus share one projection of their fields. Only a filtered page needs those record keys.
-        ctes.push(sql`projected AS MATERIALIZED (
-          SELECT ${hasCriteria ? sql`key,` : sql``} ${sql.csv(projection)}
-          FROM ${source} WHERE ${matchText(search)}
-        )`);
-        if (hasCriteria) {
-          matching = sql`SELECT key FROM projected
-            WHERE ${matchFilters(filters, projectedValue, listFieldIds)}`;
-        }
-        for (const { fieldId, linkFieldId } of fields) {
+      let matching = sql`SELECT key FROM collection_records WHERE ${inCollection}`;
+      if (isValueIndexed) {
+        // Each filter finds its records' keys; menus count the values of the records all others find.
+        const matchesOf = (applied: Filters) => {
+          const [first, ...rest] = Object.entries(applied).map(([fieldId, filter]) =>
+            filteredKeys(collectionId, fieldId, filter),
+          );
+          return first === undefined
+            ? null
+            : sql`SELECT DISTINCT key FROM (${first})
+                WHERE ${sql.and(rest.map((keys) => sql`key IN (${keys})`))}`;
+        };
+        matching = matchesOf(filters) ?? matching;
+        for (const field of fields) {
           // A menu offers replacement values under the other filters.
-          const { [fieldId]: selected, ...otherFilters } = filters;
-          const counted = countedValues(
-            sql`projected`,
-            projectedValue(fieldId),
-            listFieldIds.includes(fieldId),
-          );
-          const counts = queryValueCounts(
-            counted.source,
-            matchFilters(otherFilters, projectedValue, listFieldIds),
-            counted.value,
-            linkFieldId === undefined ? undefined : projectedValue(linkFieldId),
-            selected,
-          );
+          const { [field.fieldId]: selected, ...otherFilters } = filters;
+          const keys =
+            selected !== undefined
+              ? matchesOf(otherFilters)
+              : hasCriteria
+                ? sql`SELECT key FROM matching_keys`
+                : null;
           choices.push(
-            sql`, (SELECT json_group_array(json_array(value, count, link)) FROM (${counts}))
+            sql`, (SELECT json_group_array(json_array(value, count, link))
+                FROM (${indexedValueCounts(collectionId, field, keys, selected)}))
               AS ${sql(`choices_${choices.length}`)}`,
           );
+        }
+      } else {
+        const source = searchSource(
+          collectionId,
+          search.words.length === 0
+            ? [...projectedFields]
+            : search.fields === null
+              ? null
+              : [...projectedFields, ...search.fields],
+          isIndexed === true ? indexedWords : [],
+        );
+        if (hasCriteria)
+          matching = sql`SELECT key FROM ${source}
+            WHERE ${matchText(search)} AND ${matchFilters(filters, valueOf, listFieldIds)}`;
+
+        if (fields.length > 0) {
+          const columns = new Map(
+            [...projectedFields].map((fieldId, index) => [fieldId, sql`${sql(`field_${index}`)}`]),
+          );
+          const projectedValue = (fieldId: string) => columns.get(fieldId)!;
+          const projection = [...columns].map(
+            ([fieldId, column]) => sql`${valueOf(fieldId)} AS ${column}`,
+          );
+          // Menus share one projection of their fields. Only a filtered page needs those record keys.
+          ctes.push(sql`projected AS MATERIALIZED (
+            SELECT ${hasCriteria ? sql`key,` : sql``} ${sql.csv(projection)}
+            FROM ${source} WHERE ${matchText(search)}
+          )`);
+          if (hasCriteria) {
+            matching = sql`SELECT key FROM projected
+              WHERE ${matchFilters(filters, projectedValue, listFieldIds)}`;
+          }
+          for (const { fieldId, linkFieldId } of fields) {
+            // A menu offers replacement values under the other filters.
+            const { [fieldId]: selected, ...otherFilters } = filters;
+            const counted = countedValues(
+              sql`projected`,
+              projectedValue(fieldId),
+              listFieldIds.includes(fieldId),
+            );
+            const counts = queryValueCounts(
+              counted.source,
+              matchFilters(otherFilters, projectedValue, listFieldIds),
+              counted.value,
+              linkFieldId === undefined ? undefined : projectedValue(linkFieldId),
+              selected,
+            );
+            choices.push(
+              sql`, (SELECT json_group_array(json_array(value, count, link)) FROM (${counts}))
+                AS ${sql(`choices_${choices.length}`)}`,
+            );
+          }
         }
       }
 
@@ -318,29 +410,23 @@ export const layer = Layer.effect(
         matching = sql`SELECT key FROM matching_keys`;
       }
       ctes.push(sql`page AS (${matching} ORDER BY key LIMIT ${limit} OFFSET ${offset})`);
-      const matchSource = hasCriteria
-        ? sql`matching_keys`
-        : sql`collection_records WHERE ${inCollection}`;
       // A single read statement keeps page, counts and menus on one SQLite snapshot. Each part is a
       // column of its own, not a UNION ALL term: a Durable Object allows five terms per compound SELECT.
       const [row] = yield* sql<{
         readonly records: string;
-        readonly matchCount: number;
-        readonly totalCount: number | null;
+        readonly matchCount: number | null;
+        readonly totalCount: number;
         readonly [choices: `choices_${number}`]: string;
       }>`WITH ${sql.csv(ctes)}
         SELECT
           (SELECT json_group_array(json(record)) FROM (SELECT ${recordJson} AS record
             FROM collection_records
             WHERE ${inCollection} AND key IN (SELECT key FROM page) ORDER BY key)) AS records,
-          (SELECT count(*) FROM ${matchSource}) AS "matchCount",
-          ${
-            hasCriteria
-              ? sql`(SELECT count(*) FROM collection_records WHERE ${inCollection})`
-              : sql`NULL`
-          } AS "totalCount"
+          ${hasCriteria ? sql`(SELECT count(*) FROM matching_keys)` : sql`NULL`} AS "matchCount",
+          coalesce((SELECT count FROM collection_record_counts WHERE ${inCollection}), 0)
+            AS "totalCount"
         ${sql.join(" ", false)(choices)}`;
-      const matchCount = row?.matchCount ?? 0;
+      const totalCount = row?.totalCount ?? 0;
       const filterChoices: Record<string, ReadonlyArray<FilterChoice>> = {};
       for (const [index, { fieldId }] of fields.entries()) {
         const counted = yield* decodeChoices(row?.[`choices_${index}`] ?? "[]");
@@ -350,57 +436,125 @@ export const layer = Layer.effect(
       }
       return {
         records: yield* decodeRecordList(row?.records ?? "[]"),
-        matchCount,
-        totalCount: hasCriteria ? (row?.totalCount ?? 0) : matchCount,
+        matchCount: row?.matchCount ?? totalCount,
+        totalCount,
         filterChoices,
       };
     }, Effect.orDie);
 
+    /** The keys of the next batch of a collection's records after `afterKey`, in order. */
+    const batchKeys = (collectionId: string, afterKey: string) =>
+      sql<{ readonly key: string }>`SELECT key FROM collection_records
+        WHERE collection_id = ${collectionId} AND key > ${afterKey}
+        ORDER BY key LIMIT ${INDEX_BATCH}`;
+
     // The text index holds the records saved since migration 032 through its triggers; this indexes
     // the others, and a collection's again after its search fields change, a batch at a time.
-    const indexStep = transaction(
-      Effect.gen(function* () {
-        const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
-          SELECT searched.collection_id AS "collectionId", coalesce(state.after_key, '') AS "afterKey"
-          FROM (SELECT DISTINCT collection_id FROM collection_search_fields) searched
-          LEFT JOIN collection_record_text_state state USING (collection_id)
-          WHERE state.is_complete IS NOT 1 LIMIT 1`;
-        if (next === undefined) return false;
-        const { collectionId, afterKey } = next;
-        const keys = yield* sql<{ readonly key: string }>`SELECT key FROM collection_records
-          WHERE collection_id = ${collectionId} AND key > ${afterKey}
-          ORDER BY key LIMIT ${INDEX_BATCH}`;
-        const lastKey = keys.at(-1)?.key ?? afterKey;
-        yield* sql`INSERT INTO collection_record_text (collection_id, key, body)
-          SELECT collection_id, key, body FROM (
-            SELECT record.collection_id, record.key, (
-              SELECT group_concat(item.value, ' ')
-              FROM collection_search_fields field,
-                json_each(record.field_values, '$."' || field.field_id || '"') item
-              WHERE field.collection_id = record.collection_id
-                AND item.type IN ('text', 'integer', 'real')
-            ) AS body
-            FROM collection_records record
-            WHERE record.collection_id = ${collectionId} AND record.key > ${afterKey}
-              AND record.key <= ${lastKey})
-          WHERE body IS NOT NULL
-          ON CONFLICT (collection_id, key) DO UPDATE SET body = excluded.body
-            WHERE body IS NOT excluded.body`;
-        yield* sql`INSERT INTO collection_record_text_state (collection_id, after_key, is_complete)
-          VALUES (${collectionId}, ${lastKey}, ${keys.length < INDEX_BATCH ? 1 : 0})
-          ON CONFLICT (collection_id) DO UPDATE
-            SET after_key = excluded.after_key, is_complete = excluded.is_complete`;
-        return true;
-      }),
-    ).pipe(Effect.orDie);
+    const indexTexts = Effect.gen(function* () {
+      const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
+        SELECT searched.collection_id AS "collectionId", coalesce(state.after_key, '') AS "afterKey"
+        FROM (SELECT DISTINCT collection_id FROM collection_search_fields) searched
+        LEFT JOIN collection_record_text_state state USING (collection_id)
+        WHERE state.is_complete IS NOT 1 LIMIT 1`;
+      if (next === undefined) return false;
+      const { collectionId, afterKey } = next;
+      const keys = yield* batchKeys(collectionId, afterKey);
+      const lastKey = keys.at(-1)?.key ?? afterKey;
+      yield* sql`INSERT INTO collection_record_text (collection_id, key, body)
+        SELECT collection_id, key, body FROM (
+          SELECT record.collection_id, record.key, (
+            SELECT group_concat(item.value, ' ')
+            FROM collection_search_fields field,
+              json_each(record.field_values, '$."' || field.field_id || '"') item
+            WHERE field.collection_id = record.collection_id
+              AND item.type IN ('text', 'integer', 'real')
+          ) AS body
+          FROM collection_records record
+          WHERE record.collection_id = ${collectionId} AND record.key > ${afterKey}
+            AND record.key <= ${lastKey})
+        WHERE body IS NOT NULL
+        ON CONFLICT (collection_id, key) DO UPDATE SET body = excluded.body
+          WHERE body IS NOT excluded.body`;
+      yield* sql`INSERT INTO collection_record_text_state (collection_id, after_key, is_complete)
+        VALUES (${collectionId}, ${lastKey}, ${keys.length < INDEX_BATCH ? 1 : 0})
+        ON CONFLICT (collection_id) DO UPDATE
+          SET after_key = excluded.after_key, is_complete = excluded.is_complete`;
+      return true;
+    });
+    // A layout's new search fields: the projection is redone a batch at a time (migration 040).
+    const projectRecords = Effect.gen(function* () {
+      const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
+        SELECT collection_id AS "collectionId", after_key AS "afterKey"
+        FROM collection_record_search_state LIMIT 1`;
+      if (next === undefined) return false;
+      const { collectionId, afterKey } = next;
+      const keys = yield* batchKeys(collectionId, afterKey);
+      const lastKey = keys.at(-1)?.key ?? afterKey;
+      const inBatch = sql`collection_id = ${collectionId} AND key > ${afterKey} AND key <= ${lastKey}`;
+      yield* sql`DELETE FROM collection_record_search WHERE ${inBatch}`;
+      yield* sql`INSERT INTO collection_record_search
+        SELECT * FROM collection_search_projection WHERE ${inBatch}`;
+      yield* keys.length < INDEX_BATCH
+        ? sql`DELETE FROM collection_record_search_state WHERE collection_id = ${collectionId}`
+        : sql`UPDATE collection_record_search_state SET after_key = ${lastKey}
+            WHERE collection_id = ${collectionId}`;
+      return true;
+    });
+    // A collection's new filter fields: their values are indexed a batch at a time, together.
+    const indexValues = Effect.gen(function* () {
+      const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
+        SELECT collection_id AS "collectionId", after_key AS "afterKey" FROM collection_value_index
+        WHERE is_complete = 0 AND is_removed = 0 LIMIT 1`;
+      if (next === undefined) return false;
+      const { collectionId, afterKey } = next;
+      const keys = yield* batchKeys(collectionId, afterKey);
+      const lastKey = keys.at(-1)?.key ?? afterKey;
+      const fields = sql`SELECT field_id FROM collection_value_index
+        WHERE collection_id = ${collectionId} AND after_key = ${afterKey}
+          AND is_complete = 0 AND is_removed = 0`;
+      yield* sql`DELETE FROM collection_record_values
+        WHERE collection_id = ${collectionId} AND key > ${afterKey} AND key <= ${lastKey}
+          AND field_id IN (${fields})`;
+      yield* sql`INSERT OR IGNORE INTO collection_record_values
+        SELECT record.collection_id, field.field_id, item.value, record.key
+        FROM collection_records record, (${fields}) field,
+          json_each(record.field_values, '$."' || field.field_id || '"') item
+        WHERE record.collection_id = ${collectionId} AND record.key > ${afterKey}
+          AND record.key <= ${lastKey}
+          AND item.type IN ('text', 'integer', 'real', 'true', 'false')`;
+      yield* sql`UPDATE collection_value_index
+        SET after_key = ${lastKey}, is_complete = ${keys.length < INDEX_BATCH ? 1 : 0}
+        WHERE collection_id = ${collectionId} AND field_id IN (${fields})`;
+      return true;
+    });
+    // The values of fields no longer filters, a batch at a time.
+    const removeValues = Effect.gen(function* () {
+      const [next] = yield* sql<{ readonly collectionId: string; readonly fieldId: string }>`
+        SELECT collection_id AS "collectionId", field_id AS "fieldId" FROM collection_value_index
+        WHERE is_removed = 1 LIMIT 1`;
+      if (next === undefined) return false;
+      const { collectionId, fieldId } = next;
+      const inField = sql`collection_id = ${collectionId} AND field_id = ${fieldId}`;
+      const removed = yield* sql`DELETE FROM collection_record_values WHERE ${inField}
+        AND (value, key) IN (SELECT value, key FROM collection_record_values WHERE ${inField}
+          LIMIT ${INDEX_BATCH})
+        RETURNING key`;
+      if (removed.length < INDEX_BATCH)
+        yield* sql`DELETE FROM collection_value_index WHERE ${inField} AND is_removed = 1`;
+      return true;
+    });
+    /** Takes one batch of the first indexing that has work left: whether there was any. */
+    const indexStep = Effect.gen(function* () {
+      for (const step of [projectRecords, indexValues, removeValues, indexTexts])
+        if (yield* transaction(step)) return true;
+      return false;
+    }).pipe(Effect.orDie);
     const indexAll = Effect.gen(function* () {
       for (let batch = 0; batch < INDEX_BATCHES_PER_RUN && (yield* indexStep); batch += 1)
         yield* Effect.sleep("20 millis");
     });
     yield* indexAll.pipe(
-      Effect.catchDefect((cause) =>
-        Effect.logWarning("Indexing collection texts failed", { cause }),
-      ),
+      Effect.catchDefect((cause) => Effect.logWarning("Indexing collections failed", { cause })),
       Effect.repeat(Schedule.spaced("1 minute")),
       Effect.forkScoped,
     );
@@ -446,22 +600,26 @@ export const layer = Layer.effect(
           Effect.orDie,
         ),
       searchPage,
-      listValues: (collectionId, { fieldId, linkFieldId, isList = false }) => {
-        const source = searchSource(
-          collectionId,
-          linkFieldId === undefined ? [fieldId] : [fieldId, linkFieldId],
-        );
-        const counted = countedValues(source, valueOf(fieldId), isList);
-        return queryValueCounts(
-          counted.source,
-          sql`collection_id = ${collectionId}`,
-          counted.value,
-          linkFieldId === undefined ? undefined : valueOf(linkFieldId),
-        ).pipe(
+      listValues: (collectionId, field) =>
+        Effect.gen(function* () {
+          const { fieldId, linkFieldId, isList = false } = field;
+          if ((yield* valueIndexedFields(collectionId)).has(fieldId))
+            return yield* indexedValueCounts(collectionId, field, null);
+          const source = searchSource(
+            collectionId,
+            linkFieldId === undefined ? [fieldId] : [fieldId, linkFieldId],
+          );
+          const counted = countedValues(source, valueOf(fieldId), isList);
+          return yield* queryValueCounts(
+            counted.source,
+            sql`collection_id = ${collectionId}`,
+            counted.value,
+            linkFieldId === undefined ? undefined : valueOf(linkFieldId),
+          );
+        }).pipe(
           Effect.map((rows) => rows.map(asChoice)),
           Effect.orDie,
-        );
-      },
+        ),
       remove: (collectionId, key) =>
         sql`DELETE FROM collection_records WHERE collection_id = ${collectionId} AND key = ${key}`.pipe(
           Effect.andThen(publishChange(collectionId, key)),

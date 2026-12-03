@@ -16,19 +16,11 @@ import { Badge } from "../ui/badge";
 import { Spinner } from "../ui/spinner";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
-import {
-  Dialog,
-  DialogFooter,
-  DialogHeader,
-  DialogPanel,
-  DialogPopup,
-  DialogTitle,
-} from "../ui/dialog";
 import { Field } from "../ui/field";
 import { Input } from "../ui/input";
 import { CalculationItems, formatMetric } from "./CalculationItems";
 import { CardFold } from "./CardFold";
-import { formatStepResultValue } from "./StepResultHistory";
+import { formatStepResultValue } from "./formatStepResultValue";
 
 function LineText({ text, link }: CalculationCard["lines"][number]) {
   return link && /^https?:\/\/\S+$/iu.test(link) ? (
@@ -93,55 +85,6 @@ function ResultCard({ card }: { readonly card: CalculationCard }) {
         </details>
       )}
     </section>
-  );
-}
-
-export function ConfirmCalculationInputs({
-  changes,
-  onClose,
-  onConfirm,
-}: {
-  readonly changes: NonNullable<StepView["previewChanges"]>;
-  readonly onClose: () => void;
-  readonly onConfirm: () => void;
-}) {
-  const t = useTranslation();
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogPopup className="sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle>{changes.title || t("Complete this step?")}</DialogTitle>
-        </DialogHeader>
-        <DialogPanel>
-          <p className="text-sm">
-            {changes.message || t("Items still to review ({0}).", changes.count)}
-          </p>
-          {changes.sections.map((section) => (
-            <section key={section.key} className="mt-4">
-              <h3 className="mb-2 text-sm font-semibold">{section.label}</h3>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {section.cards.map((card) => (
-                  <ResultCard key={card.label} card={card} />
-                ))}
-              </div>
-            </section>
-          ))}
-        </DialogPanel>
-        <DialogFooter>
-          <Button type="button" variant="outline" onClick={onClose}>
-            {t("Cancel")}
-          </Button>
-          <Button type="button" onClick={onConfirm}>
-            {t("Mark done")}
-          </Button>
-        </DialogFooter>
-      </DialogPopup>
-    </Dialog>
   );
 }
 

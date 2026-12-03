@@ -5,7 +5,6 @@ import { canUse } from "@t45/contracts/models/Agent";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
 import { itemStatus, withItemEdits } from "@t45/contracts/models/CalculationItems";
 import { recordKeys } from "@t45/contracts/models/Field";
-import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import {
   applyScriptResultValues,
   buildScriptResult,
@@ -16,12 +15,17 @@ import {
   readScriptExport,
   readScriptResultValues,
   type StepCalculator,
+  withoutRemovedCandidates,
 } from "@t45/contracts/models/StepCalculator";
 import {
   currentStep,
   findStep,
+  getComparisonSources,
+  openProposals,
   ownFields,
   getProposalSourceKeys,
+  stepInputFields,
+  withOpenCandidates,
   isSameInput,
   putTicketStep,
   stepNodes,
@@ -43,11 +47,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
-import {
-  AttachmentRepository,
-  attachmentIsInlineImage,
-  isAttachmentId,
-} from "../attachments/AttachmentRepository.ts";
+import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
@@ -185,8 +185,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
       )
         return false;
       if (binding.kind !== "script") continue;
-      const source = steps[steps.findIndex(({ id }) => id === step.id) - 1];
-      if (parentId !== null || source?.id !== binding.sourceStepId) return false;
+      if (parentId !== null) return false;
       const automation = yield* automations.get(AutomationId.make(binding.id));
       const program = automation === null ? null : yield* getProgram(automation, workflow);
       if (program === null) return false;
@@ -208,8 +207,6 @@ export const makeScriptCalculations = Effect.gen(function* () {
         ) ||
         Object.keys(binding.outputs).length !== outputs.length ||
         new Set(Object.values(binding.outputs)).size !== outputs.length ||
-        (!binding.review &&
-          binding.previewColumns?.some(({ id }) => !Object.values(binding.outputs).includes(id))) ||
         !outputs.every((name) =>
           step.fields.some(
             (field) => field.id === binding.outputs[name] && isScriptOutputField(field),
@@ -336,7 +333,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
                       ]
                     : [],
                 )
-              : read;
+              : withoutRemovedCandidates(read, calculation?.removedCandidates);
           return {
             name,
             label: field.label,
@@ -348,8 +345,6 @@ export const makeScriptCalculations = Effect.gen(function* () {
         return { name, label: field?.label ?? name, value, historyValue: value };
       }),
     );
-    const active = currentStep(ticket);
-    const isPreview = active?.stepDefinitionId !== destination.id;
     const request: ScriptRequest = {
       entrypoint,
       files: program.agent.files,
@@ -358,8 +353,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
         ...(review
           ? {
               $review: {
-                isPreview,
-                edits: { rows: isPreview ? {} : (active?.calculation?.rows ?? {}) },
+                edits: { rows: calculation?.rows ?? {} },
                 labels: binding.labels ?? {},
               },
             }
@@ -380,7 +374,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
         ),
       )
       .digest("base64url");
-    return { request, revision, sources, binding, interests, isPreview };
+    return { request, revision, sources, binding, interests };
   });
 
   const latest = (ticketId: string, destinationId: string) =>
@@ -470,12 +464,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
       Effect.gen(function* () {
         const fresh = yield* tickets.get(ticket.id);
         if (fresh?.status.type !== "open") return null;
-        const active = currentStep(fresh);
-        if (
-          active === null ||
-          ![destination.id, binding.sourceStepId].includes(active.stepDefinitionId)
-        )
-          return null;
+        if (currentStep(fresh)?.stepDefinitionId !== destination.id) return null;
         const prepared = yield* readRequest(fresh, destination);
         if (hasRecordInputs(binding))
           yield* tickets.resultHistory.setInputs(
@@ -491,10 +480,8 @@ export const makeScriptCalculations = Effect.gen(function* () {
     if (previous?.snapshot.inputRevision === input.revision) return;
     const output = yield* runner.runScript(input.request);
     const report = input.binding.review ? readScriptedReview(output) : null;
-    if (input.binding.review && (input.isPreview ? report?.preview : report?.review) === undefined)
-      return yield* new ExecutionFailed({
-        reason: "The calculation must return its configured review or preview.",
-      });
+    if (input.binding.review && report?.review === undefined)
+      return yield* new ExecutionFailed({ reason: "The calculation must return its review." });
     const result = buildScriptResult(input.binding, destination.fields, report?.outputs ?? output);
     if (typeof result === "string") return yield* new ExecutionFailed({ reason: result });
     yield* tickets.transaction(
@@ -502,17 +489,12 @@ export const makeScriptCalculations = Effect.gen(function* () {
         const fresh = yield* tickets.get(ticket.id);
         if (fresh?.status.type !== "open") return;
         const active = currentStep(fresh);
-        if (
-          active === null ||
-          ![destination.id, binding.sourceStepId].includes(active.stepDefinitionId)
-        )
-          return;
+        if (active?.stepDefinitionId !== destination.id) return;
         const current = yield* readRequest(fresh, destination);
         if (current?.revision !== input.revision) return;
         const snapshot = {
           ...result,
           ...(report?.review === undefined ? {} : { review: report.review }),
-          ...(report?.preview === undefined ? {} : { preview: report.preview }),
           ...(report?.data === undefined ? {} : { data: report.data }),
           inputRevision: input.revision,
           sources: input.sources.map(({ name, label, historyValue: value }) => ({
@@ -526,18 +508,13 @@ export const makeScriptCalculations = Effect.gen(function* () {
         };
         yield* tickets.resultHistory.append(fresh.id, destination.id, [
           { key: SCRIPT_RESULT_KEY, snapshot },
-          ...(input.isPreview
-            ? (report?.preview?.rows ?? []).map(({ key, history }) => ({ key, snapshot: history }))
-            : []),
         ]);
-        if (active.stepDefinitionId === destination.id)
-          yield* tickets.update(
-            putTicketStep(fresh, {
-              ...active,
-              values: applyScriptResultValues(active.values, readScriptResultValues(snapshot)),
-            }),
-          );
-        else yield* tickets.publishChange(fresh.id);
+        yield* tickets.update(
+          putTicketStep(fresh, {
+            ...active,
+            values: applyScriptResultValues(active.values, readScriptResultValues(snapshot)),
+          }),
+        );
       }),
     );
   });
@@ -551,8 +528,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
       ticket.status.type === "open" ? currentStep(ticket)?.stepDefinitionId : undefined;
     for (const destination of version.steps) {
       if (destination.calculator?.kind !== "script") continue;
-      if (destination.id === activeId || destination.calculator.sourceStepId === activeId)
-        yield* calculate(ticket, destination);
+      if (destination.id === activeId) yield* calculate(ticket, destination);
       else if (hasRecordInputs(destination.calculator))
         yield* tickets.transaction(
           tickets.resultHistory.setInputs(ticketId, new Map(), destination.id),
@@ -611,72 +587,6 @@ export const makeScriptCalculations = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
-  const readPreview = Effect.fnUntraced(function* (ticket: Ticket, destination: StepDefinition) {
-    const binding = destination.calculator;
-    if (!binding?.review) return null;
-    const result = yield* read(ticket, destination);
-    const preview = result?.snapshot.preview;
-    if (preview === undefined) {
-      yield* scheduleTicket(ticket.id);
-      return null;
-    }
-    const version = yield* workflows.versions.get(ticket.workflowVersionId);
-    if (version === null) return null;
-    const images = yield* Effect.forEach(
-      Object.entries(binding.inputs),
-      Effect.fnUntraced(function* ([name, input]) {
-        const keys = preview.rows
-          .filter(({ thumbnailInput }) => thumbnailInput === name)
-          .map(({ key }) => key);
-        const field = getInputField(version.steps, input);
-        if (input.records === undefined || field?.type !== "records" || keys.length === 0)
-          return [];
-        const source = ticket.steps.find(
-          ({ stepDefinitionId }) => stepDefinitionId === input.stepId,
-        );
-        const linked = new Set(recordKeys(source?.values[input.fieldId]));
-        const collection = yield* collections.get(field.collectionId);
-        const image = collection === null ? undefined : resolveRecordDisplay(collection).image;
-        if (!image) return [];
-        const rows = yield* records.listByKeys(
-          field.collectionId,
-          keys.filter((key) => linked.has(key)),
-        );
-        const ids = rows.map(({ key, values }) => ({
-          key,
-          ids: listFieldFiles(image, values).filter(isAttachmentId),
-        }));
-        const held = new Map(
-          (yield* files.forIds([...new Set(ids.flatMap(({ ids }) => ids))]))
-            .filter(
-              ({ id, collectionId }) =>
-                collectionId === field.collectionId && attachmentIsInlineImage(id),
-            )
-            .map(({ id, name }) => [id, { id, name }]),
-        );
-        return ids.flatMap(({ key, ids }) => {
-          const image = ids.map((id) => held.get(id)).find((value) => value !== undefined);
-          return image === undefined ? [] : [[JSON.stringify([name, key]), image] as const];
-        });
-      }),
-    );
-    const thumbnails = new Map(images.flat());
-    const history = yield* tickets.resultHistory.latestIds(ticket.id, destination.id);
-    return {
-      columns: binding.previewColumns ?? preview.columns,
-      rows: preview.rows.map(({ key, label, cells, thumbnailInput }) => {
-        const thumbnail = thumbnails.get(JSON.stringify([thumbnailInput, key]));
-        return {
-          key,
-          label,
-          cells,
-          ...(thumbnail === undefined ? {} : { thumbnail }),
-          ...(history[key] === undefined ? {} : { historyId: history[key] }),
-        };
-      }),
-    };
-  });
-
   const readReview = Effect.fnUntraced(function* (
     ticket: Ticket,
     destination: StepDefinition,
@@ -700,6 +610,81 @@ export const makeScriptCalculations = Effect.gen(function* () {
         };
   });
 
+  /**
+   * The candidates earlier steps pass on unreviewed to the calculation of `destination`, with the
+   * comparison their proposers made against this step's own inputs.
+   */
+  const readCandidateInputs = (
+    ticket: Ticket,
+    steps: ReadonlyArray<StepDefinition>,
+    destination: StepDefinition,
+    step: Step,
+  ) => {
+    const ownInputs = stepInputFields(steps, ticket, destination);
+    const removed = step.calculation?.removedCandidates ?? {};
+    return Object.values(destination.calculator?.inputs ?? {}).flatMap((input) => {
+      const found = findStep(steps, input.stepId)?.step;
+      const field = getInputField(steps, input);
+      const held = ticket.steps.find(({ stepDefinitionId }) => stepDefinitionId === input.stepId);
+      if (
+        !input.records?.includeProposals ||
+        found === undefined ||
+        field?.type !== "records" ||
+        held === undefined
+      )
+        return [];
+      const source = withOpenCandidates(steps, held);
+      const associations = source.recordAssociations?.[field.id] ?? {};
+      const proposals = new Map(
+        openProposals(held.proposals).flatMap((proposal) =>
+          proposal.fieldKey === field.id && typeof proposal.value === "string"
+            ? [[proposal.value, proposal] as const]
+            : [],
+        ),
+      );
+      const sourceInputs = stepInputFields(steps, ticket, found);
+      const criteria =
+        field.comparisonCriteria === undefined
+          ? undefined
+          : getComparisonSources(field.comparisonCriteria, sourceInputs);
+      const compared = criteria && sourceInputs[criteria.recordsIndex];
+      const recordsIndex = compared
+        ? ownInputs.findIndex(
+            (own) => own.source.id === compared.source.id && own.field.id === compared.field.id,
+          )
+        : -1;
+      return [
+        {
+          fieldKey: field.id,
+          sourceStepId: input.stepId,
+          candidates: recordKeys(source.values[field.id]).map((recordKey) => {
+            const proposal = proposals.get(recordKey);
+            return {
+              recordKey,
+              sourceRecordKeys: associations[recordKey] ?? [],
+              removedFrom: removed[recordKey] ?? [],
+              ...(proposal === undefined
+                ? {}
+                : {
+                    proposal: {
+                      whyYes: proposal.whyYes,
+                      whyNo: proposal.whyNo,
+                      ...(proposal.score === undefined ? {} : { score: proposal.score }),
+                      ...(proposal.comparison === undefined
+                        ? {}
+                        : { comparison: proposal.comparison }),
+                    },
+                  }),
+            };
+          }),
+          ...(criteria === undefined || recordsIndex < 0
+            ? {}
+            : { comparisonSources: { ...criteria, recordsIndex } }),
+        },
+      ];
+    });
+  };
+
   /** The records people complete on the step, with their fields' definitions and edits. */
   const readItems = Effect.fnUntraced(function* (
     ticket: Ticket,
@@ -712,7 +697,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
     if (config === undefined || input?.records === undefined) return null;
     const version = yield* workflows.versions.get(ticket.workflowVersionId);
     const field = version === null ? undefined : getInputField(version.steps, input);
-    if (field?.type !== "records") return null;
+    if (version === null || field?.type !== "records") return null;
     const collection = yield* collections.get(field.collectionId);
     if (collection === null) return null;
     const source = ticket.steps.find(({ stepDefinitionId }) => stepDefinitionId === input.stepId);
@@ -725,8 +710,16 @@ export const makeScriptCalculations = Effect.gen(function* () {
     );
     const edits = step.calculation?.items ?? {};
     const excludedItems = step.calculation?.excludedItems ?? {};
+    const candidateInputs = readCandidateInputs(ticket, version.steps, destination, step);
     return {
-      view: { ...config, fieldId: input.fieldId, definitions, edits, excludedItems },
+      view: {
+        ...config,
+        fieldId: input.fieldId,
+        definitions,
+        edits,
+        excludedItems,
+        candidateInputs,
+      },
       keys: linked.map(({ key }) => key),
       isComplete: linked.every(
         (record) =>
@@ -740,15 +733,6 @@ export const makeScriptCalculations = Effect.gen(function* () {
     };
   });
 
-  const readPreviewChanges = Effect.fnUntraced(function* (
-    ticket: Ticket,
-    destination: StepDefinition,
-  ) {
-    const result = yield* read(ticket, destination);
-    if (result === null) yield* scheduleTicket(ticket.id);
-    return result?.snapshot.preview?.changes;
-  });
-
   return {
     options,
     validate,
@@ -758,10 +742,8 @@ export const makeScriptCalculations = Effect.gen(function* () {
     /** The latest result, even one older than the current inputs. */
     readLatest: (ticket: Ticket, destination: StepDefinition) => latest(ticket.id, destination.id),
     readValues,
-    readPreview,
     readReview,
     readItems,
-    readPreviewChanges,
     readExport,
     exportFile,
     exportView,

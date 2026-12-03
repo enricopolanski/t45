@@ -45,14 +45,20 @@ describe("workflow rules", () => {
     assert.ok(stepDefinition);
     const ticket = decodeTicket(rawTicket);
     const step = ticket.steps[0]!;
-    assert.equal(stepCompletionRefusal(stepDefinition, ticket, step), "step_incomplete");
+    assert.equal(
+      stepCompletionRefusal([stepDefinition], stepDefinition, ticket, step),
+      "step_incomplete",
+    );
     const filled = { ...step, values: { field01: false } };
-    assert.equal(stepCompletionRefusal(stepDefinition, ticket, filled), null);
+    assert.equal(stepCompletionRefusal([stepDefinition], stepDefinition, ticket, filled), null);
     const withChild = decodeTicket({
       ...rawTicket,
       steps: [rawStep, { ...rawStep, id: "child01", parentStepId: rawStep.id }],
     });
-    assert.equal(stepCompletionRefusal(stepDefinition, withChild, filled), "step_incomplete");
+    assert.equal(
+      stepCompletionRefusal([stepDefinition], stepDefinition, withChild, filled),
+      "step_incomplete",
+    );
 
     const grouped = {
       ...stepDefinition,
@@ -67,13 +73,19 @@ describe("workflow rules", () => {
       ],
     };
     const values = { group01: ["row0001", "row0002"], "group01.row0001.field01": false };
-    assert.equal(stepCompletionRefusal(grouped, ticket, { ...step, values }), "step_incomplete");
     assert.equal(
-      stepCompletionRefusal(grouped, ticket, { ...step, values: { ...values, group01: [] } }),
+      stepCompletionRefusal([grouped], grouped, ticket, { ...step, values }),
       "step_incomplete",
     );
     assert.equal(
-      stepCompletionRefusal(grouped, ticket, {
+      stepCompletionRefusal([grouped], grouped, ticket, {
+        ...step,
+        values: { ...values, group01: [] },
+      }),
+      "step_incomplete",
+    );
+    assert.equal(
+      stepCompletionRefusal([grouped], grouped, ticket, {
         ...step,
         values: { ...values, group01: ["row0001"] },
       }),

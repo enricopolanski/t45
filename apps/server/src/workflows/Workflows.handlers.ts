@@ -59,15 +59,14 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         Effect.flatMap(caller, (actor) => workflows.readStep(actor, stepId)),
       "workflows.getStepResultHistory": (input) =>
         asViewer((id) => workflows.getStepResultHistory(id, input)),
-      "workflows.getStepPreview": (input) => asViewer((id) => workflows.getStepPreview(id, input)),
-      "workflows.watchStepPreview": (input) =>
-        Stream.unwrap(asViewer((id) => Effect.succeed(workflows.watchStepPreview(id, input)))),
       "workflows.setCalculatedStepRow": (input) =>
         asActor((id) => workflows.setCalculatedStepRow(id, input)),
       "workflows.setCalculatedItem": (input) =>
         asActor((id) => workflows.setCalculatedItem(id, input)),
       "workflows.excludeCalculatedItem": (input) =>
         asActor((id) => workflows.excludeCalculatedItem(id, input)),
+      "workflows.setCandidateRemoved": (input) =>
+        asActor((id) => workflows.setCandidateRemoved(id, input)),
       "workflows.approveCalculatedStep": (input) =>
         asActor((id) => workflows.approveCalculatedStep(id, input)),
       "workflows.setRecordAssociation": (input) =>

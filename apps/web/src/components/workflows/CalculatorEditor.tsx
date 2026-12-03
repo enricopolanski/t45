@@ -23,7 +23,6 @@ const inputKey = ({ stepId, fieldId }: StepInput) => `${stepId}.${fieldId}`;
 
 export function CalculatorEditor({
   step,
-  sourceStepId,
   sources,
   collections,
   calculators,
@@ -31,7 +30,6 @@ export function CalculatorEditor({
   disabled,
 }: {
   readonly step: DraftStep;
-  readonly sourceStepId: string;
   readonly sources: ReturnType<typeof inputSourcesFor>;
   readonly collections: ReadonlyArray<Collection>;
   readonly calculators: ReadonlyArray<CalculatorOption>;
@@ -47,27 +45,13 @@ export function CalculatorEditor({
   const fields = step.fields.filter(isScriptOutputField);
 
   const changeBinding = (next: StepCalculator | undefined, input?: StepInput) => {
-    const { calculator: _, previewFields, ...rest } = step;
-    const outputs = Object.values(next?.outputs ?? {});
-    let calculator = next;
-    if (next?.previewColumns !== undefined && !next.review) {
-      const { previewColumns, ...mapping } = next;
-      const columns = previewColumns.filter(({ id }) => outputs.includes(id));
-      calculator = columns.length === 0 ? mapping : { ...mapping, previewColumns: columns };
-    }
+    const { calculator: _, ...rest } = step;
     onChange({
       ...rest,
       ...(input !== undefined && !(rest.inputs ?? []).some(isSameInput(input))
         ? { inputs: [...(rest.inputs ?? []), input] }
         : {}),
-      ...(calculator === undefined ? {} : { calculator }),
-      ...(previewFields === undefined
-        ? {}
-        : {
-            previewFields: previewFields.filter(
-              ({ stepId, fieldId }) => stepId !== step.id || outputs.includes(fieldId),
-            ),
-          }),
+      ...(next === undefined ? {} : { calculator: next }),
     });
   };
 
@@ -87,7 +71,6 @@ export function CalculatorEditor({
                   kind: "script",
                   ...(calculator.review ? { review: true } : {}),
                   version: 1,
-                  sourceStepId,
                   inputs: {},
                   outputs: {},
                 });
