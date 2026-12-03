@@ -7,8 +7,12 @@ import { readStepOutput } from "@t45/contracts/models/Benchmark";
 import {
   type Field as WorkflowField,
   type FieldValues,
+  recordKeys,
+  resolveFieldPath,
   withFieldValue,
 } from "@t45/contracts/models/Field";
+import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
+import type { FieldView } from "@t45/contracts/resources/Workflows";
 import { buildFieldViews } from "@t45/core/fieldViews";
 import { useTranslation } from "~/i18n/locale";
 
@@ -28,6 +32,7 @@ import { RUN_STATUSES } from "../work/StepPage";
 import { BenchmarkPage, benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
 
 type History = ApiSuccess<"benchmarks.inventory">["historicalRuns"];
+type RecordedCollections = ApiSuccess<"benchmarks.caseSource">["collections"];
 type ExpectedOutput = ApiInput<"benchmarks.addCase">["outputs"][number];
 type ValueType = "text" | "number" | "boolean" | "null" | "json";
 type OutputRow = {
@@ -36,7 +41,8 @@ type OutputRow = {
   readonly fieldId: string;
   readonly type: ValueType;
   readonly value: string;
-  readonly groupValues?: FieldValues | undefined;
+  readonly stepValues?: FieldValues | undefined;
+  readonly pickedRecords?: ReadonlyArray<CollectionRecordView> | undefined;
 };
 
 const caseSource = apiQuery("benchmarks.caseSource");
@@ -50,33 +56,17 @@ const newOutput = (id: number, source: OutputRow["source"]): OutputRow => ({
   value: "",
 });
 
-function recordedOutput(id: number, fieldId: string, value: Schema.Json): OutputRow {
-  const type =
-    value === null
-      ? "null"
-      : typeof value === "string"
-        ? "text"
-        : typeof value === "object"
-          ? "json"
-          : typeof value === "number"
-            ? "number"
-            : "boolean";
-  return {
-    id,
-    source: "step",
-    fieldId,
-    type,
-    value: type === "json" ? JSON.stringify(value, null, 2) : String(value),
-  };
-}
-
 function expectedValue(
   row: OutputRow,
   field: WorkflowField | undefined,
   stepValues: FieldValues,
 ): Schema.Json | undefined {
-  if (field?.type === "group")
-    return readStepOutput(field, row.groupValues ?? stepValues) ?? (field.repeatable ? [] : {});
+  if (field !== undefined) {
+    const output = readStepOutput(field, row.stepValues ?? stepValues);
+    if (output !== undefined) return output;
+    if (field.type === "group") return field.repeatable ? [] : {};
+    return field.type === "records" ? [] : null;
+  }
   switch (row.type) {
     case "text":
       return row.value;
@@ -171,13 +161,11 @@ function CaseForm({
   const [error, setError] = useState<string | null>(null);
   const stepFields = savedInput.data?.stepFields ?? [];
   const stepValues = savedInput.data?.stepValues ?? {};
-  const recordedRows = stepFields.flatMap((field, index) => {
-    const value = readStepOutput(field, stepValues);
-    if (value === undefined) return [];
-    return field.type === "group"
-      ? [{ ...newOutput(-1 - index, "step"), fieldId: field.id, groupValues: stepValues }]
-      : [recordedOutput(-1 - index, field.id, value)];
-  });
+  const recordedRows = stepFields.flatMap((field, index) =>
+    readStepOutput(field, stepValues) === undefined
+      ? []
+      : [{ ...newOutput(-1 - index, "step"), fieldId: field.id, stepValues }],
+  );
   const rows = editedRows ?? (recordedRows.length > 0 ? recordedRows : [newOutput(0, "answer")]);
   const isLoadingRun = origin === "history" && selectedRun !== null && savedInput.data === null;
   const outputs = rows.map((row) => {
@@ -205,7 +193,9 @@ function CaseForm({
         (source === "answer" || stepFields.some(({ id }) => id === fieldId)),
     );
   const updateRow = (id: number, patch: Partial<OutputRow>) =>
-    setEditedRows(rows.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+    setEditedRows((current) =>
+      (current ?? rows).map((row) => (row.id === id ? { ...row, ...patch } : row)),
+    );
   const save = async () => {
     if (!ready) return;
     const valid = outputs.flatMap(({ source, fieldId, expected }) =>
@@ -370,6 +360,7 @@ function CaseForm({
                 row={row}
                 stepFields={stepFields}
                 stepValues={stepValues}
+                collections={savedInput.data?.collections ?? []}
                 onChange={(patch) => updateRow(row.id, patch)}
                 onRemove={
                   rows.length === 1
@@ -404,23 +395,61 @@ function CaseForm({
   );
 }
 
+function addLinkedRecords(
+  view: FieldView,
+  field: WorkflowField,
+  collections: RecordedCollections,
+  pickedRecords: ReadonlyArray<CollectionRecordView>,
+): FieldView {
+  const resolved = resolveFieldPath([field], view.key);
+  if (typeof resolved === "string") return view;
+  const definition = resolved.field;
+  if (definition.type === "records") {
+    const saved = collections.find(({ collection }) => collection.id === definition.collectionId);
+    if (saved === undefined) return view;
+    const byKey = new Map(
+      [
+        ...saved.records,
+        ...pickedRecords.filter(({ collectionId }) => collectionId === definition.collectionId),
+      ].map((record) => [record.key, record]),
+    );
+    return {
+      ...view,
+      collection: saved.collection,
+      records: recordKeys(view.value).flatMap((key) => {
+        const record = byKey.get(key);
+        return record === undefined ? [] : [record];
+      }),
+    };
+  }
+  if (definition.type !== "group") return view;
+  return {
+    ...view,
+    rows: view.rows.map((row) => ({
+      ...row,
+      fields: row.fields.map((child) => addLinkedRecords(child, field, collections, pickedRecords)),
+    })),
+  };
+}
+
 function OutputEditor({
   row,
   stepFields,
   stepValues,
+  collections,
   onChange,
   onRemove,
 }: {
   readonly row: OutputRow;
   readonly stepFields: ReadonlyArray<WorkflowField>;
   readonly stepValues: FieldValues;
+  readonly collections: RecordedCollections;
   readonly onChange: (patch: Partial<OutputRow>) => void;
   readonly onRemove: (() => void) | undefined;
 }) {
   const t = useTranslation();
   const field = row.source === "step" ? stepFields.find(({ id }) => id === row.fieldId) : undefined;
-  const group = field?.type === "group" ? field : undefined;
-  const groupValues = row.groupValues ?? stepValues;
+  const values = row.stepValues ?? stepValues;
   const types = [
     { value: "text", label: t("Text") },
     { value: "number", label: t("Number") },
@@ -435,7 +464,13 @@ function OutputEditor({
           <Select<OutputRow["source"]>
             value={row.source}
             onValueChange={(value) => {
-              if (value !== null) onChange({ source: value, fieldId: "", groupValues: undefined });
+              if (value !== null)
+                onChange({
+                  source: value,
+                  fieldId: "",
+                  stepValues: undefined,
+                  pickedRecords: undefined,
+                });
             }}
           >
             <SelectTrigger size="sm" className="min-w-0">
@@ -464,7 +499,9 @@ function OutputEditor({
           <Select
             items={stepFields.map(({ id, label }) => ({ value: id, label }))}
             value={row.fieldId || null}
-            onValueChange={(value) => onChange({ fieldId: value ?? "", groupValues: undefined })}
+            onValueChange={(value) =>
+              onChange({ fieldId: value ?? "", stepValues: undefined, pickedRecords: undefined })
+            }
           >
             <SelectTrigger size="sm">
               <SelectValue placeholder={t("Choose a field")} />
@@ -479,17 +516,23 @@ function OutputEditor({
           </Select>
         )}
       </Field>
-      {group !== undefined ? (
-        <div key={group.id} className="col-span-full min-w-0">
+      {field !== undefined ? (
+        <div key={field.id} className="col-span-full min-w-0">
           <FieldInputs
-            fields={buildFieldViews([group], groupValues, () => null)}
+            areRecordsReadOnly
+            fields={buildFieldViews([field], values, () => null).map((view) =>
+              addLinkedRecords(view, field, collections, row.pickedRecords ?? []),
+            )}
             missing={noMissingFields}
             onSave={(key, value) =>
-              onChange({ groupValues: withFieldValue([group], groupValues, key, value) })
+              onChange({ stepValues: withFieldValue([field], values, key, value) })
+            }
+            onRecordPicked={(record) =>
+              onChange({ pickedRecords: [...(row.pickedRecords ?? []), record] })
             }
           />
         </div>
-      ) : (
+      ) : row.source === "answer" ? (
         <>
           <Field label={t("Value type")} className="sm:col-start-1">
             <Select<ValueType>
@@ -545,7 +588,7 @@ function OutputEditor({
             </Field>
           )}
         </>
-      )}
+      ) : null}
       {onRemove !== undefined && (
         <Button
           size="icon-sm"

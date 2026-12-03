@@ -165,6 +165,24 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     prompt: "Read the quote and record the items.",
     agentId: agent.id,
   });
+  const { id: collectionId } = await rpc<{ id: string }>(page, "collections.create", {
+    title: "Supplier articles",
+    fields: [
+      { id: "article_key", label: "Key", type: "text" },
+      { id: "article_name", label: "Article", type: "text" },
+    ],
+    primaryKeyFieldId: "article_key",
+    memberUserIds: [userId],
+    isPublished: true,
+  });
+  for (const [key, name] of [
+    ["sample_bolts", "Zinc bolts"],
+    ["sample_nuts", "Zinc nuts"],
+  ])
+    await rpc(page, "collections.saveRecord", {
+      collectionId,
+      values: { article_key: key, article_name: name },
+    });
   const stepDefinitionId = "intake";
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Quote workflow",
@@ -197,6 +215,12 @@ test("prefills editable expectations from the recorded run's workflow step", asy
           ],
         },
       },
+      {
+        type: "add_field",
+        stepId: stepDefinitionId,
+        index: 2,
+        field: { id: "articles", label: "Articles", type: "records", collectionId },
+      },
       { type: "attach_automation", stepId: stepDefinitionId, automationId: automation.id },
     ],
   });
@@ -225,6 +249,11 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     title: "Supplier quote",
   });
   await rpc(page, "workflows.setStepField", { stepId, fieldKey: "unit_price", value: 42.5 });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    fieldKey: "articles",
+    value: ["sample_bolts"],
+  });
   await rpc(page, "workflows.setStepField", {
     stepId,
     fieldKey: "quote_items",
@@ -263,11 +292,33 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(recordedInput).toBeHidden();
   await showRecordedInput.click();
   await expect(recordedInput).toBeVisible();
-  await expect(page.getByRole("spinbutton", { name: "Expected value" })).toHaveValue("42.5");
+  await expect(page.getByRole("spinbutton", { name: "Unit price" })).toHaveValue("42.5");
   await expect(page.getByRole("textbox", { name: "Product" })).toHaveValue("Steel bolts");
   const finish = page.getByRole("textbox", { name: "Finish, entry 1" });
   await expect(finish).toHaveValue("Zinc");
-  await page.getByRole("spinbutton", { name: "Expected value" }).fill("40");
+  const articles = page.getByRole("table", { name: "Articles", exact: true });
+  await expect(articles.getByText("Zinc bolts", { exact: true })).toBeVisible();
+  await articles.getByRole("button", { name: "View record sample_bolts" }).click();
+  const record = page.getByRole("dialog", { name: "Record", exact: true });
+  const article = record.getByRole("textbox", { name: "Article", exact: true });
+  await expect(article).toHaveValue("Zinc bolts");
+  await expect(article).toBeDisabled();
+  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Link record", exact: true }).click();
+  await page
+    .getByRole("table", { name: "Records to link" })
+    .getByRole("row", { name: "Record sample_nuts", exact: true })
+    .click();
+  await expect(articles.getByText("Zinc nuts", { exact: true })).toBeVisible();
+  await articles.getByRole("button", { name: "Unlink record sample_bolts" }).click();
+  await expect(articles.getByText("Zinc bolts", { exact: true })).toHaveCount(0);
+  const liveStep = await rpc<{ step: { values: Record<string, unknown> } }>(
+    page,
+    "workflows.getStep",
+    { stepId },
+  );
+  expect(liveStep.step.values.articles).toEqual(["sample_bolts"]);
+  await page.getByRole("spinbutton", { name: "Unit price" }).fill("40");
   await page.getByLabel("Name", { exact: true }).fill("Recorded quote");
   await page.getByLabel("Result description").fill("Check the net unit price and quote items.");
   await finish.fill("Polished");
@@ -276,4 +327,5 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(page.getByText("40", { exact: true })).toBeVisible();
   await expect(page.getByText(/Steel bolts/)).toBeVisible();
   await expect(page.getByText(/Polished/)).toBeVisible();
+  await expect(page.getByText(/sample_nuts/)).toBeVisible();
 });

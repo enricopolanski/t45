@@ -4,6 +4,7 @@ import {
   isAttachmentImageMimeType,
   limitRefusal,
 } from "@t45/contracts/models/Attachment";
+import { CurrentActor } from "@t45/contracts/auth/Authorization";
 import type { AutomationId } from "@t45/contracts/models/Automation";
 import { type BenchmarkCase, Refused, type State } from "@t45/contracts/models/Benchmark";
 import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
@@ -24,6 +25,7 @@ import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { CollectionRepository } from "../collections/CollectionRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
+import { CollectionService } from "../collections/CollectionService.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
@@ -92,15 +94,43 @@ function getOutputFields(fields: ReadonlyArray<Field>): ReadonlyArray<Field> {
     );
 }
 
-export function getStepOutputs({ definition, step }: StepContext) {
+const getCollectionIds = (fields: ReadonlyArray<Field>): ReadonlyArray<string> =>
+  fields.flatMap((field) => {
+    if (field.type === "records") return [field.collectionId];
+    if (field.type === "group") return getCollectionIds(field.fields);
+    return [];
+  });
+
+export const getStepOutputs = Effect.fnUntraced(function* ({ definition, step }: StepContext) {
+  const actor = yield* CurrentActor;
+  const service = yield* CollectionService;
   const stepFields = getOutputFields(definition.fields);
-  const stepValues = Object.fromEntries(
-    Object.entries(step.values).filter(
-      ([path]) => typeof resolveFieldPath(stepFields, path) !== "string",
+  const entries = Object.entries(step.values).flatMap(([path, value]) => {
+    const resolved = resolveFieldPath(stepFields, path);
+    return typeof resolved === "string" ? [] : [{ path, value, field: resolved.field }];
+  });
+  const collections = yield* Effect.forEach(new Set(getCollectionIds(stepFields)), (collectionId) =>
+    Effect.gen(function* () {
+      const collection = yield* service.get(actor, collectionId);
+      const keys = new Set(
+        entries.flatMap(({ field, value }) =>
+          field.type === "records" && field.collectionId === collectionId ? recordKeys(value) : [],
+        ),
+      );
+      const records =
+        keys.size === 0 ? [] : yield* service.getRecords(actor, { collectionId, keys: [...keys] });
+      return { collection, records };
+    }).pipe(
+      Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
+      Effect.mapError(() => refuse("This run's linked records are unavailable.")),
     ),
   );
-  return { stepFields, stepValues };
-}
+  return {
+    stepFields,
+    stepValues: Object.fromEntries(entries.map(({ path, value }) => [path, value])),
+    collections: collections.filter((entry) => entry !== null),
+  };
+});
 
 export const captureFiles = Effect.fnUntraced(function* (
   input: InputPayload["attachments"],

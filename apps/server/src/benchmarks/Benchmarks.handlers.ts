@@ -162,7 +162,9 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           return {
             input: input.text,
             files: input.attachments.map(({ name }) => name),
-            ...(context === null ? { stepFields: [], stepValues: {} } : getStepOutputs(context)),
+            ...(context === null
+              ? { stepFields: [], stepValues: {}, collections: [] }
+              : yield* getStepOutputs(context)),
           };
         }),
       "benchmarks.addCase": ({ taskId, title, resultDescription, source, outputs }) =>

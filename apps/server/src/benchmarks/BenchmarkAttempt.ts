@@ -171,14 +171,17 @@ const evaluate = Effect.fnUntraced(function* (
       const ticket = yield* (yield* TicketRepository).get(check.ticketId);
       const step = ticket === null ? null : stepInTicket(ticket, check.stepId);
       actual = check._tag === "stepField" ? step?.values[check.fieldId] : step?.status.type;
-      if (check._tag === "stepField" && check.isGroup && step !== null && version !== undefined) {
+      if (check._tag === "stepField" && step !== null && version !== undefined) {
         const definition = findStep(version.steps, step.stepDefinitionId)?.step;
         const resolved = resolveFieldPath(definition?.fields ?? [], check.fieldId);
-        actual =
-          typeof resolved === "string" || resolved.field.type !== "group"
-            ? undefined
-            : (readStepOutput(resolved.field, step.values, check.fieldId) ??
-              (resolved.field.repeatable ? [] : {}));
+        if (typeof resolved !== "string") {
+          if (check.isGroup && resolved.field.type === "group")
+            actual =
+              readStepOutput(resolved.field, step.values, check.fieldId) ??
+              (resolved.field.repeatable ? [] : {});
+          else if (actual === undefined && resolved.field.type === "records") actual = [];
+          else if (actual === undefined && check.expected === null) actual = null;
+        }
       }
       break;
     }
