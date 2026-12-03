@@ -70,6 +70,8 @@ import {
   proposalRefusal,
   withReviewedProposals,
   getProposalSourceKeys,
+  forwardedFieldIds,
+  withOpenCandidates,
   withRecordAssociation,
   retainRecordAssociations,
   recordReviewsOf,
@@ -117,7 +119,7 @@ import type {
   StepSnapshot,
   TicketSummaryView,
 } from "@t45/contracts/resources/Workflows";
-import { StepPreview, StepView } from "@t45/contracts/resources/Workflows";
+import { StepView } from "@t45/contracts/resources/Workflows";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -176,7 +178,6 @@ const stepFileForChat = (file: Attachment) => ({
 });
 
 const sameStepView = Schema.toEquivalence(StepView);
-const samePreview = Schema.toEquivalence(StepPreview);
 const encodeCompactJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 /** Why a chat refuses to start a step's automation; it refuses a new automation chat for nothing else. */
 const SKIP_REASON_OF_CHAT_REFUSAL: Partial<Record<ChatRefusal, AutomationSkipReason>> = {
@@ -1030,7 +1031,15 @@ const make = Effect.gen(function* () {
   /** The fields of earlier steps the step declares as inputs: all it gets of them. */
   const buildInputs = (work: Work, step: Step, includeReviews = false) =>
     Effect.gen(function* () {
-      const inputs = stepInputFields(work.version.steps, work.ticket, definitionOf(work, step));
+      // A later step's calculation also takes the candidates nobody reviewed: they show as linked.
+      const read = new Map<string, Step>();
+      const inputs = stepInputFields(work.version.steps, work.ticket, definitionOf(work, step)).map(
+        ({ source, field }) => {
+          const shown = read.get(source.id) ?? withOpenCandidates(work.version.steps, source);
+          read.set(source.id, shown);
+          return { source: shown, field };
+        },
+      );
       const bySource = new Map<Step, Array<Field>>();
       for (const { source, field } of inputs)
         bySource.set(source, [...(bySource.get(source) ?? []), field]);
@@ -1139,34 +1148,9 @@ const make = Effect.gen(function* () {
       return current !== null && steps.has(current.stepDefinitionId);
     });
     const ticketVersions = yield* versionsOf(project.workflowId);
-    const previews = open.flatMap((ticket) => {
-      const version = ticketVersions.find(({ id }) => id === ticket.workflowVersionId);
-      const current = currentStep(ticket);
-      if (version === undefined || current === null) return [];
-      const destination = getStepAfter(version.steps, current.stepDefinitionId);
-      if (
-        destination === undefined ||
-        !steps.has(destination.id) ||
-        steps.has(current.stepDefinitionId)
-      )
-        return [];
-      const available =
-        destination.previewFields !== undefined
-          ? destination.previewFields.length > 0
-          : destination.calculator?.kind === "script";
-      return available
-        ? [
-            {
-              workflowVersionId: version.id,
-              preview: getPreviewLink(ticket, destination, version.steps),
-            },
-          ]
-        : [];
-    });
     const versionIds = new Set([
       project.workflowVersionId,
       ...visible.map((ticket) => ticket.workflowVersionId),
-      ...previews.map(({ workflowVersionId }) => workflowVersionId),
     ]);
     const versions = ticketVersions.filter(({ id }) => versionIds.has(id));
     const version = yield* found(
@@ -1180,9 +1164,6 @@ const make = Effect.gen(function* () {
       columns: version.steps.filter((step) => steps.has(step.id)),
       versions: versions.toReversed(),
       tickets: visible.filter((ticket) => ticket.workflowVersionId === version.id).map(summaryOf),
-      previews: previews
-        .filter(({ workflowVersionId }) => workflowVersionId === version.id)
-        .map(({ preview }) => preview),
       canStartTicket: ticketStartRefusal(steps, project, yield* adoptedOf(project)) === null,
     };
   }, transaction);
@@ -1620,284 +1601,6 @@ const make = Effect.gen(function* () {
 
   type RecordInterests = Map<string, Set<string>>;
 
-  const getStepAfter = (steps: ReadonlyArray<StepDefinition>, stepId: string) => {
-    const index = steps.findIndex(({ id }) => id === stepId);
-    return index < 0 ? undefined : steps[index + 1];
-  };
-
-  const getPreviewLink = (
-    ticket: Ticket,
-    destination: StepDefinition,
-    steps: ReadonlyArray<StepDefinition>,
-  ) => ({
-    ticketId: ticket.id,
-    ticketTitle: ticket.title,
-    stepDefinitionId: destination.id,
-    stepName: destination.name,
-    stepNumber: steps.findIndex(({ id }) => id === destination.id) + 1,
-  });
-
-  const previewContext = Effect.fnUntraced(function* (
-    actorId: string,
-    input: Payload<"getStepPreview">,
-  ) {
-    const work = yield* loadTicket(input.ticketId);
-    const destination = work.version.steps.find(({ id }) => id === input.stepDefinitionId);
-    const binding = destination?.calculator;
-    const members = yield* memberOf(actorId, work.project.id);
-    if (
-      destination === undefined ||
-      (destination.previewFields === undefined && binding === undefined) ||
-      !members.has(destination.id)
-    )
-      return yield* new NotFound();
-    const step = work.ticket.steps.find(
-      ({ stepDefinitionId }) => stepDefinitionId === destination.id,
-    );
-    if (step !== undefined) {
-      const access = ticketAccess(members, work.version, work.ticket);
-      if (
-        access === null ||
-        (!canSeeStep(access, work.ticket, step) && !canBrowseHistory(work, access, step))
-      )
-        return yield* new NotFound();
-      return { type: "entered", stepId: step.id, work, binding } as const;
-    }
-    const current = currentStep(work.ticket);
-    if (
-      work.ticket.status.type !== "open" ||
-      current === null ||
-      getStepAfter(work.version.steps, current.stepDefinitionId)?.id !== destination.id ||
-      destination.previewFields?.length === 0
-    )
-      return yield* new NotFound();
-    return { type: "preview", work, binding, destination, members, current } as const;
-  });
-
-  const watchPreviewFieldRecords = (
-    fields: ReadonlyArray<FieldView>,
-    interests: RecordInterests,
-  ) => {
-    for (const field of fields) {
-      if (field.collection !== null) {
-        const id = field.collection.id;
-        interests.set(id, new Set([...(interests.get(id) ?? []), ...recordKeys(field.value)]));
-      }
-      for (const row of field.rows) watchPreviewFieldRecords(row.fields, interests);
-    }
-  };
-
-  // Two steps can use the same field IDs. The read-only renderer keys its rows and controls by path.
-  const scopePreviewField = (field: FieldView, stepId: string): FieldView => ({
-    ...field,
-    key: `${stepId}.${field.key}`,
-    rows: field.rows.map((row) => ({
-      ...row,
-      fields: row.fields.map((child) => scopePreviewField(child, stepId)),
-    })),
-  });
-
-  const buildPreviewFields = Effect.fnUntraced(function* (
-    work: Work,
-    destination: StepDefinition,
-    selections: NonNullable<StepDefinition["previewFields"]>,
-    outputs: FieldValues,
-    interests?: RecordInterests,
-  ) {
-    const inputs = stepInputFields(work.version.steps, work.ticket, destination);
-    const fields = yield* Effect.forEach(selections, (selection) => {
-      const input = inputs.find(
-        ({ source, field }) =>
-          source.stepDefinitionId === selection.stepId && field.id === selection.fieldId,
-      );
-      const field =
-        input?.field ??
-        (selection.stepId === destination.id
-          ? destination.fields.find(({ id }) => id === selection.fieldId)
-          : undefined);
-      return field === undefined
-        ? Effect.succeed([])
-        : buildCurrentStepFieldViews([field], input?.source.values ?? outputs).pipe(
-            Effect.map((views) => views.map((view) => scopePreviewField(view, selection.stepId))),
-          );
-    });
-    const views = fields.flat();
-    if (interests !== undefined) watchPreviewFieldRecords(views, interests);
-    return views;
-  });
-
-  const getPreview = Effect.fnUntraced(function* (
-    actorId: string,
-    input: Payload<"getStepPreview">,
-    interests?: RecordInterests,
-  ) {
-    const context = yield* previewContext(actorId, input);
-    if (context.type === "entered") return { type: "entered", stepId: context.stepId } as const;
-    const { work, binding, destination, members, current } = context;
-    interests?.clear();
-    const details = {
-      ...getPreviewLink(work.ticket, destination, work.version.steps),
-      ...(members.has(current.stepDefinitionId) ? { sourceStepId: current.id } : {}),
-    };
-    if (binding?.kind === "script" && binding.review && destination.previewFields === undefined) {
-      const result = yield* scripts.readPreview(work.ticket, destination);
-      return {
-        type: "table",
-        ...details,
-        labels: binding.labels ?? {},
-        columns: result?.columns ?? binding.previewColumns ?? [{ id: "$label", label: "" }],
-        rows: result?.rows ?? [],
-      } as const;
-    }
-    if (binding?.kind === "script") {
-      const outputFields = getScriptOutputFields(binding, destination.fields);
-      const labels = {
-        ...Object.fromEntries(
-          outputFields.flatMap((field) => [
-            [`history.field.${field.id}`, field.label],
-            ...(field.type === "group"
-              ? field.fields.map(({ id, label }) => [`history.field.${field.id}.${id}`, label])
-              : []),
-          ]),
-        ),
-        ...binding.labels,
-      };
-      const selections =
-        destination.previewFields ??
-        (outputFields.some(({ type }) => type === "group")
-          ? outputFields.map(({ id }) => ({ stepId: destination.id, fieldId: id }))
-          : undefined);
-      if (selections !== undefined) {
-        const hasOutputs = selections.some(({ stepId }) => stepId === destination.id);
-        const result = hasOutputs ? yield* scripts.read(work.ticket, destination) : null;
-        return {
-          type: "fields",
-          ...details,
-          fields: yield* buildPreviewFields(
-            work,
-            destination,
-            selections,
-            result === null ? {} : readScriptResultValues(result.snapshot),
-            interests,
-          ),
-          ...(result === null
-            ? {}
-            : { history: { key: SCRIPT_RESULT_KEY, latestId: result.id, labels } }),
-        } as const;
-      }
-      const columns =
-        binding.previewColumns ?? outputFields.map(({ id, label }) => ({ id, label }));
-      const result = yield* scripts.read(work.ticket, destination);
-      return {
-        type: "table",
-        ...details,
-        columns,
-        labels,
-        rows:
-          result === null
-            ? []
-            : [
-                {
-                  key: SCRIPT_RESULT_KEY,
-                  label: destination.name,
-                  cells: Object.fromEntries(
-                    result.snapshot.results.map((value) => [value.id, { values: [value] }]),
-                  ),
-                  historyId: result.id,
-                },
-              ],
-      } as const;
-    }
-    if (destination.previewFields !== undefined) {
-      return {
-        type: "fields",
-        ...details,
-        fields: yield* buildPreviewFields(
-          work,
-          destination,
-          destination.previewFields,
-          {},
-          interests,
-        ),
-      } as const;
-    }
-    return yield* new NotFound();
-  }, transaction);
-
-  const observeRecords = (interests: RecordInterests) => (notify: () => void) =>
-    collectionRecords.observeChanges((collectionId, key) => {
-      if (interests.get(collectionId)?.has(key)) notify();
-    });
-
-  const watchStepPreview = (actorId: string, input: Payload<"getStepPreview">) =>
-    Stream.unwrap(
-      Effect.map(found(tickets.get(input.ticketId)), (ticket) => {
-        const interests: RecordInterests = new Map();
-        return tickets.watch(
-          ticket,
-          getPreview(actorId, input, interests),
-          observeRecords(interests),
-        );
-      }),
-    ).pipe(Stream.changesWith(samePreview));
-
-  /** What the preview of `destination` shows so far; undefined while it shows nothing. */
-  const readPreviewResults = Effect.fnUntraced(function* (work: Work, destination: StepDefinition) {
-    if (destination.calculator?.kind === "script") {
-      // Kept while new inputs are being calculated, so the preview never looks empty meanwhile.
-      const result = yield* scripts.readLatest(work.ticket, destination);
-      // A row only naming its record, every cell still empty, is no result yet.
-      const { preview, results } = result?.snapshot ?? { results: [] };
-      const hasResults =
-        preview === undefined
-          ? results.length > 0
-          : preview.rows.some((row) =>
-              Object.values(row.cells).some(({ values }) => values.length > 0),
-            );
-      return result !== undefined && hasResults ? { updatedAt: result.recordedAt } : undefined;
-    }
-    const inputs = stepInputFields(work.version.steps, work.ticket, destination);
-    const isShowing = (destination.previewFields ?? []).some(({ stepId, fieldId }) => {
-      const values =
-        inputs.find(
-          ({ source, field }) => source.stepDefinitionId === stepId && field.id === fieldId,
-        )?.source.values ?? {};
-      // A group's values are saved under paths that start with its id.
-      return Object.entries(values).some(
-        ([key, value]) => (key === fieldId || key.startsWith(`${fieldId}.`)) && holdsData(value),
-      );
-    });
-    return isShowing ? {} : undefined;
-  });
-
-  const previewForStep = Effect.fnUntraced(function* (actorId: string, work: Work, step: Step) {
-    if (currentStep(work.ticket)?.id !== step.id) return {};
-    const destination = getStepAfter(work.version.steps, step.stepDefinitionId);
-    if (destination === undefined) return {};
-    const canReadPreview = (yield* memberOf(actorId, work.project.id)).has(destination.id);
-    const isConfigured =
-      canReadPreview &&
-      ((destination.previewFields?.length ?? 0) > 0 ||
-        (destination.previewFields === undefined && destination.calculator?.kind === "script"));
-    const previewResults = isConfigured ? yield* readPreviewResults(work, destination) : undefined;
-    const configured = isConfigured
-      ? {
-          preview: getPreviewLink(work.ticket, destination, work.version.steps),
-          ...(previewResults === undefined ? {} : { previewResults }),
-        }
-      : {};
-    if (!destination.calculator?.review) return configured;
-    const changes = yield* scripts.readPreviewChanges(work.ticket, destination);
-    return {
-      ...configured,
-      ...(changes === undefined || changes.count === 0
-        ? {}
-        : {
-            previewChanges: canReadPreview ? changes : { count: changes.count, sections: [] },
-          }),
-    };
-  });
-
   const readStep = Effect.fnUntraced(function* (actorId: string, stepId: string) {
     const { work } = yield* loadStepFor(stepId);
     return yield* getStep(actorId, work.ticket.id, stepId);
@@ -1991,7 +1694,8 @@ const make = Effect.gen(function* () {
       assignee: step.assignee,
       comparisonSources,
       ...(yield* buildInputs(work, step, true)),
-      fields: yield* buildStepFieldViews(work, step),
+      // Candidates a later step takes unreviewed fill their field, here as for the steps after.
+      fields: yield* buildStepFieldViews(work, withOpenCandidates(work.version.steps, step)),
       recordReviews: recordReviewsOf(definition.fields, step),
       subSteps: childSteps(work.ticket, work.version.steps, step).map((child) => ({
         ...child,
@@ -2003,6 +1707,11 @@ const make = Effect.gen(function* () {
 
   const canBrowseHistory = (work: Work, access: TicketAccess, step: Step) =>
     canReadStepHistory(access, work.project, work.version, work.ticket, step);
+
+  const observeRecords = (interests: RecordInterests) => (notify: () => void) =>
+    collectionRecords.observeChanges((collectionId, key) => {
+      if (interests.get(collectionId)?.has(key)) notify();
+    });
 
   const getStep = Effect.fnUntraced(function* (
     actorId: string,
@@ -2062,7 +1771,6 @@ const make = Effect.gen(function* () {
               .pipe(Effect.map((items) => (items === null ? {} : { items: items.view })))),
           }
         : undefined;
-    const preview = canReadLive ? yield* previewForStep(actorId, work, step) : {};
     const associationFields = canReadLive
       ? yield* readAssociationFields(work, step, interests)
       : {};
@@ -2079,7 +1787,6 @@ const make = Effect.gen(function* () {
       ...contents,
       // Comments go on after the step is done, so they are never part of its snapshot.
       comments: yield* tickets.comments(step.id),
-      ...preview,
       ...(fileExport === undefined ? {} : { fileExport }),
       ...(Object.keys(associationFields).length === 0 ? {} : { associationFields }),
       fields: contents.fields.map((field) =>
@@ -2127,30 +1834,39 @@ const make = Effect.gen(function* () {
         !isCompleted && isOpen && isProjectAdmin(yield* actorOf(actorId), work.project),
       step: { ...step, assignee },
       parents: parents.map((parent) => ({ id: parent.id, name: nameOf(work, parent) })),
+      // Candidates a later step's calculation takes go on unreviewed: nobody approves them here.
       proposals: isCompleted
         ? []
-        : yield* Effect.forEach(step.proposals ?? [], (proposal) =>
-            Effect.gen(function* () {
-              const resolved = resolveFieldPath(definitionOf(work, step).fields, proposal.fieldKey);
-              if (
-                typeof resolved === "string" ||
-                resolved.field.type !== "records" ||
-                typeof proposal.value !== "string"
-              )
-                return { ...proposal, record: null };
-              const collection = yield* collections.get(resolved.field.collectionId);
-              const record =
-                collection === null
-                  ? null
-                  : yield* collectionRecords.get(collection.id, proposal.value);
-              return {
-                ...proposal,
-                record:
-                  record === null || collection === null
+        : yield* Effect.forEach(
+            (step.proposals ?? []).filter(
+              ({ fieldKey }) =>
+                !forwardedFieldIds(work.version.steps, step.stepDefinitionId).has(fieldKey),
+            ),
+            (proposal) =>
+              Effect.gen(function* () {
+                const resolved = resolveFieldPath(
+                  definitionOf(work, step).fields,
+                  proposal.fieldKey,
+                );
+                if (
+                  typeof resolved === "string" ||
+                  resolved.field.type !== "records" ||
+                  typeof proposal.value !== "string"
+                )
+                  return { ...proposal, record: null };
+                const collection = yield* collections.get(resolved.field.collectionId);
+                const record =
+                  collection === null
                     ? null
-                    : yield* recordView(record, collection.fields),
-              };
-            }),
+                    : yield* collectionRecords.get(collection.id, proposal.value);
+                return {
+                  ...proposal,
+                  record:
+                    record === null || collection === null
+                      ? null
+                      : yield* recordView(record, collection.fields),
+                };
+              }),
           ),
       // A completed step read through history access lists its runs, without running any.
       automations: yield* Effect.gen(function* () {
@@ -2739,6 +2455,40 @@ const make = Effect.gen(function* () {
     });
   }, transaction);
 
+  const setCandidateRemoved = Effect.fnUntraced(function* (
+    actorId: string,
+    input: Payload<"setCandidateRemoved">,
+  ) {
+    const { work, step } = yield* loadForCommand(actorId, input.stepId);
+    yield* requireActionable(step);
+    const items = yield* scripts.readItems(work.ticket, definitionOf(work, step), step);
+    const isCandidate = items?.view.candidateInputs.some(({ candidates }) =>
+      candidates.some(
+        ({ recordKey, sourceRecordKeys }) =>
+          recordKey === input.recordKey && sourceRecordKeys.includes(input.sourceRecordKey),
+      ),
+    );
+    if (isCandidate !== true) return yield* new NotFound();
+    const calculation = { rows: {}, ...step.calculation };
+    const { [input.recordKey]: previous = [], ...others } = calculation.removedCandidates ?? {};
+    const removedFrom = previous.filter((key) => key !== input.sourceRecordKey);
+    if (input.isRemoved) removedFrom.push(input.sourceRecordKey);
+    putStep(work, {
+      ...step,
+      calculation: {
+        ...calculation,
+        removedCandidates:
+          removedFrom.length === 0 ? others : { ...others, [input.recordKey]: removedFrom },
+      },
+    });
+    yield* save(work);
+    yield* record("workflows.setCandidateRemoved", actorId, targetOf(work, step), {
+      recordKey: input.recordKey,
+      sourceRecordKey: input.sourceRecordKey,
+      isRemoved: input.isRemoved,
+    });
+  }, transaction);
+
   const approveCalculatedStep = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"approveCalculatedStep">,
@@ -2827,7 +2577,7 @@ const make = Effect.gen(function* () {
         values: applyScriptResultValues(step.values, readScriptResultValues(result.snapshot)),
       };
     }
-    const refusal = stepCompletionRefusal(definition, work.ticket, step);
+    const refusal = stepCompletionRefusal(work.version.steps, definition, work.ticket, step);
     if (refusal !== null) return yield* new WorkflowRefused({ reason: refusal });
     const completed = completeTicketStep(
       work.ticket,
@@ -3249,20 +2999,9 @@ const make = Effect.gen(function* () {
       stepId: step.stepDefinitionId,
       fieldId: file.fieldKey?.split(".")[0] ?? "",
     });
-    if (
-      work.ticket.steps.some(
-        (reader) =>
-          canSeeStep(access, work.ticket, reader) &&
-          definitionOf(work, reader).inputs.some(isInput),
-      )
-    )
-      return true;
-    const current = currentStep(work.ticket);
-    if (work.ticket.status.type !== "open" || current === null) return false;
-    const destination = getStepAfter(work.version.steps, current.stepDefinitionId);
-    return (
-      destination?.previewFields?.some(isInput) === true &&
-      (yield* memberOf(userId, work.project.id)).has(destination.id)
+    return work.ticket.steps.some(
+      (reader) =>
+        canSeeStep(access, work.ticket, reader) && definitionOf(work, reader).inputs.some(isInput),
     );
   });
   const completedStepFileAccess = Effect.fnUntraced(function* (userId: string, id: AttachmentId) {
@@ -3307,13 +3046,6 @@ const make = Effect.gen(function* () {
           canEdit,
           canSetEditors: canSetWorkflowEditors(actor, workflow),
           calculators: canEdit ? yield* scripts.options(workflow, actorId) : [],
-          availablePreviewColumns: Object.fromEntries(
-            stepNodes(version.steps).flatMap(({ step }) => {
-              if (step.calculator === undefined) return [];
-              const columns = step.calculator.previewColumns ?? [];
-              return columns.length === 0 ? [] : [[step.id, columns] as const];
-            }),
-          ),
         };
       }),
     listProjects,
@@ -3348,7 +3080,6 @@ const make = Effect.gen(function* () {
           );
         }),
       ).pipe(Stream.changesWith(sameStepView)),
-    getStepPreview: getPreview,
     getStepResultHistory: Effect.fnUntraced(function* (
       actorId: string,
       input: Payload<"getStepResultHistory">,
@@ -3357,27 +3088,24 @@ const make = Effect.gen(function* () {
       const step = work.ticket.steps.find(
         ({ stepDefinitionId }) => stepDefinitionId === input.stepDefinitionId,
       );
-      if (step === undefined) {
-        yield* previewContext(actorId, input);
-      } else {
-        const members = yield* memberOf(actorId, work.project.id);
-        const access = ticketAccess(members, work.version, work.ticket);
-        if (
-          !members.has(input.stepDefinitionId) ||
-          (!canSeeStep(access, work.ticket, step) && !canBrowseHistory(work, access, step))
-        )
-          return yield* new NotFound();
-      }
+      const members = yield* memberOf(actorId, work.project.id);
+      const access = ticketAccess(members, work.version, work.ticket);
+      if (
+        step === undefined ||
+        !members.has(input.stepDefinitionId) ||
+        (!canSeeStep(access, work.ticket, step) && !canBrowseHistory(work, access, step))
+      )
+        return yield* new NotFound();
       return yield* tickets.resultHistory.list(
         input.ticketId,
         input.stepDefinitionId,
         input.resultKey,
       );
     }, transaction),
-    watchStepPreview,
     setCalculatedStepRow,
     setCalculatedItem,
     excludeCalculatedItem,
+    setCandidateRemoved,
     approveCalculatedStep,
     setRecordAssociation,
     removeAssociatedRecord,

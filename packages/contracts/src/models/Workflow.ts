@@ -31,12 +31,10 @@ import {
   StepCalculation,
   StepCalculator,
 } from "./StepCalculator.ts";
-import { StepPreviewColumns } from "./StepPreview.ts";
 
 /** A field of an earlier step that a step reads: the whole field, a group with all its rows. */
 export const StepInput = CalculatorInput;
 export type StepInput = typeof StepInput.Type;
-const PreviewFields = Schema.Array(StepInput);
 
 /**
  * A value a person gives when starting a ticket, kept in the first step's values under its
@@ -63,7 +61,6 @@ export interface StepDefinitionEncoded {
   readonly automationIds?: ReadonlyArray<string>;
   readonly isDoneWhenApproved?: boolean;
   readonly calculator?: StepCalculator;
-  readonly previewFields?: ReadonlyArray<StepInput>;
 }
 
 export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition")({
@@ -97,8 +94,6 @@ export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   calculator: Schema.optionalKey(StepCalculator),
-  /** Ordered fields shown in a read-only preview during the preceding step. */
-  previewFields: Schema.optionalKey(PreviewFields),
   isDoneWhenApproved: Schema.optionalKey(
     Schema.Boolean.annotate({
       description:
@@ -191,21 +186,6 @@ export const hasValidInputs = (steps: ReadonlyArray<StepDefinition>) =>
       }),
   );
 
-const hasValidPreviewFields = (steps: ReadonlyArray<StepDefinition>) =>
-  stepNodes(steps).every(({ step, parentId }) => {
-    const fields = step.previewFields ?? [];
-    if (fields.length === 0) return true;
-    if (parentId !== null || steps.findIndex(({ id }) => id === step.id) < 1) return false;
-    return fields.every(
-      (field, index) =>
-        !fields.slice(0, index).some(isSameInput(field)) &&
-        (field.stepId === step.id
-          ? Object.values(step.calculator?.outputs ?? {}).includes(field.fieldId) &&
-            step.fields.some(({ id }) => id === field.fieldId)
-          : step.inputs.some(isSameInput(field))),
-    );
-  });
-
 /** A project's name in URLs: lowercase letters and digits, joined by single hyphens. */
 export const Slug = TrimmedNonEmptyString.check(
   Schema.isPattern(/^[a-z0-9]+(?:-[a-z0-9]+)*$/u),
@@ -240,10 +220,6 @@ const Steps = Schema.Array(StepDefinition).check(
     (steps) => stepNodes(steps).every(({ step }) => !step.fields.some(isCollectionOnly)),
     { expected: "no link or multiple-choice fields, which only collections hold" },
   ),
-  Schema.makeFilter(hasValidPreviewFields, {
-    expected:
-      "ordered, distinct preview fields selected from the step's inputs and calculated outputs",
-  }),
 );
 
 /**
@@ -611,6 +587,40 @@ export const withRecordAssociation = (
     },
   },
 });
+
+/**
+ * The records fields of the step `definitionId` whose open proposals a later step's calculation
+ * reads: their candidates go on unreviewed, so nobody approves them on the step itself.
+ */
+export const forwardedFieldIds = (steps: ReadonlyArray<StepDefinition>, definitionId: string) =>
+  new Set(
+    stepNodes(steps).flatMap(({ step }) =>
+      Object.values(step.calculator?.inputs ?? {}).flatMap((input) =>
+        input.stepId === definitionId && input.records?.includeProposals === true
+          ? [input.fieldId]
+          : [],
+      ),
+    ),
+  );
+
+/** `step` as the steps after it read it: every open candidate of a forwarded field is linked. */
+export const withOpenCandidates = (steps: ReadonlyArray<StepDefinition>, step: Step): Step => {
+  const forwarded = forwardedFieldIds(steps, step.stepDefinitionId);
+  return openProposals(step.proposals)
+    .filter(({ fieldKey }) => forwarded.has(fieldKey))
+    .reduce((current, proposal) => {
+      const linked = recordKeys(current.values[proposal.fieldKey]);
+      if (typeof proposal.value !== "string" || linked.includes(proposal.value)) return current;
+      const sourceKeys = getProposalSourceKeys(proposal);
+      const next = {
+        ...current,
+        values: { ...current.values, [proposal.fieldKey]: [...linked, proposal.value] },
+      };
+      return sourceKeys.length === 0
+        ? next
+        : withRecordAssociation(next, proposal.fieldKey, proposal.value, sourceKeys);
+    }, step);
+};
 
 export const retainRecordAssociations = (
   step: Step,
@@ -1074,7 +1084,9 @@ export const stepEntryRefusal = (
     return (
       filled.length === step.inputs.length &&
       filled.every(
-        ({ source, field }) => fieldsComplete([field], source.values) || isOptional(source, field),
+        ({ source, field }) =>
+          fieldsComplete([field], withOpenCandidates(steps, source).values) ||
+          isOptional(source, field),
       )
     );
   })
@@ -1127,14 +1139,17 @@ export const lastAdminRefusal = (activeAdminIds: ReadonlyArray<string>) =>
 
 /**
  * Every required field and every sub-step must be complete, and every proposal reviewed, before
- * the step is marked done: a proposal left open would never reach the next step.
+ * the step is marked done: a proposal left open would never reach the next step, unless a later
+ * step's calculation takes it as a candidate, which then also fills its field.
  */
 export const stepCompletionRefusal = (
+  steps: ReadonlyArray<StepDefinition>,
   definition: StepDefinition | null,
   ticket: Ticket,
   step: Step,
 ) => {
   const fields = definition?.fields ?? [];
+  const forwarded = forwardedFieldIds(steps, step.stepDefinitionId);
   const reviews = recordReviewsOf(fields, step);
   if (
     reviews.some(
@@ -1143,8 +1158,9 @@ export const stepCompletionRefusal = (
     )
   )
     return "record_review_pending" as const;
-  if (openProposals(step.proposals).length > 0) return "proposals_pending" as const;
-  return !fieldsComplete(fields, step.values) ||
+  if (openProposals(step.proposals).some(({ fieldKey }) => !forwarded.has(fieldKey)))
+    return "proposals_pending" as const;
+  return !fieldsComplete(fields, withOpenCandidates(steps, step).values) ||
     (definition !== null && !hasRequiredInputs(definition, step.values)) ||
     reviews.some(({ entries }) => entries.some(({ rowId }) => rowId === null)) ||
     ticket.steps.some(
@@ -1307,16 +1323,6 @@ export const WorkflowEdit = Schema.Union([
     calculator: Schema.NullOr(StepCalculator),
   }),
   Schema.Struct({
-    type: Schema.Literal("set_step_preview"),
-    ...stepRef,
-    fields: Schema.NullOr(PreviewFields),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("set_calculator_preview_columns"),
-    ...stepRef,
-    columns: StepPreviewColumns,
-  }),
-  Schema.Struct({
     type: Schema.Literal("set_calculator_labels"),
     ...stepRef,
     labels: CalculatorLabels,
@@ -1440,20 +1446,6 @@ const applyWorkflowEdit = (steps: StepList, edit: WorkflowEdit): StepList | null
           edit.calculator === null ? definition : { ...definition, calculator: edit.calculator },
         );
       });
-    case "set_step_preview":
-      return changeSiblings(steps, edit.stepId, (siblings, index) => {
-        const { previewFields: _, ...step } = siblings[index]!;
-        return siblings.with(
-          index,
-          edit.fields === null ? step : { ...step, previewFields: edit.fields },
-        );
-      });
-    case "set_calculator_preview_columns":
-      return changeStep(steps, edit.stepId, ({ calculator }) =>
-        calculator === undefined
-          ? null
-          : { calculator: { ...calculator, previewColumns: edit.columns } },
-      );
     case "set_calculator_labels":
       return changeStep(steps, edit.stepId, ({ calculator }) =>
         calculator === undefined ? null : { calculator: { ...calculator, labels: edit.labels } },
@@ -1616,7 +1608,6 @@ export const setLayouts = (
 
 type CalculatorPresentation = {
   readonly labels?: CalculatorLabels | undefined;
-  readonly previewColumns?: StepPreviewColumns | undefined;
   readonly exportAutomationId?: StepCalculator["exportAutomationId"];
   readonly exportTemplateId?: StepCalculator["exportTemplateId"];
 };
@@ -1631,7 +1622,6 @@ const calculatorPresentationOf = (steps: StepList) =>
               JSON.stringify([id, calculator.id, calculator.version]),
               {
                 labels: calculator.labels,
-                previewColumns: calculator.previewColumns,
                 exportAutomationId: calculator.exportAutomationId,
                 exportTemplateId: calculator.exportTemplateId,
               },
@@ -1646,15 +1636,12 @@ export const changedCalculatorPresentation = (saved: StepList, edited: StepList)
   for (const [key, after] of calculatorPresentationOf(edited)) {
     const previous = before.get(key);
     const hasChangedLabels = JSON.stringify(previous?.labels) !== JSON.stringify(after.labels);
-    const hasChangedColumns =
-      JSON.stringify(previous?.previewColumns) !== JSON.stringify(after.previewColumns);
     const hasChangedExport =
       previous?.exportAutomationId !== after.exportAutomationId ||
       previous?.exportTemplateId !== after.exportTemplateId;
-    if (hasChangedLabels || hasChangedColumns || hasChangedExport)
+    if (hasChangedLabels || hasChangedExport)
       changes.set(key, {
         ...(hasChangedLabels && { labels: after.labels }),
-        ...(hasChangedColumns && { previewColumns: after.previewColumns }),
         ...(hasChangedExport && {
           exportAutomationId: after.exportAutomationId,
           exportTemplateId: after.exportTemplateId,
@@ -1677,11 +1664,9 @@ export const setCalculatorPresentation = (
       const key = JSON.stringify([step.id, calculator.id, calculator.version]);
       const next = changes.get(key);
       if (next === undefined) return { ...step, subSteps };
-      const { labels, previewColumns, exportAutomationId, exportTemplateId, ...binding } =
-        calculator;
+      const { labels, exportAutomationId, exportTemplateId, ...binding } = calculator;
       const presentation = {
         labels,
-        previewColumns,
         exportAutomationId,
         exportTemplateId,
         ...next,
@@ -1692,9 +1677,6 @@ export const setCalculatorPresentation = (
         calculator: {
           ...binding,
           ...(presentation.labels === undefined ? {} : { labels: presentation.labels }),
-          ...(presentation.previewColumns === undefined
-            ? {}
-            : { previewColumns: presentation.previewColumns }),
           ...(presentation.exportAutomationId === undefined
             ? {}
             : { exportAutomationId: presentation.exportAutomationId }),

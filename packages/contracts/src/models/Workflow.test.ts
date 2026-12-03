@@ -42,6 +42,7 @@ import {
   putTicketStep,
   stepCompletionRefusal,
   stepEntryRefusal,
+  withOpenCandidates,
   stepIds,
   stepsAssignedUnder,
   ticketAccess,
@@ -280,7 +281,7 @@ describe("provided inputs", () => {
   it("must stay filled, when required, for the first step to be done", () => {
     const at = (values: Step["values"]) => {
       const ticket = started(values);
-      return stepCompletionRefusal(first, ticket, ticket.steps[0]!);
+      return stepCompletionRefusal([first], first, ticket, ticket.steps[0]!);
     };
     assert.equal(at(withDocuments), null);
     assert.equal(at({ [notes.id]: "Some notes" }), "step_incomplete");
@@ -677,12 +678,55 @@ describe("proposing a value", () => {
 
   it("keeps the step from being done while a proposal waits for review", () => {
     const reviewing = definition("reviewing01", [], { fields: [listings, brand] });
-    assert.equal(stepCompletionRefusal(reviewing, ticket, reviewed), "proposals_pending");
+    assert.equal(
+      stepCompletionRefusal([reviewing], reviewing, ticket, reviewed),
+      "proposals_pending",
+    );
     const decided = {
       ...reviewed,
       proposals: [proposal("proposal2", "f_listings", "B0GONE", { isDiscarded: true })],
     };
-    assert.isNull(stepCompletionRefusal(reviewing, ticket, decided));
+    assert.isNull(stepCompletionRefusal([reviewing], reviewing, ticket, decided));
+  });
+
+  it("passes open candidates on, unreviewed, when a later step's calculation takes them", () => {
+    const matching = definition("matching01", [], { fields: [listings] });
+    const pricing = definition("pricing01", [], {
+      inputs: [{ stepId: matching.id, fieldId: listings.id }],
+      calculator: {
+        id: "calculator01",
+        version: 1,
+        kind: "script",
+        inputs: {
+          offers: {
+            stepId: matching.id,
+            fieldId: listings.id,
+            records: { fields: [], includeProposals: true },
+          },
+        },
+        outputs: {},
+      },
+    });
+    const steps = [matching, pricing];
+    const candidates: Step = {
+      ...step,
+      stepDefinitionId: matching.id,
+      values: {},
+      proposals: [
+        proposal("proposal1", "f_listings", "B0OPEN", { sourceRecordKeys: ["article1"] }),
+        proposal("proposal2", "f_listings", "B0GONE", { isDiscarded: true }),
+      ],
+    };
+    assert.isNull(stepCompletionRefusal(steps, matching, ticket, candidates));
+    assert.deepEqual(withOpenCandidates(steps, candidates).values, { f_listings: ["B0OPEN"] });
+    assert.deepEqual(withOpenCandidates(steps, candidates).recordAssociations, {
+      f_listings: { B0OPEN: ["article1"] },
+    });
+    assert.isNull(stepEntryRefusal(steps, { ...ticket, steps: [candidates] }, pricing));
+    assert.equal(
+      stepCompletionRefusal([matching], matching, ticket, candidates),
+      "proposals_pending",
+    );
   });
 
   it("takes one record's key at a time, never one proposed, discarded or already linked", () => {
@@ -1125,12 +1169,15 @@ it("requires confirmation for completion and comparison unless the review makes 
   );
 
   const reviewStep = definition(root.id, [], { fields: [records, review] });
-  assert.strictEqual(stepCompletionRefusal(reviewStep, ticket, source), "record_review_pending");
+  assert.strictEqual(
+    stepCompletionRefusal([reviewStep], reviewStep, ticket, source),
+    "record_review_pending",
+  );
   const confirmed = {
     ...source,
     confirmedReviewRows: [...source.confirmedReviewRows, "reviews.row-second"],
   };
-  assert.isNull(stepCompletionRefusal(reviewStep, ticket, confirmed));
+  assert.isNull(stepCompletionRefusal([reviewStep], reviewStep, ticket, confirmed));
   assert.deepEqual(
     getComparisonSources(mapping, [
       { source: confirmed, field: review },
@@ -1148,7 +1195,7 @@ it("requires confirmation for completion and comparison unless the review makes 
     { source, field: optionalReview },
     { source, field: records },
   ];
-  assert.isNull(stepCompletionRefusal(optionalStep, ticket, source));
+  assert.isNull(stepCompletionRefusal([optionalStep], optionalStep, ticket, source));
   assert.isNull(
     getComparisonRefusal(field, optionalInputs, { ...comparison, sourceRecordKey: "article-two" }),
   );
@@ -1157,7 +1204,7 @@ it("requires confirmation for completion and comparison unless the review makes 
     criteria: [{ id: "row-test", name: "Heat", value: "100 °C" }],
   });
   assert.strictEqual(
-    stepCompletionRefusal(optionalStep, ticket, {
+    stepCompletionRefusal([optionalStep], optionalStep, ticket, {
       ...source,
       values: { ...source.values, reviews: ["row-first"] },
     }),

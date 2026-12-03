@@ -11,7 +11,9 @@ import * as AuthHttp from "./auth/http.ts";
 import * as AutomationRepository from "./automations/AutomationRepository.ts";
 import * as AutomationsHttp from "./automations/http.ts";
 import * as Schedules from "./automations/Schedules.ts";
+import { BenchmarkRepository } from "./benchmarks/BenchmarkRepository.ts";
 import * as CapabilityRepository from "./capabilities/CapabilityRepository.ts";
+import type { ExecutionModel } from "./chats/ChatExecutions.ts";
 import * as ChatRepository from "./chats/ChatRepository.ts";
 import { ChatService } from "./chats/ChatService.ts";
 import * as CollectionRecordRepository from "./collections/CollectionRecordRepository.ts";
@@ -52,13 +54,13 @@ const WorkflowRepositories = Layer.mergeAll(
   CommandLogRepository.layer,
 );
 
-const ChatServices = ChatService.layer.pipe(
-  Layer.provideMerge(RunnerService.layer),
-  Layer.provideMerge(WorkflowRepositories),
-  Layer.provideMerge(Store),
-);
-
-const Org = OrganizationRepository.layer.pipe(Layer.provideMerge(ChatServices));
+const storeWithChats = (executionModel?: ExecutionModel) =>
+  (executionModel === undefined ? ChatService.layer : ChatService.forModel(executionModel)).pipe(
+    Layer.provideMerge(RunnerService.layer),
+    Layer.provideMerge(WorkflowRepositories),
+    Layer.provideMerge(Store),
+    Layer.provideMerge(OrganizationRepository.layer),
+  );
 
 const Collections = CollectionService.layer.pipe(Layer.provideMerge(CollectionRepository.layer));
 
@@ -66,21 +68,30 @@ const Collections = CollectionService.layer.pipe(Layer.provideMerge(CollectionRe
  * The services one T45 instance owns: session state, execution state and background jobs, on the
  * database (`SqlClient`) and files its platform provides. Each instance builds its own.
  */
-export const Dependencies = Layer.effect(UserService, UserService.make).pipe(
-  Layer.provide(Authentication.layer),
-  Layer.provideMerge(WorkflowService.layer),
-  Layer.provideMerge(Collections),
-  Layer.provideMerge(Schedules.layer),
-  Layer.provideMerge(AutomationRepository.layer),
-  Layer.provideMerge(Org),
+export const dependencies = (executionModel?: ExecutionModel) =>
+  Layer.effect(UserService, UserService.make).pipe(
+    Layer.provide(Authentication.layer),
+    Layer.provideMerge(WorkflowService.layer),
+    Layer.provideMerge(Collections),
+    Layer.provideMerge(Schedules.layer),
+    Layer.provideMerge(AutomationRepository.layer),
+    Layer.provideMerge(BenchmarkRepository.layer),
+    Layer.provideMerge(storeWithChats(executionModel)),
+  );
+
+export const Dependencies = dependencies();
+
+/** The routes agents use, including those in an isolated benchmark attempt. */
+export const ToolRoutes = Layer.mergeAll(
+  AttachmentsHttp.layer,
+  AppRpc.layer,
+  HttpServer.sameOrigin,
 );
 
 /** The API every platform serves for an instance, behind the same-origin guard. */
 export const ApiRoutes = Layer.mergeAll(
   AuthHttp.layer,
   OrgHttp.layer,
-  AttachmentsHttp.layer,
   AutomationsHttp.layer,
-  AppRpc.layer,
-  HttpServer.sameOrigin,
+  ToolRoutes,
 );

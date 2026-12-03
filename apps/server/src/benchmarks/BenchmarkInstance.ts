@@ -1,0 +1,65 @@
+import * as Crypto from "effect/Crypto";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import { HttpEffect, HttpRouter, HttpServerRequest } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type * as Scope from "effect/Scope";
+
+import * as Instance from "../Instance.ts";
+import { Source } from "../BuiltIns.ts";
+import { Wakeups } from "../automations/Schedules.ts";
+import { Restarts } from "../chats/Restarts.ts";
+import * as OwnApi from "../runner/OwnApi.ts";
+import { runAttempt } from "./BenchmarkAttempt.ts";
+import { SandboxJob, SandboxResult } from "./BenchmarkSandbox.ts";
+import * as Storage from "./BenchmarkStorage.ts";
+
+export const INSTANCE_PREFIX = "benchmark-";
+export type Handler = (request: Request) => Promise<Response>;
+
+const decode = Schema.decodeUnknownEffect(SandboxJob);
+const encode = Schema.encodeEffect(SandboxResult);
+
+/** Hosts the ordinary T45 API on the disposable repositories for one attempt. */
+export const execute = <R, E>(
+  input: typeof SandboxJob.Encoded,
+  database: Layer.Layer<SqlClient.SqlClient, E, R>,
+  register: (handler: Handler) => Effect.Effect<void, never, Scope.Scope>,
+) =>
+  Effect.gen(function* () {
+    const job = yield* decode(input);
+    const crypto = yield* Crypto.Crypto;
+    const own: { handler?: Handler } = {};
+    const services = yield* Layer.build(
+      Layer.fresh(
+        Instance.dependencies({ model: job.model, key: Redacted.make(job.key) }).pipe(
+          Layer.provideMerge(database),
+          Layer.provide(
+            Layer.mergeAll(
+              Storage.layer,
+              OwnApi.layerHandler((request) => own.handler!(request)),
+              Layer.succeed(Source, { read: Effect.succeedNone }),
+              Layer.succeed(Restarts, { whileRunning: Effect.void, continuesRunning: false }),
+              Layer.succeed(Wakeups, { wakeBy: () => Effect.void }),
+            ),
+          ),
+        ),
+      ),
+    );
+    const app = yield* HttpRouter.toHttpEffect(Layer.fresh(Instance.ToolRoutes)).pipe(
+      Effect.map(Effect.provideContext(services)),
+      Effect.provideContext(services),
+    );
+    own.handler = HttpEffect.toWebHandlerWith<
+      never,
+      Scope.Scope | HttpServerRequest.HttpServerRequest
+    >(Context.empty())(Effect.provideService(app, Crypto.Crypto, crypto));
+    yield* register(own.handler);
+    return yield* runAttempt(job.configuration, job.example, job.model).pipe(
+      Effect.provideContext(services),
+      Effect.flatMap(encode),
+    );
+  }).pipe(Effect.scoped, Effect.orDie);

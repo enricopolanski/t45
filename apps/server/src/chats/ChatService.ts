@@ -132,7 +132,7 @@ const encodeChatMessage = Schema.encodeSync(Schema.fromJsonString(ChatMessage));
 const readBytes = (message: ChatMessage) =>
   new TextEncoder().encode(encodeChatMessage(message)).byteLength;
 
-const make = Effect.gen(function* () {
+const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
   const crypto = yield* Crypto.Crypto;
   const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -160,7 +160,7 @@ const make = Effect.gen(function* () {
   const publish = (chatId: ChatId, kind: "chat" | "sessions" | "inputs" | "posted" | "deleted") =>
     changes.publish({ kind, chatId });
   const scope = yield* Effect.scope;
-  const executions = yield* ChatExecutions.make;
+  const executions = yield* ChatExecutions.make(model);
   /** Members see the input, and execution takes it, once the post commits. */
   const announce = (chatId: ChatId, posted: ChatExecutions.Posted) =>
     sql.afterCommit(
@@ -413,13 +413,21 @@ const make = Effect.gen(function* () {
     startAutomation: Effect.fnUntraced(function* (
       trigger: Trigger,
       agentId: string,
-      { title, input }: { readonly title: string; readonly input: InputPayload },
+      {
+        title,
+        input,
+        uploader = null,
+      }: {
+        readonly title: string;
+        readonly input: InputPayload;
+        readonly uploader?: string | null;
+      },
     ) {
       const chatId = ChatId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie));
       yield* post({
         chatId,
         inputId: InputId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie)),
-        from: null,
+        from: uploader,
         input,
         start: { agentId, title, origin: { kind: "automation", chatId, trigger } },
       });
@@ -725,11 +733,19 @@ const make = Effect.gen(function* () {
   };
 });
 
-export class ChatService extends Context.Service<ChatService, Effect.Success<typeof make>>()(
-  "t45/chats/ChatService",
-) {
+export class ChatService extends Context.Service<
+  ChatService,
+  Effect.Success<ReturnType<typeof make>>
+>()("t45/chats/ChatService") {
   static get layer() {
     return layer;
   }
+
+  static forModel(model: ChatExecutions.ExecutionModel) {
+    return makeLayer(model);
+  }
 }
-const layer = Layer.effect(ChatService, make).pipe(Layer.provideMerge(ChatEvents.layer));
+const makeLayer = (model?: ChatExecutions.ExecutionModel) =>
+  Layer.effect(ChatService, make(model)).pipe(Layer.provideMerge(ChatEvents.layer));
+
+const layer = makeLayer();

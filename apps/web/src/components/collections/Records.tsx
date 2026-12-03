@@ -252,7 +252,7 @@ export function RecordTable({
   readonly records: ReadonlyArray<CollectionRecordView>;
   readonly onOpen?: ((record: CollectionRecordView) => void) | undefined;
   readonly onView?: ((record: CollectionRecordView) => void) | undefined;
-  readonly onEdit?: (record: CollectionRecordView) => void;
+  readonly onEdit?: ((record: CollectionRecordView) => void) | undefined;
   readonly columnIds?: RecordTableColumns | undefined;
   readonly renderStatus?: ((record: CollectionRecordView) => ReactNode) | undefined;
   readonly remove?: (record: CollectionRecordView) => {
@@ -458,7 +458,8 @@ export function RecordTable({
 export function useRecordForm(
   collection: RecordShape & Pick<Collection, "id">,
   record: { readonly values: FieldValues; readonly files: RecordFiles },
-  onSaved: (record: CollectionRecordView) => void,
+  onSaved: ((record: CollectionRecordView) => void) | undefined,
+  onSaveDraft?: ((values: FieldValues) => void) | undefined,
 ) {
   const [values, setValues] = useState(record.values);
   const [files, setFiles] = useState(record.files);
@@ -474,16 +475,24 @@ export function useRecordForm(
   const editor = {
     missing: new Set<string>(),
     onSave: set,
-    onUpload: (key: string, file: File) =>
-      void uploadFile(file).then(
-        (id) => {
-          setFiles((current) => [...current, { id, name: file.name }]);
-          set(key, id);
-        },
-        (cause: unknown) => setError(describeFailure(cause)),
-      ),
+    onUpload:
+      onSaveDraft === undefined
+        ? (key: string, file: File) =>
+            void uploadFile(file).then(
+              (id) => {
+                setFiles((current) => [...current, { id, name: file.name }]);
+                set(key, id);
+              },
+              (cause: unknown) => setError(describeFailure(cause)),
+            )
+        : undefined,
   };
   const save = () => {
+    if (onSaveDraft !== undefined) {
+      onSaveDraft(values);
+      return;
+    }
+    if (onSaved === undefined) return;
     setIsBusy(true);
     setError(null);
     void api("collections.saveRecord", { collectionId: collection.id, values }).then(
@@ -509,18 +518,26 @@ export function RecordDialog({
   record,
   onClose,
   onSaved,
+  onSaveDraft,
 }: {
   readonly collection: RecordShape & Pick<Collection, "id">;
   readonly record: { readonly values: FieldValues; readonly files: RecordFiles };
   readonly onClose: () => void;
-  readonly onSaved: (record: CollectionRecordView) => void;
+  readonly onSaved?: ((record: CollectionRecordView) => void) | undefined;
+  readonly onSaveDraft?: ((values: FieldValues) => void) | undefined;
 }) {
   const t = useTranslation();
-  const { editor, form, isBusy, error, save } = useRecordForm(collection, record, onSaved);
+  const { editor, form, isBusy, error, save } = useRecordForm(
+    collection,
+    record,
+    onSaved,
+    onSaveDraft,
+  );
+  const isReadOnly = onSaved === undefined && onSaveDraft === undefined;
   return (
     <Dialog open onOpenChange={(isOpen) => (isOpen ? undefined : onClose())}>
       <DialogPopup
-        aria-label={t("Record")}
+        aria-label={t(onSaveDraft === undefined ? "Record" : "Expected record")}
         className={
           form.dialogWidth === 1024
             ? "sm:max-w-5xl"
@@ -533,23 +550,28 @@ export function RecordDialog({
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
             event.preventDefault();
+            event.stopPropagation();
             save();
           }}
         >
           <DialogHeader>
-            <DialogTitle>{t("Record")}</DialogTitle>
+            <DialogTitle>{t(onSaveDraft === undefined ? "Record" : "Expected record")}</DialogTitle>
           </DialogHeader>
           <DialogPanel>
             <div className="flex flex-col gap-4">
-              <FormGrid {...editor} form={form} />
+              <fieldset disabled={isReadOnly} className="contents">
+                <FormGrid {...editor} form={form} />
+              </fieldset>
               {error && <ErrorText text={error} />}
             </div>
           </DialogPanel>
-          <DialogFooter>
-            <Button type="submit" disabled={isBusy}>
-              {t("Save record")}
-            </Button>
-          </DialogFooter>
+          {!isReadOnly && (
+            <DialogFooter>
+              <Button type="submit" disabled={isBusy}>
+                {t(onSaveDraft === undefined ? "Save record" : "Save expected record")}
+              </Button>
+            </DialogFooter>
+          )}
         </form>
       </DialogPopup>
     </Dialog>

@@ -1,6 +1,5 @@
 import { type Translate, useTranslation } from "~/i18n/locale";
 import { isSameInput } from "@t45/contracts/models/Workflow";
-import type { StepPreviewColumns } from "@t45/contracts/models/StepPreview";
 import { getScriptOutputFields, type CalculatorLabels } from "@t45/contracts/models/StepCalculator";
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
 import type { DraftField, DraftStep, inputSourcesFor } from "./workflowLogic";
@@ -29,7 +28,6 @@ import { CalculatorEditor } from "./CalculatorEditor";
 import { ComparisonCriteriaEditor } from "./ComparisonCriteriaEditor";
 import { ComparisonFieldsEditor } from "./ComparisonFieldsEditor";
 import { GroupLayoutButton } from "./GroupLayout";
-import { PreviewColumnsEditor } from "./PreviewColumnsEditor";
 import { RecordReviewSettings } from "./RecordReviewSettings";
 import { RecordTableColumnsEditor } from "./RecordTableColumnsEditor";
 import { blankStep, listEntries } from "./workflowLogic";
@@ -147,7 +145,6 @@ export function WorkflowStepEditor({
   workflow,
   step,
   inputSources,
-  availablePreviewColumns,
   calculators,
   precedingStepId,
   position,
@@ -160,7 +157,6 @@ export function WorkflowStepEditor({
   readonly step: DraftStep;
   /** The fields of earlier steps it may read. */
   readonly inputSources: ReturnType<typeof inputSourcesFor>;
-  readonly availablePreviewColumns: StepPreviewColumns | undefined;
   readonly calculators: ReadonlyArray<CalculatorOption>;
   readonly precedingStepId?: string | undefined;
   /** Its place among the workflow's steps, with moving and removing it; null for a sub-step. */
@@ -184,34 +180,6 @@ export function WorkflowStepEditor({
   );
   const scriptOutputs =
     calculator?.kind === "script" ? getScriptOutputFields(calculator, step.fields) : [];
-  const hasScriptGroup = !calculator?.review && scriptOutputs.some(({ type }) => type === "group");
-  const defaultPreviewFields = hasScriptGroup
-    ? scriptOutputs.map(({ id }) => ({ stepId: step.id, fieldId: id }))
-    : [];
-  const previewFields = step.previewFields ?? defaultPreviewFields;
-  const previewOptions = [
-    ...inputSources.filter(({ input }) => inputs.some(isSameInput(input))),
-    ...step.fields
-      .filter(({ id }) => Object.values(step.calculator?.outputs ?? {}).includes(id))
-      .map(({ id, label }) => ({ input: { stepId: step.id, fieldId: id }, label })),
-  ];
-  const unselectedPreviewFields = previewOptions.filter(
-    ({ input }) => !previewFields.some(isSameInput(input)),
-  );
-  const resultColumns =
-    calculator?.kind === "script" && !calculator.review
-      ? hasScriptGroup
-        ? undefined
-        : scriptOutputs.map(({ id, label }) => ({ id, label }))
-      : availablePreviewColumns;
-  const hasResultTable =
-    calculator !== undefined && resultColumns !== undefined && resultColumns.length > 0;
-  const showsResultTable = hasResultTable && step.previewFields === undefined;
-  const previewEnabled = showsResultTable || previewFields.length > 0;
-  const changePreview = (fields: DraftStep["previewFields"]) => {
-    const { previewFields: _, ...rest } = step;
-    onChange(fields === undefined ? rest : { ...rest, previewFields: fields });
-  };
   const inputCollectionIds = new Set(
     inputs.flatMap((input) => {
       const source = inputSources.find((candidate) => isSameInput(input)(candidate.input));
@@ -506,7 +474,6 @@ export function WorkflowStepEditor({
                 <hr />
                 <CalculatorEditor
                   step={step}
-                  sourceStepId={precedingStepId}
                   sources={inputSources}
                   collections={collections}
                   calculators={calculators}
@@ -515,104 +482,6 @@ export function WorkflowStepEditor({
                 />
               </>
             )}
-          {position !== null && position.index > 0 && (
-            <>
-              <hr />
-              <div className="flex flex-col gap-2">
-                <label className="flex w-fit items-center gap-2 text-sm">
-                  <Switch
-                    size="sm"
-                    checked={previewEnabled}
-                    disabled={
-                      disabled ||
-                      (!hasResultTable && !previewEnabled && previewOptions.length === 0)
-                    }
-                    onCheckedChange={(checked) =>
-                      changePreview(
-                        !checked
-                          ? []
-                          : hasResultTable || hasScriptGroup
-                            ? undefined
-                            : previewOptions.slice(0, 1).map(({ input }) => input),
-                      )
-                    }
-                  />
-                  {t("Show preview during the preceding step")}
-                </label>
-                {previewEnabled && hasResultTable && previewOptions.length > 0 && (
-                  <Select
-                    value={showsResultTable ? "table" : "fields"}
-                    disabled={disabled}
-                    onValueChange={(mode) => {
-                      if (mode === "table") changePreview(undefined);
-                      if (mode === "fields")
-                        changePreview(previewOptions.slice(0, 1).map(({ input }) => input));
-                    }}
-                  >
-                    <SelectTrigger aria-label={t("Preview layout")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      <SelectItem value="table">{t("Table")}</SelectItem>
-                      <SelectItem value="fields">{t("Fields")}</SelectItem>
-                    </SelectPopup>
-                  </Select>
-                )}
-                {showsResultTable && (
-                  <PreviewColumnsEditor
-                    available={resultColumns}
-                    columns={calculator.previewColumns ?? resultColumns}
-                    onChange={(previewColumns) =>
-                      onChange({ ...step, calculator: { ...calculator, previewColumns } })
-                    }
-                    disabled={disabled}
-                  />
-                )}
-                {previewEnabled && !showsResultTable && (
-                  <>
-                    {listEntries(previewFields, (fields) =>
-                      onChange({ ...step, previewFields: fields }),
-                    ).map((place) => {
-                      const label =
-                        previewOptions.find(({ input }) => isSameInput(place.entry)(input))
-                          ?.label ?? t("A field that no earlier step has");
-                      return (
-                        <div
-                          key={inputKey(place.entry)}
-                          className="flex items-center gap-2 rounded-lg border border-border px-3 py-2"
-                        >
-                          <span className="min-w-0 flex-1 truncate text-sm">{label}</span>
-                          <MoveRemove what={label} place={place} disabled={disabled} />
-                        </div>
-                      );
-                    })}
-                    <Select
-                      value={null}
-                      disabled={disabled || unselectedPreviewFields.length === 0}
-                      onValueChange={(key) => {
-                        const source = unselectedPreviewFields.find(
-                          ({ input }) => inputKey(input) === key,
-                        );
-                        if (source)
-                          onChange({ ...step, previewFields: [...previewFields, source.input] });
-                      }}
-                    >
-                      <SelectTrigger aria-label={t("Add preview field")}>
-                        <SelectValue placeholder={t("Add preview field")} />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {unselectedPreviewFields.map(({ input, label }) => (
-                          <SelectItem key={inputKey(input)} value={inputKey(input)}>
-                            {label}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </>
-                )}
-              </div>
-            </>
-          )}
           {calculator !== undefined && (
             <>
               <hr />

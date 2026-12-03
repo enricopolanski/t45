@@ -27,13 +27,14 @@ export type NavLink = {
     | "/settings/projects"
     | "/settings/collections"
     | "/settings/agents"
+    | "/settings/automations/benchmarks"
     | "/settings/automations"
     | "/settings/organization"
     | "/settings/people";
   /** Pages listed below it, always shown. */
   readonly children?: ReadonlyArray<{
     readonly label: Message;
-    readonly to: "/settings/automations/runs" | "/settings/automations/benchmarks";
+    readonly to: "/settings/automations/runs";
   }>;
 };
 
@@ -112,10 +113,21 @@ function PublishedCollections() {
 export function NavLinks({ links }: { readonly links: ReadonlyArray<NavLink> }) {
   const t = useTranslation();
   const { setOpenMobile } = useSidebar();
+  const isBenchmarkPage = useLocation({
+    select: (location) => location.pathname === "/settings/automations/benchmarks",
+  });
   const closeMobileSidebar = () => setOpenMobile(false);
   return links.map((link) => (
     <SidebarMenuItem key={link.to}>
-      <SidebarMenuButton onClick={closeMobileSidebar} render={<Link to={link.to} />}>
+      <SidebarMenuButton
+        onClick={closeMobileSidebar}
+        render={
+          <Link
+            to={link.to}
+            activeOptions={{ exact: isBenchmarkPage && link.to === "/settings/automations" }}
+          />
+        }
+      >
         {link.icon}
         <span>{t(link.label)}</span>
       </SidebarMenuButton>

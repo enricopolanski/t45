@@ -54,9 +54,12 @@ export interface MessageRow {
 }
 
 const decodeOrigin = Schema.decodeUnknownEffect(Schema.fromJsonString(ChatOrigin));
+const decodeTranscriptMessage = Schema.decodeEffect(Schema.fromJsonString(SessionMessage.Info));
 const encodeTrigger = Schema.encodeSync(Schema.fromJsonString(Trigger));
 const AutomatedRow = Schema.Struct({
   origin: Schema.fromJsonString(AutomationOrigin),
+  agentId: Chat.fields.agentId,
+  title: Schema.NullOr(Schema.String),
   chatStatus: Schema.NullOr(ChatStatus),
   startedAt: Schema.DateTimeUtcFromString,
   endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -107,7 +110,7 @@ const makeOrigins = Effect.gen(function* () {
     select(sql`chat_id = ${chatId}`).pipe(Effect.map((rows) => rows[0] ?? null));
   const runColumns = sql.literal(`json_object('kind', 'automation', 'chatId', o.chat_id,
       'trigger', json(o.trigger)) AS origin,
-    c.status AS "chatStatus", c.created_at AS "startedAt",
+    c.title AS "title", c.agent_id AS "agentId", c.status AS "chatStatus", c.created_at AS "startedAt",
     CASE WHEN c.status = 'running' THEN NULL ELSE c.updated_at END AS "endedAt",
     json_extract(c.reports, '$[#-1]') AS "latestReport"`);
   return {
@@ -245,6 +248,25 @@ const make = Effect.gen(function* () {
         Effect.orDie,
       ),
     origins,
+    measurement: (chatId: ChatId) =>
+      sql<{ readonly cost: number }>`SELECT ${sql.literal(sumMessages("cost"))} AS cost
+        FROM chat_messages m WHERE m.chat_id = ${chatId}`.pipe(
+        Effect.map(([row]) => row?.cost ?? 0),
+        Effect.orDie,
+      ),
+    transcript: (chatId: ChatId) =>
+      sql<{
+        readonly json: string;
+        readonly sessionId: string;
+      }>`SELECT json, session_id AS "sessionId"
+        FROM chat_messages WHERE chat_id = ${chatId} ORDER BY rowid`.pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(rows, ({ json, sessionId }) =>
+            decodeTranscriptMessage(json).pipe(Effect.map((message) => ({ sessionId, message }))),
+          ),
+        ),
+        Effect.orDie,
+      ),
     insert: (row: {
       readonly id: ChatId;
       readonly agentId: Agent["id"];
@@ -317,6 +339,13 @@ const make = Effect.gen(function* () {
         Effect.orDie,
         Effect.flatMap(inputsOf),
         Effect.map(([input]) => input ?? null),
+      ),
+    firstInput: (chatId: ChatId) =>
+      sql`SELECT ${inputColumns} FROM chat_inputs WHERE chat_id = ${chatId}
+        ORDER BY ordinal LIMIT 1`.pipe(
+        Effect.orDie,
+        Effect.flatMap(inputsOf),
+        Effect.map(([input]) => input?.payload ?? null),
       ),
     addInput: (
       chatId: ChatId,

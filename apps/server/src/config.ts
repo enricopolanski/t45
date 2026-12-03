@@ -6,6 +6,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 export const logLevel = Config.LogLevel("LOG_LEVEL").pipe(Config.withDefault("Info"));
@@ -88,6 +89,58 @@ export const attachmentsS3 = Config.all({
       new ConfigProvider.SourceError({
         message: "Set all four T45_ATTACHMENTS_S3_* variables, or none of them.",
       }),
+    );
+  }),
+);
+
+const isR2Endpoint = Schema.makeFilter((value: string) => {
+  const url = URL.parse(value);
+  return (
+    url !== null &&
+    url.protocol === "https:" &&
+    url.hostname.endsWith(".r2.cloudflarestorage.com") &&
+    url.origin === value.replace(/\/$/u, "")
+  );
+});
+const decodeLocalRestoreAttachmentsR2 = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      endpoint: Schema.String.check(isR2Endpoint),
+      bucket: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u)),
+      accessKeyId: Schema.NonEmptyString,
+      secretAccessKey: Schema.RedactedFromValue(Schema.NonEmptyString),
+      sessionToken: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
+    }),
+  ),
+);
+
+/** Source of missing attachment bytes when opening a local copy of a production database. */
+export const localRestoreAttachmentsR2 = Config.schema(
+  Schema.Redacted(Schema.String),
+  "T45_LOCAL_RESTORE_ATTACHMENTS_R2",
+).pipe(
+  Config.option,
+  Config.flatMap((raw) => {
+    if (Option.isNone(raw)) return Config.succeed(Option.none());
+    const source = decodeLocalRestoreAttachmentsR2(Redacted.value(raw.value));
+    if (Option.isNone(source))
+      return Config.fail(
+        new ConfigProvider.SourceError({
+          message:
+            "T45_LOCAL_RESTORE_ATTACHMENTS_R2 needs JSON with an R2 endpoint, bucket, accessKeyId and secretAccessKey.",
+        }),
+      );
+    return Config.all({ environment, host }).pipe(
+      Config.flatMap(({ environment, host }) =>
+        environment._tag === "production" && ["127.0.0.1", "::1", "localhost"].includes(host)
+          ? Config.succeed(Option.some(source.value))
+          : Config.fail(
+              new ConfigProvider.SourceError({
+                message:
+                  "T45_LOCAL_RESTORE_ATTACHMENTS_R2 requires Clerk sign-in and a loopback host.",
+              }),
+            ),
+      ),
     );
   }),
 );

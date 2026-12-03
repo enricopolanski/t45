@@ -1,9 +1,8 @@
 import * as Schema from "effect/Schema";
 
 import { FieldDecimals, FieldPathSegment } from "./Field.ts";
-import { StepPreviewColumns } from "./StepPreview.ts";
-import { StepResultSnapshot, StepResultValue } from "./StepResultHistory.ts";
-import { NonNegativeInt, TrimmedNonEmptyString } from "./primitives.ts";
+import { StepResultValue } from "./StepResultHistory.ts";
+import { TrimmedNonEmptyString } from "./primitives.ts";
 
 const EditValue = Schema.Union([Schema.Finite, Schema.String, Schema.Null]);
 export const CalculationEdits = Schema.Record(TrimmedNonEmptyString, EditValue);
@@ -128,39 +127,6 @@ export const CalculationReview = Schema.Struct({
   blockingReason: Schema.optionalKey(Schema.String),
 });
 export type CalculationReview = typeof CalculationReview.Type;
-
-export const CalculationPreviewChanges = Schema.Struct({
-  count: NonNegativeInt,
-  title: Schema.optionalKey(Schema.String),
-  message: Schema.optionalKey(Schema.String),
-  sections: Schema.Array(
-    Schema.Struct({
-      key: TrimmedNonEmptyString,
-      label: Schema.String,
-      cards: Schema.Array(Card),
-    }),
-  ),
-});
-
-export const CalculationPreview = Schema.Struct({
-  columns: StepPreviewColumns,
-  rows: Schema.Array(
-    Schema.Struct({
-      key: TrimmedNonEmptyString,
-      label: Schema.String,
-      thumbnailInput: Schema.optionalKey(TrimmedNonEmptyString),
-      cells: Schema.Record(
-        TrimmedNonEmptyString,
-        Schema.Struct({
-          values: Schema.Array(StepResultValue),
-          note: Schema.optionalKey(Schema.String),
-        }),
-      ),
-      history: StepResultSnapshot,
-    }),
-  ),
-  changes: Schema.optionalKey(CalculationPreviewChanges),
-});
 
 /** The script describes what can be edited, while the workflow owns the write and approval. */
 export const acceptsCalculationEdits = (

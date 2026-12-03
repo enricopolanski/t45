@@ -54,7 +54,7 @@ import { ProgressReport, useReportText } from "../ProgressReport";
 import { ActorName } from "./ActorAvatar";
 import { AssigneePicker } from "./AssigneePicker";
 import { CardFold } from "./CardFold";
-import { CalculationReviewPanel, ConfirmCalculationInputs } from "./CalculationReviewPanel";
+import { CalculationReviewPanel } from "./CalculationReviewPanel";
 import { OtherStep } from "./ItemSteps";
 import { ItemDescription } from "./ItemDescription";
 import { StepComments } from "./StepConversation";
@@ -97,7 +97,6 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
   const [error, setError] = useState<string | null>(null);
   // Set once Mark done is tried; from then on, what's missing shows and clears as it's filled.
   const [triedDone, setTriedDone] = useState(false);
-  const [isConfirmingCalculation, setIsConfirmingCalculation] = useState(false);
   // The tab the viewer picked, for the step and the reports it had then: another step or a new
   // report shows its default tab again.
   const [picked, setPicked] = useState<{
@@ -209,7 +208,6 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
   const unfinished = triedDone ? incomplete : [];
   const unconfirmed = triedDone ? pendingReviews : [];
   const complete = () => {
-    setIsConfirmingCalculation(false);
     void act(async () => {
       const { nextStepId } = await api("workflows.markStepDone", step);
       if (nextStepId) await navigate({ to: "/my-work/$stepId", params: { stepId: nextStepId } });
@@ -224,8 +222,7 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
     if (empty.length === 0 && incomplete.length === 0 && pendingReviews.length === 0) {
       if (view.calculatedReview && !view.calculatedReview.result?.isApproved) {
         setError(t("Approve the current results before completing this step."));
-      } else if (view.previewChanges) setIsConfirmingCalculation(true);
-      else complete();
+      } else complete();
     }
   };
   const saveField = (fieldKey: string, value: FieldValue) =>
@@ -408,13 +405,6 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
       contentClassName="p-6"
     >
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        {isConfirmingCalculation && view.previewChanges && (
-          <ConfirmCalculationInputs
-            changes={view.previewChanges}
-            onClose={() => setIsConfirmingCalculation(false)}
-            onConfirm={complete}
-          />
-        )}
         <div className="flex min-w-0 flex-col gap-5">
           <ItemHeader view={view} />
           <Tabs value={tab} onValueChange={setPickedTab}>
@@ -441,32 +431,6 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
                 action={
                   <Button size="sm" onClick={() => setPickedTab("data")}>
                     {t("Review now")}
-                  </Button>
-                }
-              />
-            ) : null}
-            {tab === "progress" && view.preview && view.previewResults ? (
-              <StepNotice
-                text={t("Preliminary results for step {0} are available", view.preview.stepNumber)}
-                detail={
-                  view.previewResults.updatedAt ? (
-                    <UpdatedAgo at={view.previewResults.updatedAt} />
-                  ) : null
-                }
-                action={
-                  <Button
-                    size="sm"
-                    render={
-                      <Link
-                        to="/my-work/preview/$ticketId/$stepDefinitionId"
-                        params={{
-                          ticketId: view.preview.ticketId,
-                          stepDefinitionId: view.preview.stepDefinitionId,
-                        }}
-                      />
-                    }
-                  >
-                    {t("Open preliminary results")}
                   </Button>
                 }
               />
@@ -582,13 +546,6 @@ function StepNotice({
   );
 }
 
-/** "Last updated 5m ago", kept current. */
-function UpdatedAgo({ at }: { readonly at: DateTime.Utc }) {
-  const t = useTranslation();
-  const now = useNowMinute();
-  return <>{t("Last updated {0}", formatRelativeTimeLabel(at, now))}</>;
-}
-
 const STEP_CARD =
   "flex min-w-0 flex-1 items-center gap-3 rounded-lg border px-3.5 py-3 outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -599,8 +556,6 @@ const STEP_CARD =
 function StepStepper({ view, rootId }: { readonly view: StepView; readonly rootId: string }) {
   const t = useTranslation();
   const steps = view.stepNavigation ?? [];
-  const preview = view.preview;
-  const previewName = preview && stepNameParts.exec(preview.stepName);
   if (steps.length === 0) return null;
   return (
     <nav aria-label={t("Item steps")} className="card min-w-0 px-6 py-5">
@@ -664,34 +619,6 @@ function StepStepper({ view, rootId }: { readonly view: StepView; readonly rootI
             </li>
           );
         })}
-        {preview && (
-          <li className="flex min-w-0 flex-[1_1_12.5rem]">
-            <Link
-              to="/my-work/preview/$ticketId/$stepDefinitionId"
-              params={{ ticketId: preview.ticketId, stepDefinitionId: preview.stepDefinitionId }}
-              id="preliminary-results"
-              className={STEP_CARD}
-            >
-              <span
-                aria-hidden
-                className="flex size-8 shrink-0 items-center justify-center rounded-full border-2 border-input text-xs font-semibold text-muted-foreground"
-              >
-                {preview.stepNumber}
-              </span>
-              <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-xs text-muted-foreground">
-                  {t("Step {0}", preview.stepNumber)}
-                </span>
-                <span className="text-sm leading-snug font-semibold wrap-anywhere">
-                  {previewName?.[2] ?? preview.stepName}
-                </span>
-                <span className="text-xs font-semibold text-primary underline">
-                  {t("Preliminary results")}
-                </span>
-              </span>
-            </Link>
-          </li>
-        )}
       </ol>
     </nav>
   );

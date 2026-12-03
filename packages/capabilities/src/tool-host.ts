@@ -45,7 +45,7 @@ export interface ToolProgram {
   readonly failure: string;
 }
 
-const operations = Workflows.omit("workflows.watchStep", "workflows.watchStepPreview")
+const operations = Workflows.omit("workflows.watchStep")
   .add(ReportProgress, WriteRunReport)
   .merge(CollectionOperations)
   .middleware(Authorization);

@@ -1,5 +1,6 @@
 import { type Message, translate } from "~/i18n/locale";
 import { Refused as AgentRefused } from "@t45/contracts/models/Agent";
+import { Refused as BenchmarkRefused } from "@t45/contracts/models/Benchmark";
 import { Refused as ChatRefused } from "@t45/contracts/models/Chat";
 import { Refused as AutomationRefused } from "@t45/contracts/models/Automation";
 import { InvalidAvatar } from "@t45/contracts/models/Avatar";
@@ -16,6 +17,7 @@ import { RpcClientError } from "effect/rpc";
 const isRefusal = Schema.is(
   Schema.Union([
     AgentRefused,
+    BenchmarkRefused,
     ChatRefused,
     AutomationRefused,
     InvalidAvatar,

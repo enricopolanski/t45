@@ -17,6 +17,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ErrorText } from "../ui/error-text";
 import { CardFold } from "./CardFold";
+import { ItemCandidates } from "./ItemCandidates";
 import { type EntryResults, FieldInputs, FormGrid, layOutForm } from "./StepFields";
 
 /** A calculated figure in the viewer's language with its unit, or a dash when there is none. */
@@ -583,6 +584,13 @@ export function CalculationItems({
       ) : (
         <div className="flex flex-col gap-3">
           <ItemList items={list} picked={item.key} onPick={setPicked} />
+          <ItemCandidates
+            key={`candidates-${item.key}`}
+            view={view}
+            itemKey={item.key}
+            isEditable={isEditable}
+            onChanged={onChanged}
+          />
           <ItemForm
             key={item.key}
             stepId={view.step.id}

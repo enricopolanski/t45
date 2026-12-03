@@ -16,6 +16,7 @@ import {
   type TableColumn,
 } from "@t45/contracts/models/Layout";
 import { AccessDenied } from "@t45/contracts/auth/Authorization";
+import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
 import type {
   FieldValue as StepFieldValue,
   FieldView,
@@ -244,7 +245,7 @@ type EditorProps = RecordAssociationProps & {
   /** Paths of the fields to flag as still empty. */
   readonly missing: ReadonlySet<string>;
   readonly onSave: (fieldKey: string, value: StepFieldValue) => void;
-  readonly onUpload: (fieldKey: string, file: File) => void;
+  readonly onUpload?: ((fieldKey: string, file: File) => void) | undefined;
   /**
    * Adds an entry per file to the repeatable group at `groupKey`, whose only field is a file, after
    * the rows `rowIds` it has.
@@ -254,6 +255,9 @@ type EditorProps = RecordAssociationProps & {
     | undefined;
   /** Shows a linked record as it was just saved. */
   readonly onRecordSaved?: () => void;
+  readonly onRecordPicked?: (record: CollectionRecordView) => void;
+  readonly onEditRecord?: (record: CollectionRecordView) => void;
+  readonly areRecordsReadOnly?: boolean;
   readonly wrapEntryText?: boolean;
   /** Shows a repeatable group of plain fields as a table only, without forms or details. */
   readonly isTableOnly?: boolean;
@@ -551,11 +555,13 @@ function FieldControl({
           ) : (
             <AttachmentLink attachment={field.file} />
           )}
-          <FilePickButton
-            {...control}
-            label={field.file === null ? t("Upload") : t("Replace")}
-            onPick={(file) => onUpload(field.key, file)}
-          />
+          {onUpload !== undefined && (
+            <FilePickButton
+              {...control}
+              label={field.file === null ? t("Upload") : t("Replace")}
+              onPick={(file) => onUpload(field.key, file)}
+            />
+          )}
         </div>
       );
     case "foreignKey":
@@ -731,6 +737,9 @@ function LinkedRecords({
   missing,
   onSave,
   onRecordSaved,
+  onRecordPicked,
+  onEditRecord,
+  areRecordsReadOnly,
   recordStatus,
   associationFields,
   recordAssociations,
@@ -812,9 +821,15 @@ function LinkedRecords({
               label={field.label}
               collection={collection}
               records={field.records}
-              onOpen={hasShowcase ? undefined : setOpened}
-              onView={hasShowcase ? (record) => setViewedKey(record.key) : undefined}
-              onEdit={setOpened}
+              onOpen={onEditRecord ?? (hasShowcase || areRecordsReadOnly ? undefined : setOpened)}
+              onView={
+                hasShowcase
+                  ? (record) => setViewedKey(record.key)
+                  : areRecordsReadOnly
+                    ? setOpened
+                    : undefined
+              }
+              onEdit={onEditRecord ?? (areRecordsReadOnly ? undefined : setOpened)}
               columnIds={field.recordTableColumns}
               renderStatus={renderRecordStatus}
               remove={(record) => ({
@@ -838,15 +853,17 @@ function LinkedRecords({
                 {t("Link record")}
               </Button>
             ) : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setOpened({ values: defaultValues(collection.fields), files: [] })}
-            >
-              <PlusIcon />
-              {t("New record")}
-            </Button>
+            {!areRecordsReadOnly && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setOpened({ values: defaultValues(collection.fields), files: [] })}
+              >
+                <PlusIcon />
+                {t("New record")}
+              </Button>
+            )}
           </div>
           {viewed === undefined ? null : (
             <Dialog
@@ -866,17 +883,19 @@ function LinkedRecords({
                 <DialogPanel>
                   <RecordShowcase collection={collection} record={viewed} />
                 </DialogPanel>
-                <DialogFooter>
-                  <Button
-                    type="button"
-                    onClick={() => {
-                      setViewedKey(null);
-                      setOpened(viewed);
-                    }}
-                  >
-                    {t("Edit record")}
-                  </Button>
-                </DialogFooter>
+                {!areRecordsReadOnly && (
+                  <DialogFooter>
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setViewedKey(null);
+                        setOpened(viewed);
+                      }}
+                    >
+                      {t("Edit record")}
+                    </Button>
+                  </DialogFooter>
+                )}
               </DialogPopup>
             </Dialog>
           )}
@@ -885,11 +904,15 @@ function LinkedRecords({
               collection={collection}
               record={opened}
               onClose={() => setOpened(null)}
-              onSaved={(record) => {
-                setOpened(null);
-                if (keys.includes(record.key)) onRecordSaved?.();
-                else link(record.key);
-              }}
+              onSaved={
+                areRecordsReadOnly
+                  ? undefined
+                  : (record) => {
+                      setOpened(null);
+                      if (keys.includes(record.key)) onRecordSaved?.();
+                      else link(record.key);
+                    }
+              }
             />
           )}
           {associationKey !== null && sourceRecords !== undefined && onAssociate !== undefined && (
@@ -909,6 +932,7 @@ function LinkedRecords({
               onClose={() => setIsPicking(false)}
               onPick={(record) => {
                 setIsPicking(false);
+                onRecordPicked?.(record);
                 link(record.key);
               }}
             />
@@ -1531,11 +1555,13 @@ function CellControl({
       return (
         <div className="flex min-h-9 flex-wrap items-center gap-2 px-1.5 py-1">
           {field.file === null ? null : <AttachmentLink attachment={field.file} />}
-          <FilePickButton
-            {...control}
-            label={field.file === null ? t("Upload") : t("Replace")}
-            onPick={(file) => onUpload(field.key, file)}
-          />
+          {onUpload !== undefined && (
+            <FilePickButton
+              {...control}
+              label={field.file === null ? t("Upload") : t("Replace")}
+              onPick={(file) => onUpload(field.key, file)}
+            />
+          )}
         </div>
       );
     case "foreignKey":

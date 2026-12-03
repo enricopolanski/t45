@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
@@ -32,3 +33,22 @@ export const layerLoopback = Layer.effect(
     );
   }),
 );
+
+/** A relayed request reaches the API of the instance that started the execution. */
+export const layerHandler = (handler: (request: Request) => Promise<Response>) =>
+  Layer.effect(
+    OwnApi,
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient;
+      const fetch: typeof globalThis.fetch = (input, init) => {
+        const headers = new Headers(init?.headers);
+        if (init?.body instanceof Uint8Array && !headers.has("content-length"))
+          headers.set("content-length", String(init.body.byteLength));
+        return handler(new Request(input, { ...init, headers }));
+      };
+      return client.pipe(
+        HttpClient.mapRequest(HttpClientRequest.prependUrl("http://instance")),
+        HttpClient.transformResponse(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+      );
+    }),
+  ).pipe(Layer.provide(FetchHttpClient.layer));

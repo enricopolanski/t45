@@ -2,6 +2,7 @@ import { useTranslation } from "~/i18n/locale";
 import type { Collection, RecordFilters } from "@t45/contracts/models/Collection";
 import type { Field } from "@t45/contracts/models/Field";
 import { resolveRecordSearch } from "@t45/contracts/models/Layout";
+import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useEffect, useMemo, useReducer, useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
@@ -25,37 +26,50 @@ const ALL = "$all";
 /** How many records a page of a search shows. */
 const RECORDS_PER_PAGE = 25;
 
+/** How long typing pauses before its text is searched. */
+const TYPING_PAUSE_MS = 250;
+
 /**
  * The records a collection's search finds on `page`, with counts and choices for its filter menus.
+ * Menus come in a request of their own, once per search rather than per page, so they never hold up
+ * the records.
  */
 export function useRecordSearch(collection: Collection | null, page = 1) {
   const [text, setText] = useState("");
+  const [searchedText] = useDebouncedValue(text, { wait: TYPING_PAUSE_MS });
   const [filters, setFilters] = useState<Filters>({});
-  const [loaded, setLoaded] = useState<{
+  const [loaded, setLoaded] = useState<SearchResult | null>(null);
+  const [menus, setMenus] = useState<{
     readonly criteria: SearchInput;
     readonly revision: number;
-    readonly result: SearchResult;
+    readonly filterChoices: FilterChoices | undefined;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [revision, refresh] = useReducer((count: number) => count + 1, 0);
-  const criteria = useMemo<SearchInput | null>(() => {
-    if (collection === null) return null;
+  const criteria = useMemo<SearchInput | null>(
+    () =>
+      collection === null
+        ? null
+        : {
+            collectionId: collection.id,
+            text: searchedText,
+            filters,
+            fields: resolveRecordSearch(collection).fields?.map((field) => field.id) ?? [],
+          },
+    [collection, searchedText, filters],
+  );
+  const menuFields = useMemo(() => {
+    if (collection === null) return [];
     const shown = resolveRecordSearch(collection);
-    return {
-      collectionId: collection.id,
-      text,
-      filters,
-      fields: shown.fields?.map((field) => field.id) ?? [],
-      filterChoices: shown.filters
-        .filter((field) => field.type !== "number" && field.type !== "date")
-        .map(({ id: fieldId }) => {
-          const linkFieldId = collection.fields.find(
-            (field) => field.id === shown.iconLinks[fieldId] && field.type === "url",
-          )?.id;
-          return { fieldId, ...(linkFieldId === undefined ? {} : { linkFieldId }) };
-        }),
-    };
-  }, [collection, text, filters]);
+    return shown.filters
+      .filter((field) => field.type !== "number" && field.type !== "date")
+      .map(({ id: fieldId }) => {
+        const linkFieldId = collection.fields.find(
+          (field) => field.id === shown.iconLinks[fieldId] && field.type === "url",
+        )?.id;
+        return { fieldId, ...(linkFieldId === undefined ? {} : { linkFieldId }) };
+      });
+  }, [collection]);
   useEffect(() => {
     if (criteria === null) return;
     let current = true;
@@ -66,7 +80,7 @@ export function useRecordSearch(collection: Collection | null, page = 1) {
     }).then(
       (result) => {
         if (!current) return;
-        setLoaded({ criteria, revision, result });
+        setLoaded(result);
         setError(null);
       },
       (cause: unknown) => current && setError(describeFailure(cause)),
@@ -75,16 +89,30 @@ export function useRecordSearch(collection: Collection | null, page = 1) {
       current = false;
     };
   }, [criteria, page, revision]);
+  useEffect(() => {
+    if (criteria === null || menuFields.length === 0) return;
+    let current = true;
+    void api("collections.searchRecords", {
+      ...criteria,
+      filterChoices: menuFields,
+      limit: 1,
+      recordFields: [],
+    }).then(
+      (result) => current && setMenus({ criteria, revision, filterChoices: result.filterChoices }),
+      (cause: unknown) => current && setError(describeFailure(cause)),
+    );
+    return () => {
+      current = false;
+    };
+  }, [criteria, menuFields, revision]);
   return {
     text,
     setText,
     filters,
     setFilters,
-    found: loaded?.result ?? null,
+    found: loaded,
     filterChoices:
-      loaded?.criteria === criteria && loaded.revision === revision
-        ? loaded.result.filterChoices
-        : undefined,
+      menus?.criteria === criteria && menus.revision === revision ? menus.filterChoices : undefined,
     error,
     refresh,
   };

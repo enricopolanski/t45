@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { AttachmentId } from "@t45/contracts/models/Attachment";
 import { AwsClient } from "aws4fetch";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -97,7 +98,7 @@ const makeDirectoryStore = Effect.gen(function* () {
             }),
             Stream.tap((chunk) => Effect.sync(() => hash.update(chunk))),
           ),
-          fileSystem.sink(partPath),
+          fileSystem.sink(partPath, { mode: 0o600 }),
         ).pipe(Effect.catchTags({ PlatformError: Effect.die }));
         if (receivedBytes !== sizeBytes)
           return yield* new SizeMismatch({ received: receivedBytes });
@@ -141,47 +142,78 @@ const makeDirectoryStore = Effect.gen(function* () {
     link: () => Effect.succeed(null),
     sweep,
   });
-  return { store, staged };
+  const keepRestoredBlob = (key: string, partPath: string) =>
+    fileSystem.link(partPath, pathOf(key)).pipe(
+      Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.void),
+      Effect.orDie,
+    );
+  return { store, staged, keepRestoredBlob };
 });
 
 const HOUR_SECONDS = 3600;
 
-/** Blobs as objects named by their key in an S3-compatible bucket, such as Cloudflare R2. */
-export const layerS3 = (bucket: {
+type AttachmentBucket = {
   readonly endpoint: string;
   readonly bucket: string;
   readonly accessKeyId: string;
   readonly secretAccessKey: Redacted.Redacted<string>;
-}) =>
+  readonly sessionToken?: Redacted.Redacted<string>;
+};
+
+function openAttachmentBucket(bucket: AttachmentBucket) {
+  // R2 takes the region "auto". The client retries 5xx and 429 answers.
+  const client = new AwsClient({
+    accessKeyId: bucket.accessKeyId,
+    secretAccessKey: Redacted.value(bucket.secretAccessKey),
+    ...(bucket.sessionToken === undefined
+      ? {}
+      : { sessionToken: Redacted.value(bucket.sessionToken) }),
+    service: "s3",
+    region: "auto",
+  });
+  const bucketUrl = `${bucket.endpoint.replace(/\/+$/u, "")}/${bucket.bucket}`;
+  // Some connections to the bucket never get past the handshake; a fresh attempt gets through.
+  const send = (key: string, init: RequestInit) =>
+    Effect.tryPromise((signal) => client.fetch(`${bucketUrl}/${key}`, { ...init, signal })).pipe(
+      Effect.retry({ times: 5, schedule: Schedule.exponential("1 second") }),
+      Effect.orDie,
+    );
+  const dieWithStatus = (response: Response, key: string) =>
+    Effect.die(new Error(`The bucket answered ${response.status} for blob ${key}.`));
+
+  const readSize = Effect.fnUntraced(function* (key: string) {
+    const response = yield* send(key, { method: "HEAD" });
+    if (response.status === 404) return null;
+    if (response.status !== 200) return yield* dieWithStatus(response, key);
+    return Number(response.headers.get("content-length"));
+  });
+
+  const read = Effect.fnUntraced(function* (key: string, options?: Pick<RequestInit, "redirect">) {
+    const response = yield* send(key, { method: "GET", ...options });
+    if (response.status === 404) return null;
+    if (response.status !== 200) return yield* dieWithStatus(response, key);
+    const sizeBytes = Number(response.headers.get("content-length"));
+    const body = response.body;
+    if (body === null) return { sizeBytes, stream: Stream.empty };
+    return {
+      sizeBytes,
+      stream: Stream.fromReadableStream({
+        evaluate: () => body,
+        onError: (cause) => cause,
+      }).pipe(Stream.orDie),
+    };
+  });
+  return { client, bucketUrl, send, dieWithStatus, readSize, read };
+}
+
+/** Blobs as objects named by their key in an S3-compatible bucket, such as Cloudflare R2. */
+export const layerS3 = (bucket: AttachmentBucket) =>
   Layer.effect(
     BlobStore,
     Effect.gen(function* () {
       const { store: directory, staged } = yield* makeDirectoryStore;
-      // R2 takes the region "auto". The client retries 5xx and 429 answers.
-      const client = new AwsClient({
-        accessKeyId: bucket.accessKeyId,
-        secretAccessKey: Redacted.value(bucket.secretAccessKey),
-        service: "s3",
-        region: "auto",
-      });
-      const bucketUrl = `${bucket.endpoint.replace(/\/+$/u, "")}/${bucket.bucket}`;
-      // Some connections to the bucket never get past the handshake; a fresh attempt gets through.
-      const send = (key: string, init: RequestInit) =>
-        Effect.tryPromise((signal) =>
-          client.fetch(`${bucketUrl}/${key}`, { ...init, signal }),
-        ).pipe(
-          Effect.retry({ times: 5, schedule: Schedule.exponential("1 second") }),
-          Effect.orDie,
-        );
-      const dieWithStatus = (response: Response, key: string) =>
-        Effect.die(new Error(`The bucket answered ${response.status} for blob ${key}.`));
-
-      const readSize = Effect.fnUntraced(function* (key: string) {
-        const response = yield* send(key, { method: "HEAD" });
-        if (response.status === 404) return null;
-        if (response.status !== 200) return yield* dieWithStatus(response, key);
-        return Number(response.headers.get("content-length"));
-      });
+      const { client, bucketUrl, send, dieWithStatus, readSize, read } =
+        openAttachmentBucket(bucket);
 
       return BlobStore.of({
         readSize,
@@ -210,19 +242,7 @@ export const layerS3 = (bucket: {
           // local file is read from there. Remove this once that backfill has run.
           const moving = yield* directory.read(key);
           if (moving !== null) return moving;
-          const response = yield* send(key, { method: "GET" });
-          if (response.status === 404) return null;
-          if (response.status !== 200) return yield* dieWithStatus(response, key);
-          const sizeBytes = Number(response.headers.get("content-length"));
-          const body = response.body;
-          if (body === null) return { sizeBytes, stream: Stream.empty };
-          return {
-            sizeBytes,
-            stream: Stream.fromReadableStream({
-              evaluate: () => body,
-              onError: (cause) => cause,
-            }).pipe(Stream.orDie),
-          };
+          return yield* read(key);
         }),
 
         link: Effect.fnUntraced(function* (key, response) {
@@ -255,9 +275,46 @@ export const layerS3 = (bucket: {
     }),
   );
 
-/** The bucket when `ServerConfig.attachmentsS3` configures one, else the attachments directory. */
+const isAttachmentId = Schema.is(AttachmentId);
+const isBlobDigest = (key: string) => /^[\da-f]{64}$/u.test(key);
+
+/**
+ * A local production restore uses R2 only to fill gaps in its attachment directory. The server
+ * serves the cached bytes through its normal attachment authorization and stores uploads locally.
+ */
+const layerLocalRestore = (bucket: AttachmentBucket) =>
+  Layer.effect(
+    BlobStore,
+    Effect.gen(function* () {
+      const { store, staged, keepRestoredBlob } = yield* makeDirectoryStore;
+      const { read } = openAttachmentBucket(bucket);
+      return BlobStore.of({
+        ...store,
+        read: Effect.fnUntraced(function* (key) {
+          const hasDigest = isBlobDigest(key);
+          if (!hasDigest && !isAttachmentId(key)) return null;
+          const local = yield* store.read(key);
+          if (local !== null) return local;
+          const remote = yield* read(key, { redirect: "error" });
+          if (remote === null) return null;
+          if (!Number.isSafeInteger(remote.sizeBytes) || remote.sizeBytes < 0)
+            return yield* Effect.die(new Error("R2 gave an invalid restored attachment size."));
+          yield* staged(remote.stream, remote.sizeBytes, (digest, partPath) =>
+            hasDigest && digest !== key
+              ? Effect.die(new Error("A restored attachment did not match its stored digest."))
+              : keepRestoredBlob(key, partPath),
+          ).pipe(Effect.orDie);
+          return yield* store.read(key);
+        }),
+      });
+    }),
+  );
+
+/** An explicit local restore takes precedence over the deployment's writable attachment bucket. */
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
+    const restore = yield* ServerConfig.localRestoreAttachmentsR2;
+    if (Option.isSome(restore)) return layerLocalRestore(restore.value);
     const bucket = yield* ServerConfig.attachmentsS3;
     return Option.isSome(bucket)
       ? layerS3(bucket.value)

@@ -203,7 +203,7 @@ const make = Effect.gen(function* () {
                 AND step_definition_id = ${stepDefinitionId} AND result_key = ${key} ORDER BY id DESC LIMIT 1
             ) INSERT INTO step_result_versions(ticket_id, step_definition_id, result_key, recorded_at, snapshot)
               SELECT ${ticketId}, ${stepDefinitionId}, ${key}, ${at}, ${encoded}
-              WHERE (${snapshot.sources.length + snapshot.results.length + (snapshot.groups?.length ?? 0) + Number(snapshot.preview !== undefined) + Number(snapshot.review !== undefined)} > 0
+              WHERE (${snapshot.sources.length + snapshot.results.length + (snapshot.groups?.length ?? 0) + Number(snapshot.review !== undefined)} > 0
                 OR EXISTS (SELECT 1 FROM last))
                 AND (SELECT snapshot FROM last) IS NOT ${encoded}`;
           }
@@ -213,13 +213,6 @@ const make = Effect.gen(function* () {
           FROM step_result_versions WHERE ticket_id = ${ticketId} AND step_definition_id = ${stepDefinitionId}
             AND result_key = ${key} ORDER BY id DESC LIMIT ${limit}`.pipe(
           Effect.flatMap(decodeStepResultHistory),
-          Effect.orDie,
-        ),
-      latestIds: (ticketId: string, stepDefinitionId: string) =>
-        sql<{ resultKey: string; id: number }>`SELECT result_key AS resultKey, MAX(id) AS id
-          FROM step_result_versions WHERE ticket_id = ${ticketId} AND step_definition_id = ${stepDefinitionId}
-          GROUP BY result_key`.pipe(
-          Effect.map((rows) => Object.fromEntries(rows.map((row) => [row.resultKey, row.id]))),
           Effect.orDie,
         ),
       setInputs: (
