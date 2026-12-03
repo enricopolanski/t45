@@ -109,6 +109,7 @@ const decodeLocalRestoreAttachmentsR2 = Schema.decodeUnknownOption(
       bucket: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/u)),
       accessKeyId: Schema.NonEmptyString,
       secretAccessKey: Schema.RedactedFromValue(Schema.NonEmptyString),
+      sessionToken: Schema.optionalKey(Schema.RedactedFromValue(Schema.NonEmptyString)),
     }),
   ),
 );

@@ -157,6 +157,7 @@ type AttachmentBucket = {
   readonly bucket: string;
   readonly accessKeyId: string;
   readonly secretAccessKey: Redacted.Redacted<string>;
+  readonly sessionToken?: Redacted.Redacted<string>;
 };
 
 function openAttachmentBucket(bucket: AttachmentBucket) {
@@ -164,6 +165,9 @@ function openAttachmentBucket(bucket: AttachmentBucket) {
   const client = new AwsClient({
     accessKeyId: bucket.accessKeyId,
     secretAccessKey: Redacted.value(bucket.secretAccessKey),
+    ...(bucket.sessionToken === undefined
+      ? {}
+      : { sessionToken: Redacted.value(bucket.sessionToken) }),
     service: "s3",
     region: "auto",
   });

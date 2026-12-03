@@ -49,6 +49,8 @@ The server writes logs to stdout. `LOG_LEVEL` sets the minimum level (default `I
 
 A restored database contains attachment metadata. To fetch missing files on demand, configure `T45_LOCAL_RESTORE_ATTACHMENTS_R2` in the local server's environment using the JSON shown in `.env.example`. Create an R2 **Object Read only** token scoped to the source instance's attachment bucket and use its access key ID and secret access key. [Cloudflare R2 authentication](https://developers.cloudflare.com/r2/api/tokens/)
 
+For temporary read-only R2 credentials, also include `sessionToken` in the JSON. [Cloudflare temporary R2 credentials](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/)
+
 Run the local server on loopback with `BUILD_SHA=local` and the restored instance's `AUTH_CLERK_PUBLISHABLE_KEY` to use Clerk sign-in. T45 checks the permissions in the restored database before serving attachment requests. The restore source takes precedence over `T45_ATTACHMENTS_S3_*` for this Node server. It fetches attachments when their bytes are needed, verifies and caches them under `userdata/attachments`, and keeps new uploads on local disk.
 
 ## microsandbox
