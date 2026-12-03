@@ -3,7 +3,12 @@ import type * as Schema from "effect/Schema";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 import { useRef, useState } from "react";
 import { isAttachmentImageMimeType } from "@t45/contracts/models/Attachment";
-import { readStepOutput } from "@t45/contracts/models/Benchmark";
+import {
+  getRecordOutputFields,
+  getRecordOutputValues,
+  readStepOutput,
+  withRecordOutputValues,
+} from "@t45/contracts/models/Benchmark";
 import {
   type Field as WorkflowField,
   type FieldValues,
@@ -21,6 +26,7 @@ import { describeFailure } from "../../lib/failures";
 import { api, type ApiInput, type ApiSuccess } from "../../rpc/api";
 import { apiQuery, useApiQuery } from "../../state/rpc";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { RecordDialog } from "../collections/Records";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
@@ -211,9 +217,14 @@ function CaseForm({
     () =>
       draft?.outputs.map((output, index) => savedOutput(output, index, draft.stepValues)) ?? null,
   );
+  const [recordEdits, setRecordEdits] = useState<ReadonlyArray<CollectionRecordView>>([]);
+  const [editingRecord, setEditingRecord] = useState<CollectionRecordView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const reference = draft ?? savedInput.data;
+  const editingCollection = reference?.collections.find(
+    ({ collection }) => collection.id === editingRecord?.collectionId,
+  )?.collection;
   const stepFields = reference?.stepFields ?? [];
   const stepValues = reference?.stepValues ?? {};
   const recordedRows = stepFields.flatMap((field, index) =>
@@ -226,10 +237,25 @@ function CaseForm({
   const outputs = rows.map((row) => {
     const field =
       row.source === "step" ? stepFields.find(({ id }) => id === row.fieldId) : undefined;
+    const expected = expectedValue(row, field, stepValues);
+    const linked =
+      field?.type === "records"
+        ? reference?.collections.find(({ collection }) => collection.id === field.collectionId)
+        : undefined;
+    const records =
+      linked === undefined
+        ? []
+        : recordKeys(expected).flatMap((key) => {
+            const saved = getLinkedRecord(linked, key, row.pickedRecords ?? [], recordEdits);
+            return saved === undefined
+              ? []
+              : [{ key, values: getRecordOutputValues(linked.collection, saved.values) }];
+          });
     return {
       source: row.source,
       fieldId: row.fieldId.trim(),
-      expected: expectedValue(row, field, stepValues),
+      expected,
+      ...(records.length === 0 ? {} : { records }),
     };
   });
   const inputsReady =
@@ -332,6 +358,7 @@ function CaseForm({
                   if (value === null || value === origin) return;
                   setOrigin(value);
                   setEditedRows(null);
+                  setRecordEdits([]);
                 }}
               >
                 <SelectTrigger>
@@ -388,6 +415,7 @@ function CaseForm({
                       if (value === selectedRun) return;
                       setSelectedRun(value);
                       setEditedRows(null);
+                      setRecordEdits([]);
                     }}
                     disabled={history.length === 0}
                   >
@@ -462,6 +490,8 @@ function CaseForm({
                 stepFields={stepFields}
                 stepValues={stepValues}
                 collections={reference?.collections ?? []}
+                recordEdits={recordEdits}
+                onEditRecord={setEditingRecord}
                 onChange={(patch) => updateRow(row.id, patch)}
                 onRemove={
                   rows.length === 1
@@ -492,8 +522,47 @@ function CaseForm({
           {t("Save case")}
         </Button>
       </div>
+      {editingRecord !== null && editingCollection !== undefined && (
+        <RecordDialog
+          collection={{ ...editingCollection, fields: getRecordOutputFields(editingCollection) }}
+          record={{
+            values: getRecordOutputValues(editingCollection, editingRecord.values),
+            files: [],
+          }}
+          onClose={() => setEditingRecord(null)}
+          onSaveDraft={(values) => {
+            setRecordEdits((current) => [
+              ...current.filter(
+                ({ collectionId, key }) =>
+                  collectionId !== editingRecord.collectionId || key !== editingRecord.key,
+              ),
+              { ...editingRecord, values },
+            ]);
+            setEditingRecord(null);
+          }}
+        />
+      )}
     </form>
   );
+}
+
+function getLinkedRecord(
+  saved: RecordedCollections[number],
+  key: string,
+  pickedRecords: ReadonlyArray<CollectionRecordView>,
+  recordEdits: ReadonlyArray<CollectionRecordView>,
+) {
+  const isMatch = (record: CollectionRecordView) =>
+    record.collectionId === saved.collection.id && record.key === key;
+  const record = pickedRecords.find(isMatch) ?? saved.records.find(isMatch);
+  if (record === undefined) return undefined;
+  const draft = recordEdits.find(isMatch);
+  return draft === undefined
+    ? record
+    : {
+        ...record,
+        values: withRecordOutputValues(saved.collection, record.values, draft.values),
+      };
 }
 
 function addLinkedRecords(
@@ -501,6 +570,7 @@ function addLinkedRecords(
   field: WorkflowField,
   collections: RecordedCollections,
   pickedRecords: ReadonlyArray<CollectionRecordView>,
+  recordEdits: ReadonlyArray<CollectionRecordView>,
 ): FieldView {
   const resolved = resolveFieldPath([field], view.key);
   if (typeof resolved === "string") return view;
@@ -508,17 +578,11 @@ function addLinkedRecords(
   if (definition.type === "records") {
     const saved = collections.find(({ collection }) => collection.id === definition.collectionId);
     if (saved === undefined) return view;
-    const byKey = new Map(
-      [
-        ...saved.records,
-        ...pickedRecords.filter(({ collectionId }) => collectionId === definition.collectionId),
-      ].map((record) => [record.key, record]),
-    );
     return {
       ...view,
       collection: saved.collection,
       records: recordKeys(view.value).flatMap((key) => {
-        const record = byKey.get(key);
+        const record = getLinkedRecord(saved, key, pickedRecords, recordEdits);
         return record === undefined ? [] : [record];
       }),
     };
@@ -528,7 +592,9 @@ function addLinkedRecords(
     ...view,
     rows: view.rows.map((row) => ({
       ...row,
-      fields: row.fields.map((child) => addLinkedRecords(child, field, collections, pickedRecords)),
+      fields: row.fields.map((child) =>
+        addLinkedRecords(child, field, collections, pickedRecords, recordEdits),
+      ),
     })),
   };
 }
@@ -538,6 +604,8 @@ function OutputEditor({
   stepFields,
   stepValues,
   collections,
+  recordEdits,
+  onEditRecord,
   onChange,
   onRemove,
 }: {
@@ -545,6 +613,8 @@ function OutputEditor({
   readonly stepFields: ReadonlyArray<WorkflowField>;
   readonly stepValues: FieldValues;
   readonly collections: RecordedCollections;
+  readonly recordEdits: ReadonlyArray<CollectionRecordView>;
+  readonly onEditRecord: (record: CollectionRecordView) => void;
   readonly onChange: (patch: Partial<OutputRow>) => void;
   readonly onRemove: (() => void) | undefined;
 }) {
@@ -626,7 +696,7 @@ function OutputEditor({
           <FieldInputs
             areRecordsReadOnly
             fields={buildFieldViews([field], values, () => null).map((view) =>
-              addLinkedRecords(view, field, collections, row.pickedRecords ?? []),
+              addLinkedRecords(view, field, collections, row.pickedRecords ?? [], recordEdits),
             )}
             missing={noMissingFields}
             onSave={(key, value) =>
@@ -635,6 +705,7 @@ function OutputEditor({
             onRecordPicked={(record) =>
               onChange({ pickedRecords: [...(row.pickedRecords ?? []), record] })
             }
+            onEditRecord={onEditRecord}
           />
         </div>
       ) : row.source === "answer" ? (

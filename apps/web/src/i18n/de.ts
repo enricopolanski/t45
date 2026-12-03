@@ -21,6 +21,8 @@ export const de = {
     "Beschreibe das erwartete Ergebnis. Der Agent sieht weder diese Beschreibung noch die erwarteten Werte.",
   "Edit benchmark": "Benchmark bearbeiten",
   "Edit case": "Fall bearbeiten",
+  "Expected record": "Erwarteter Datensatz",
+  "Save expected record": "Erwarteten Datensatz speichern",
   "Expected output": "Erwartete Ausgabe",
   "Expected value": "Erwarteter Wert",
   False: "Falsch",

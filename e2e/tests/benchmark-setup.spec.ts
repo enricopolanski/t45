@@ -324,21 +324,22 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(finish).toHaveValue("Zinc");
   const articles = page.getByRole("table", { name: "Articles", exact: true });
   await expect(articles.getByText("Zinc bolts", { exact: true })).toBeVisible();
-  await articles.getByRole("button", { name: "View record sample_bolts" }).click();
-  const record = page.getByRole("dialog", { name: "Record", exact: true });
+  await articles.getByRole("button", { name: "Edit record sample_bolts" }).click();
+  const record = page.getByRole("dialog", { name: "Expected record", exact: true });
   const article = record.getByRole("textbox", { name: "Article", exact: true });
   await expect(article).toHaveValue("Zinc bolts");
-  await expect(article).toBeDisabled();
-  await record.getByRole("button", { name: "Close", exact: true }).click();
+  await article.fill("Galvanized bolts");
+  await record.getByRole("button", { name: "Save expected record", exact: true }).click();
+  await expect(articles.getByText("Galvanized bolts", { exact: true })).toBeVisible();
   await expect(articles.getByText("Zinc nuts", { exact: true })).toBeVisible();
   await articles.getByRole("button", { name: "Unlink record sample_bolts" }).click();
-  await expect(articles.getByText("Zinc bolts", { exact: true })).toHaveCount(0);
+  await expect(articles.getByText("Galvanized bolts", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Link record", exact: true }).click();
   await page
     .getByRole("table", { name: "Records to link" })
     .getByRole("row", { name: "Record sample_bolts", exact: true })
     .click();
-  await expect(articles.getByText("Zinc bolts", { exact: true })).toBeVisible();
+  await expect(articles.getByText("Galvanized bolts", { exact: true })).toBeVisible();
   const liveStep = await rpc<{ step: { values: Record<string, unknown> } }>(
     page,
     "workflows.getStep",
@@ -358,6 +359,7 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(page.getByText("Photo · sample_nuts", { exact: true })).toBeVisible();
   await expect(page.getByText('"At least one image"', { exact: true })).toBeVisible();
   await expect(page.getByText("Photo · sample_bolts", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/Galvanized bolts/)).toBeVisible();
 
   await rpc(page, "workflows.setStepField", { stepId, fieldKey: "unit_price", value: 55 });
   await page.getByRole("link", { name: "Edit case" }).click();
@@ -366,6 +368,10 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(
     page.getByRole("table", { name: "Articles", exact: true }).getByText("Zinc nuts"),
   ).toBeVisible();
+  await articles.getByRole("button", { name: "Edit record sample_bolts" }).click();
+  await expect(article).toHaveValue("Galvanized bolts");
+  await article.fill("Hot-dip galvanized bolts");
+  await record.getByRole("button", { name: "Save expected record", exact: true }).click();
   await page.getByRole("spinbutton", { name: "Unit price" }).fill("41");
   await page.getByLabel("Result description").fill("Check the discounted unit price.");
   await page.getByRole("button", { name: "Save case" }).click();
@@ -374,6 +380,7 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(page.getByText("Check the discounted unit price.", { exact: true })).toBeVisible();
   await expect(page.getByText("41", { exact: true })).toBeVisible();
   await expect(page.getByText(/Polished/)).toBeVisible();
+  await expect(page.getByText(/Hot-dip galvanized bolts/)).toBeVisible();
   await expect(page.getByText("Photo · sample_nuts", { exact: true })).toBeVisible();
   const changedStep = await rpc<{ step: { values: Record<string, unknown> } }>(
     page,
@@ -381,4 +388,9 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     { stepId },
   );
   expect(changedStep.step.values.unit_price).toBe(55);
+  const liveRecord = await rpc<{ values: Record<string, unknown> }>(page, "collections.getRecord", {
+    collectionId,
+    key: "sample_bolts",
+  });
+  expect(liveRecord.values.article_name).toBe("Zinc bolts");
 });

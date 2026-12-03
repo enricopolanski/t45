@@ -3,7 +3,15 @@ import * as Schema from "effect/Schema";
 import { AttachmentId, ChatContextId } from "./Attachment.ts";
 import { AutomationId } from "./Automation.ts";
 import { ChatId } from "./Chat.ts";
-import { type Field, type FieldValues, groupRows, isSecretField } from "./Field.ts";
+import {
+  type Field,
+  FieldValues,
+  GroupField,
+  groupRows,
+  isSecretField,
+  resolveFieldPath,
+} from "./Field.ts";
+import { resolveRecordDisplay } from "./Layout.ts";
 import { NonNegativeInt, Title, StringId, TrimmedNonEmptyString } from "./primitives.ts";
 import { Collection, CollectionRecord } from "./Collection.ts";
 import { Project, Ticket, Workflow, WorkflowVersion } from "./Workflow.ts";
@@ -25,6 +33,12 @@ const Check = Schema.Union([
     recordKey: Schema.String,
     fieldId: TrimmedNonEmptyString,
     expected: Schema.Json,
+  }),
+  Schema.TaggedStruct("recordOutput", {
+    label: Title,
+    collectionId: StringId,
+    recordKey: TrimmedNonEmptyString,
+    expected: FieldValues,
   }),
   Schema.TaggedStruct("recordKeys", {
     label: Title,
@@ -177,6 +191,52 @@ export const isReady = (task: BenchmarkTask, example: BenchmarkCase) =>
 
 export const isRecordedCase = (example: BenchmarkCase) =>
   (example.sourceChats?.length ?? 0) > 0 || example.state?.workflow !== undefined;
+
+export function getOutputFields(fields: ReadonlyArray<Field>): ReadonlyArray<Field> {
+  return fields.flatMap<Field>((field) => {
+    if (field.type === "file" || isSecretField(field)) return [];
+    if (field.type !== "group") return [field];
+    return [GroupField.make({ ...field, fields: getOutputFields(field.fields) })];
+  });
+}
+
+export function getRecordOutputFields(collection: Collection) {
+  const imageId = resolveRecordDisplay(collection).image?.id;
+  return getOutputFields(collection.fields).filter(
+    (field) =>
+      field.id !== collection.primaryKeyFieldId &&
+      field.id !== imageId &&
+      (field.type !== "group" || field.fields.length > 0),
+  );
+}
+
+export const getRecordOutputValues = (collection: Collection, values: FieldValues) => {
+  const fields = getRecordOutputFields(collection);
+  return Object.fromEntries(
+    Object.entries(values).filter(([key]) => typeof resolveFieldPath(fields, key) !== "string"),
+  );
+};
+
+export function withRecordOutputValues(
+  collection: Collection,
+  values: FieldValues,
+  output: FieldValues,
+) {
+  const before = getRecordOutputValues(collection, values);
+  return {
+    ...Object.fromEntries(Object.entries(values).filter(([key]) => !Object.hasOwn(before, key))),
+    ...output,
+  };
+}
+
+export function readRecordOutput(collection: Collection, values: FieldValues) {
+  return Object.fromEntries(
+    getRecordOutputFields(collection).flatMap((field) => {
+      const output = readStepOutput(field, values);
+      return output === undefined ? [] : [[field.id, output]];
+    }),
+  );
+}
 
 /** Groups compare their row contents because a replay can assign different row IDs. */
 export function readStepOutput(

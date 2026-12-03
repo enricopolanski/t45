@@ -256,6 +256,7 @@ type EditorProps = RecordAssociationProps & {
   /** Shows a linked record as it was just saved. */
   readonly onRecordSaved?: () => void;
   readonly onRecordPicked?: (record: CollectionRecordView) => void;
+  readonly onEditRecord?: (record: CollectionRecordView) => void;
   readonly areRecordsReadOnly?: boolean;
   readonly wrapEntryText?: boolean;
   /** Shows a repeatable group of plain fields as a table only, without forms or details. */
@@ -737,6 +738,7 @@ function LinkedRecords({
   onSave,
   onRecordSaved,
   onRecordPicked,
+  onEditRecord,
   areRecordsReadOnly,
   recordStatus,
   associationFields,
@@ -819,7 +821,7 @@ function LinkedRecords({
               label={field.label}
               collection={collection}
               records={field.records}
-              onOpen={hasShowcase || areRecordsReadOnly ? undefined : setOpened}
+              onOpen={onEditRecord ?? (hasShowcase || areRecordsReadOnly ? undefined : setOpened)}
               onView={
                 hasShowcase
                   ? (record) => setViewedKey(record.key)
@@ -827,7 +829,7 @@ function LinkedRecords({
                     ? setOpened
                     : undefined
               }
-              onEdit={areRecordsReadOnly ? undefined : setOpened}
+              onEdit={onEditRecord ?? (areRecordsReadOnly ? undefined : setOpened)}
               columnIds={field.recordTableColumns}
               renderStatus={renderRecordStatus}
               remove={(record) => ({

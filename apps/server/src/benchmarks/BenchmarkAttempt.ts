@@ -2,7 +2,12 @@ import type { SessionMessage } from "@opencode/schema/session-message";
 import { parseModelReference } from "@t45/contracts/models/Agent";
 import { AutomationId } from "@t45/contracts/models/Automation";
 import type { ChatAttachment } from "@t45/contracts/models/Attachment";
-import { type BenchmarkCase, type Check, readStepOutput } from "@t45/contracts/models/Benchmark";
+import {
+  type BenchmarkCase,
+  type Check,
+  readRecordOutput,
+  readStepOutput,
+} from "@t45/contracts/models/Benchmark";
 import { resolveFieldPath } from "@t45/contracts/models/Field";
 import {
   findStep,
@@ -183,6 +188,18 @@ const evaluate = Effect.fnUntraced(function* (
   let expected: unknown = check.expected;
   let actual: unknown;
   switch (check._tag) {
+    case "recordOutput": {
+      const collection = yield* (yield* CollectionRepository).get(check.collectionId);
+      const row = yield* (yield* CollectionRecordRepository).get(
+        check.collectionId,
+        check.recordKey,
+      );
+      if (collection !== null) {
+        expected = readRecordOutput(collection, check.expected);
+        if (row !== null) actual = readRecordOutput(collection, row.values);
+      }
+      break;
+    }
     case "recordField": {
       const row = yield* (yield* CollectionRecordRepository).get(
         check.collectionId,

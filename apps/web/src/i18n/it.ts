@@ -23,6 +23,8 @@ export const it = {
     "Descrivi il risultato atteso. L’agente non vede questa descrizione né i valori attesi.",
   "Edit benchmark": "Modifica benchmark",
   "Edit case": "Modifica caso",
+  "Expected record": "Record atteso",
+  "Save expected record": "Salva record atteso",
   "Expected output": "Output atteso",
   "Expected value": "Valore atteso",
   False: "Falso",

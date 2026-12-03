@@ -66,6 +66,9 @@ const ExpectedOutput = Schema.Struct({
   source: Schema.Literals(["answer", "step"]),
   fieldId: TrimmedNonEmptyString,
   expected: Schema.Json,
+  records: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ key: TrimmedNonEmptyString, values: FieldValues })),
+  ),
 });
 export type ExpectedOutput = typeof ExpectedOutput.Type;
 
