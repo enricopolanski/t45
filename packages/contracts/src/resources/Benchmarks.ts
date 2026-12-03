@@ -9,7 +9,7 @@ import { ChatId } from "../models/Chat.ts";
 import { RunStatus } from "../models/ChatOrigin.ts";
 import { Collection } from "../models/Collection.ts";
 import { Field, FieldValues } from "../models/Field.ts";
-import { StringId, Title, TrimmedNonEmptyString } from "../models/primitives.ts";
+import { NonNegativeInt, StringId, Title, TrimmedNonEmptyString } from "../models/primitives.ts";
 import { CollectionRecordView } from "./Collections.ts";
 
 const Selection = {
@@ -67,6 +67,15 @@ const ExpectedOutput = Schema.Struct({
   fieldId: TrimmedNonEmptyString,
   expected: Schema.Json,
 });
+export type ExpectedOutput = typeof ExpectedOutput.Type;
+
+const StepOutputs = {
+  stepFields: Schema.Array(Field),
+  stepValues: FieldValues,
+  collections: Schema.Array(
+    Schema.Struct({ collection: Collection, records: Schema.Array(CollectionRecordView) }),
+  ),
+};
 
 export const BenchmarkTranscript = Schema.fromJsonString(
   Schema.Array(
@@ -93,11 +102,7 @@ export const Benchmarks = RpcGroup.make(
     success: Schema.Struct({
       input: Schema.String,
       files: Schema.Array(Schema.String),
-      stepFields: Schema.Array(Field),
-      stepValues: FieldValues,
-      collections: Schema.Array(
-        Schema.Struct({ collection: Collection, records: Schema.Array(CollectionRecordView) }),
-      ),
+      ...StepOutputs,
     }),
     error: Refused,
   }),
@@ -110,6 +115,38 @@ export const Benchmarks = RpcGroup.make(
       outputs: Schema.NonEmptyArray(ExpectedOutput),
     },
     success: StringId,
+    error: Refused,
+  }),
+  Rpc.make("getCase", {
+    payload: { taskId: StringId, caseId: StringId },
+    success: Schema.Struct({
+      revision: NonNegativeInt,
+      title: Title,
+      input: Schema.String,
+      isRecorded: Schema.Boolean,
+      files: Schema.Array(Schema.String),
+      resultDescription: Schema.NullOr(TrimmedNonEmptyString),
+      outputs: Schema.Array(ExpectedOutput),
+      ...StepOutputs,
+    }),
+    error: Refused,
+  }),
+  Rpc.make("updateCase", {
+    payload: {
+      taskId: StringId,
+      caseId: StringId,
+      revision: NonNegativeInt,
+      title: Title,
+      resultDescription: Schema.NullOr(TrimmedNonEmptyString),
+      outputs: Schema.Array(ExpectedOutput),
+      input: Schema.optionalKey(
+        Schema.Struct({
+          text: Schema.String,
+          keptFiles: Schema.UniqueArray(NonNegativeInt),
+          attachments: Schema.UniqueArray(AttachmentId),
+        }),
+      ),
+    },
     error: Refused,
   }),
   Rpc.make("inventory", { success: BenchmarkInventory }),

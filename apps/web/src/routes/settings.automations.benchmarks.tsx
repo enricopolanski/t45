@@ -15,21 +15,23 @@ import { useApiQuery } from "../state/rpc";
 
 export const Route = createFileRoute("/settings/automations/benchmarks")({
   validateSearch: (search: Record<string, unknown>) => {
-    const { view, taskId, runId } = search;
+    const { view, taskId, runId, caseId } = search;
     return {
       ...(view === "new" || view === "edit" || view === "case" || view === "run" ? { view } : {}),
       ...(typeof taskId === "string" ? { taskId } : {}),
       ...(typeof runId === "string" ? { runId } : {}),
+      ...(typeof caseId === "string" ? { caseId } : {}),
     };
   },
   component: BenchmarksRoute,
 });
 
 function BenchmarksRoute() {
-  const { view, taskId, runId } = Route.useSearch();
+  const { view, taskId, runId, caseId } = Route.useSearch();
   if (view === "new") return <BenchmarkEditor />;
   if (view === "edit" && taskId !== undefined) return <BenchmarkEditor taskId={taskId} />;
-  if (view === "case" && taskId !== undefined) return <BenchmarkCaseEditor taskId={taskId} />;
+  if (view === "case" && taskId !== undefined)
+    return <BenchmarkCaseEditor taskId={taskId} caseId={caseId} />;
   if (view === "run") return <RunBenchmarkPage taskId={taskId} />;
   return <BenchmarksSettings taskId={taskId ?? null} runId={runId ?? null} />;
 }

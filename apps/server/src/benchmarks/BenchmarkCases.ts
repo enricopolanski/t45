@@ -9,8 +9,10 @@ import type { AutomationId } from "@t45/contracts/models/Automation";
 import {
   type BenchmarkCase,
   type Check,
+  isRecordedCase,
   Refused,
   type State,
+  stepOutputValues,
 } from "@t45/contracts/models/Benchmark";
 import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
 import {
@@ -22,8 +24,9 @@ import {
   resolveFieldPath,
 } from "@t45/contracts/models/Field";
 import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
-import { findStep, ownFields, stepInTicket } from "@t45/contracts/models/Workflow";
+import { findStep, ownFields, putTicketStep, stepInTicket } from "@t45/contracts/models/Workflow";
 import { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
+import type { ExpectedOutput } from "@t45/contracts/resources/Benchmarks";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -109,10 +112,26 @@ const getCollectionIds = (fields: ReadonlyArray<Field>): ReadonlyArray<string> =
   });
 
 export const getStepOutputs = Effect.fnUntraced(function* ({ definition, step }: StepContext) {
+  const stepFields = getOutputFields(definition.fields);
+  const stepValues = Object.fromEntries(
+    Object.entries(step.values).filter(
+      ([path]) => typeof resolveFieldPath(stepFields, path) !== "string",
+    ),
+  );
+  return {
+    stepFields,
+    stepValues,
+    collections: yield* getOutputCollections(stepFields, stepValues),
+  };
+});
+
+const getOutputCollections = Effect.fnUntraced(function* (
+  stepFields: ReadonlyArray<Field>,
+  stepValues: FieldValues,
+) {
   const actor = yield* CurrentActor;
   const service = yield* CollectionService;
-  const stepFields = getOutputFields(definition.fields);
-  const entries = Object.entries(step.values).flatMap(([path, value]) => {
+  const entries = Object.entries(stepValues).flatMap(([path, value]) => {
     const resolved = resolveFieldPath(stepFields, path);
     return typeof resolved === "string" ? [] : [{ path, value, field: resolved.field }];
   });
@@ -132,18 +151,68 @@ export const getStepOutputs = Effect.fnUntraced(function* ({ definition, step }:
       Effect.mapError(() => refuse("This run's linked records are unavailable.")),
     ),
   );
+  return collections.filter((entry) => entry !== null);
+});
+
+const savedStep = (example: BenchmarkCase) => {
+  const workflow = example.state?.workflow;
+  if (workflow === undefined) return undefined;
+  const step = stepInTicket(workflow.ticket, workflow.stepId);
+  const definition =
+    step === null ? undefined : findStep(workflow.version.steps, step.stepDefinitionId)?.step;
+  return step === null || definition === undefined
+    ? undefined
+    : { ticket: workflow.ticket, step, definition };
+};
+
+const editableChecks = (example: BenchmarkCase, context = savedStep(example)) =>
+  example.checks.filter(
+    (check) =>
+      check._tag === "answerField" ||
+      (check._tag === "stepField" &&
+        context !== undefined &&
+        check.ticketId === context.ticket.id &&
+        check.stepId === context.step.id &&
+        getOutputFields(context.definition.fields).some(({ id }) => id === check.fieldId)),
+  );
+
+export const getCaseDraft = Effect.fnUntraced(function* (example: BenchmarkCase) {
+  const context = savedStep(example);
+  const stepFields = getOutputFields(context?.definition.fields ?? []);
+  const outputs: Array<ExpectedOutput> = [];
+  const values: Array<[string, Schema.Json]> = [];
+  for (const check of editableChecks(example, context)) {
+    if (check._tag === "answerField") {
+      outputs.push({ source: "answer", fieldId: check.fieldId, expected: check.expected });
+    } else if (check._tag === "stepField") {
+      const field = stepFields.find(({ id }) => id === check.fieldId);
+      if (field === undefined) continue;
+      outputs.push({ source: "step", fieldId: check.fieldId, expected: check.expected });
+      values.push(...Object.entries(stepOutputValues(field, check.expected)));
+    }
+  }
+  const stepValues = Object.fromEntries(values);
   return {
+    revision: example.revision ?? 0,
+    title: example.title,
+    input: example.input,
+    isRecorded: isRecordedCase(example),
+    files: (example.files ?? []).map(({ upload }) => upload.name),
+    resultDescription: example.resultDescription ?? null,
+    outputs,
     stepFields,
-    stepValues: Object.fromEntries(entries.map(({ path, value }) => [path, value])),
-    collections: collections.filter((entry) => entry !== null),
+    stepValues,
+    collections: yield* getOutputCollections(stepFields, stepValues),
   };
 });
 
 export const captureFiles = Effect.fnUntraced(function* (
   input: InputPayload["attachments"],
   stepContext?: StepContext,
+  kept: ReadonlyArray<CaseFile["upload"]> = [],
 ) {
-  if (limitRefusal(input) !== null) return yield* refuse("The case has too many attachments.");
+  if (limitRefusal([...kept, ...input]) !== null)
+    return yield* refuse("The case has too many attachments.");
   const repository = yield* AttachmentRepository;
   const byId = new Map(input.map((file) => [file.id, file]));
   const steps = stepContext?.ticket.steps ?? [];
@@ -198,11 +267,10 @@ export const listRecordImages = Effect.fnUntraced(function* (
   );
 });
 
-export const captureRecordImageChecks = Effect.fnUntraced(function* (
+const captureRecordImageChecks = Effect.fnUntraced(function* (
   collectionId: string,
-  expected: Schema.Json,
+  keys: ReadonlyArray<string>,
 ) {
-  const keys = recordKeys(expected);
   if (keys.length === 0) return [];
   const actor = yield* CurrentActor;
   const service = yield* CollectionService;
@@ -228,6 +296,160 @@ export const captureRecordImageChecks = Effect.fnUntraced(function* (
   return checks;
 });
 
+const expectedStepField = (context: Pick<StepContext, "definition">, key: string) => {
+  const resolved = resolveFieldPath(getOutputFields(context.definition.fields), key);
+  return typeof resolved === "string" ? undefined : resolved.field;
+};
+
+export const captureOutputChecks = Effect.fnUntraced(function* (
+  outputs: ReadonlyArray<ExpectedOutput>,
+  context: Pick<StepContext, "definition" | "step" | "ticket"> | undefined,
+  previous?: BenchmarkCase,
+) {
+  const keys = outputs.map(({ source, fieldId }) => `${source}:${fieldId}`);
+  if (new Set(keys).size !== keys.length) return yield* refuse("Choose each output field once.");
+  const former = previous === undefined ? [] : editableChecks(previous, context);
+  const replaced = new Set(former);
+  const checks = (previous?.checks ?? []).filter(
+    (check) => check._tag !== "recordImage" && !replaced.has(check),
+  );
+  const records = new Map<string, Set<string>>();
+  const formerRecords = new Map<string, Set<string>>();
+  for (const { source, fieldId, expected } of outputs) {
+    if (source === "answer") {
+      checks.push({ _tag: "answerField", label: fieldId.slice(0, 200).trim(), fieldId, expected });
+      continue;
+    }
+    const field = context === undefined ? undefined : expectedStepField(context, fieldId);
+    if (context === undefined || field === undefined)
+      return yield* refuse("Choose an output field from this workflow step.");
+    checks.push({
+      _tag: "stepField",
+      label: field.label.slice(0, 200).trim(),
+      fieldId,
+      expected,
+      ...(field.type === "group" ? { isGroup: true } : {}),
+      ticketId: context.ticket.id,
+      stepId: context.step.id,
+    });
+    if (field.type !== "records") continue;
+    const selected = records.get(field.collectionId) ?? new Set<string>();
+    for (const key of recordKeys(expected)) selected.add(key);
+    records.set(field.collectionId, selected);
+  }
+  for (const check of former) {
+    if (check._tag !== "stepField" || context === undefined) continue;
+    const field = expectedStepField(context, check.fieldId);
+    if (field?.type !== "records") continue;
+    const selected = formerRecords.get(field.collectionId) ?? new Set<string>();
+    for (const key of recordKeys(check.expected)) selected.add(key);
+    formerRecords.set(field.collectionId, selected);
+  }
+  for (const [collectionId, keys] of records) {
+    const retained = (previous?.checks ?? []).filter(
+      (check) =>
+        check._tag === "recordImage" &&
+        check.collectionId === collectionId &&
+        keys.has(check.recordKey),
+    );
+    checks.push(...retained);
+    const captured = new Set(
+      retained.flatMap((check) => (check._tag === "recordImage" ? [check.recordKey] : [])),
+    );
+    if (previous?.hasCapturedRecordImages)
+      for (const key of formerRecords.get(collectionId) ?? []) captured.add(key);
+    checks.push(
+      ...(yield* captureRecordImageChecks(
+        collectionId,
+        [...keys].filter((key) => !captured.has(key)),
+      )),
+    );
+  }
+  return checks;
+});
+
+const isWithinField = (path: string, field: string) =>
+  path === field || path.startsWith(`${field}.`);
+
+function clearStepOutputs(step: StepContext["step"], checks: ReadonlyArray<Check>) {
+  const fields = checks.flatMap((check) =>
+    check._tag === "stepField" && check.stepId === step.id ? [check.fieldId] : [],
+  );
+  const isOutput = (path: string) => fields.some((field) => isWithinField(path, field));
+  return {
+    ...step,
+    values: Object.fromEntries(Object.entries(step.values).filter(([key]) => !isOutput(key))),
+    proposals: (step.proposals ?? []).filter(({ fieldKey }) => !isOutput(fieldKey)),
+  };
+}
+
+function clearRecordImages(records: NonNullable<State["records"]>, checks: ReadonlyArray<Check>) {
+  return records.map((record) => {
+    const imageFields = checks.flatMap((check) =>
+      check._tag === "recordImage" &&
+      check.collectionId === record.collectionId &&
+      check.recordKey === record.key
+        ? [check.fieldId]
+        : [],
+    );
+    if (imageFields.length === 0) return record;
+    return {
+      ...record,
+      values: Object.fromEntries(
+        Object.entries(record.values).filter(([key]) =>
+          imageFields.every((field) => !isWithinField(key, field)),
+        ),
+      ),
+    };
+  });
+}
+
+function checkedCollections(
+  context: Pick<StepContext, "definition">,
+  checks: ReadonlyArray<Check>,
+) {
+  return new Set(
+    checks.flatMap((check) => {
+      if (check._tag !== "stepField") return [];
+      const field = expectedStepField(context, check.fieldId);
+      return field?.type === "records" ? [field.collectionId] : [];
+    }),
+  );
+}
+
+export const updateCaseOutputs = Effect.fnUntraced(function* (
+  example: BenchmarkCase,
+  outputs: ReadonlyArray<ExpectedOutput>,
+) {
+  const context = savedStep(example);
+  const checks = yield* captureOutputChecks(outputs, context, example);
+  const state = example.state;
+  if (state?.workflow === undefined || context === undefined)
+    return { ...example, checks, hasCapturedRecordImages: true };
+  const workflow = state.workflow;
+  const collections = [...(state.collections ?? [])];
+  const repository = yield* CollectionRepository;
+  for (const id of checkedCollections(context, checks)) {
+    if (collections.some((collection) => collection.id === id)) continue;
+    const collection = yield* repository.get(id);
+    if (collection !== null && !collection.fields.some(isSecretField)) collections.push(collection);
+  }
+  return {
+    ...example,
+    checks,
+    hasCapturedRecordImages: true,
+    state: {
+      ...state,
+      collections,
+      records: clearRecordImages(state.records ?? [], checks),
+      workflow: {
+        ...workflow,
+        ticket: putTicketStep(workflow.ticket, clearStepOutputs(context.step, checks)),
+      },
+    },
+  } satisfies BenchmarkCase;
+});
+
 export const captureStepState = Effect.fnUntraced(function* (
   context: StepContext,
   checks: ReadonlyArray<Check>,
@@ -236,22 +458,11 @@ export const captureStepState = Effect.fnUntraced(function* (
   const projects = yield* ProjectRepository;
   const collections = yield* CollectionRepository;
   const records = yield* CollectionRecordRepository;
-  const keysByCollection = new Map<string, Set<string>>();
-  const isWithinField = (path: string, field: string) =>
-    path === field || path.startsWith(`${field}.`);
-  const checkedFields = checks.flatMap((check) =>
-    check._tag === "stepField" ? [check.fieldId] : [],
+  const keysByCollection = new Map(
+    [...checkedCollections(context, checks)].map((id) => [id, new Set<string>()]),
   );
-  for (const fieldId of checkedFields) {
-    const field = expectedStepField(context, fieldId);
-    if (field?.type === "records") keysByCollection.set(field.collectionId, new Set());
-  }
-  const isCheckedField = (path: string) =>
-    checkedFields.some((field) => isWithinField(path, field));
   const reopened = {
-    ...step,
-    values: Object.fromEntries(Object.entries(step.values).filter(([key]) => !isCheckedField(key))),
-    proposals: (step.proposals ?? []).filter(({ fieldKey }) => !isCheckedField(fieldKey)),
+    ...clearStepOutputs(step, checks),
     status: { type: "working", at: step.status.at } as const,
   };
   const steps = ticket.steps.map((entry) => (entry.id === step.id ? reopened : entry));
@@ -275,26 +486,10 @@ export const captureStepState = Effect.fnUntraced(function* (
   const members = yield* projects.members.listForProject(project.id);
   return {
     collections: snapshots.flatMap((entry) => (entry === null ? [] : [entry.collection])),
-    records: snapshots
-      .flatMap((entry) => entry?.records ?? [])
-      .map((record) => {
-        const imageFields = checks.flatMap((check) =>
-          check._tag === "recordImage" &&
-          check.collectionId === record.collectionId &&
-          check.recordKey === record.key
-            ? [check.fieldId]
-            : [],
-        );
-        if (imageFields.length === 0) return record;
-        return {
-          ...record,
-          values: Object.fromEntries(
-            Object.entries(record.values).filter(([key]) =>
-              imageFields.every((field) => !isWithinField(key, field)),
-            ),
-          ),
-        };
-      }),
+    records: clearRecordImages(
+      snapshots.flatMap((entry) => entry?.records ?? []),
+      checks,
+    ),
     workflow: {
       workflow,
       version,
@@ -306,8 +501,3 @@ export const captureStepState = Effect.fnUntraced(function* (
     },
   } satisfies State;
 });
-
-export const expectedStepField = (context: StepContext, key: string) => {
-  const resolved = resolveFieldPath(context.definition.fields, key);
-  return typeof resolved === "string" ? undefined : resolved.field;
-};

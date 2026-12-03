@@ -91,6 +91,19 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await page.getByText("Typed quote", { exact: true }).click();
   await expect(page.getByText("42.5", { exact: true })).toBeVisible();
 
+  await page.getByRole("link", { name: "Edit case" }).click();
+  await expect(page.getByRole("heading", { name: "Edit case" })).toBeVisible();
+  await expect(page.getByLabel("Case input")).toHaveValue("Unit price: 42.50 EUR.");
+  await expect(page.getByText("quote.txt", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Expected value")).toHaveValue("42.5");
+  await page.getByLabel("Name", { exact: true }).fill("Revised quote");
+  await page.getByLabel("Case input").fill("Unit price: 38 EUR.");
+  await page.getByLabel("Expected value").fill("38");
+  await page.getByRole("button", { name: "Save case" }).click();
+  await expect(page.getByText("Typed quote", { exact: true })).toHaveCount(0);
+  await page.getByText("Revised quote", { exact: true }).click();
+  await expect(page.getByText("38", { exact: true })).toBeVisible();
+
   await page.getByRole("link", { name: "Add case", exact: true }).click();
   await page.getByLabel("Name", { exact: true }).fill("Recorded quote");
   await page.getByRole("combobox", { name: "Case source" }).click();
@@ -106,7 +119,7 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await expect(page.getByText("Recorded quote", { exact: true })).toBeVisible();
 
   await page.reload();
-  await expect(page.getByText("Typed quote", { exact: true })).toBeVisible();
+  await expect(page.getByText("Revised quote", { exact: true })).toBeVisible();
   await expect(page.getByText("Recorded quote", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Run benchmark" }).click();
   await expect(page.getByRole("combobox", { name: "Agents" })).toContainText("Extraction agent");
@@ -127,7 +140,7 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   });
   await deleteBenchmark.click();
   await confirmation.getByRole("button", { name: "Cancel" }).click();
-  await expect(page.getByText("Typed quote", { exact: true })).toBeVisible();
+  await expect(page.getByText("Revised quote", { exact: true })).toBeVisible();
   await deleteBenchmark.click();
   await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(page.getByText("No benchmarks yet.")).toBeVisible();
@@ -345,4 +358,27 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(page.getByText("Photo · sample_nuts", { exact: true })).toBeVisible();
   await expect(page.getByText('"At least one image"', { exact: true })).toBeVisible();
   await expect(page.getByText("Photo · sample_bolts", { exact: true })).toHaveCount(0);
+
+  await rpc(page, "workflows.setStepField", { stepId, fieldKey: "unit_price", value: 55 });
+  await page.getByRole("link", { name: "Edit case" }).click();
+  await expect(page.getByRole("spinbutton", { name: "Unit price" })).toHaveValue("40");
+  await expect(page.getByRole("textbox", { name: "Finish, entry 1" })).toHaveValue("Polished");
+  await expect(
+    page.getByRole("table", { name: "Articles", exact: true }).getByText("Zinc nuts"),
+  ).toBeVisible();
+  await page.getByRole("spinbutton", { name: "Unit price" }).fill("41");
+  await page.getByLabel("Result description").fill("Check the discounted unit price.");
+  await page.getByRole("button", { name: "Save case" }).click();
+  await page.getByText("Recorded quote", { exact: true }).click();
+  await expect(page.getByText("Recorded quote", { exact: true })).toHaveCount(1);
+  await expect(page.getByText("Check the discounted unit price.", { exact: true })).toBeVisible();
+  await expect(page.getByText("41", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Polished/)).toBeVisible();
+  await expect(page.getByText("Photo · sample_nuts", { exact: true })).toBeVisible();
+  const changedStep = await rpc<{ step: { values: Record<string, unknown> } }>(
+    page,
+    "workflows.getStep",
+    { stepId },
+  );
+  expect(changedStep.step.values.unit_price).toBe(55);
 });

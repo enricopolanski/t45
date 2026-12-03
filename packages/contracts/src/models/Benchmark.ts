@@ -4,7 +4,7 @@ import { AttachmentId, ChatContextId } from "./Attachment.ts";
 import { AutomationId } from "./Automation.ts";
 import { ChatId } from "./Chat.ts";
 import { type Field, type FieldValues, groupRows, isSecretField } from "./Field.ts";
-import { Title, StringId, TrimmedNonEmptyString } from "./primitives.ts";
+import { NonNegativeInt, Title, StringId, TrimmedNonEmptyString } from "./primitives.ts";
 import { Collection, CollectionRecord } from "./Collection.ts";
 import { Project, Ticket, Workflow, WorkflowVersion } from "./Workflow.ts";
 import { AttachmentUploadInput } from "../resources/Attachments.ts";
@@ -86,11 +86,13 @@ export type State = typeof State.Type;
 
 export const BenchmarkCase = Schema.Struct({
   id: StringId,
+  revision: Schema.optionalKey(NonNegativeInt),
   title: Title,
   input: Schema.String,
   phase: Schema.optionalKey(Schema.Int),
   resultDescription: Schema.optionalKey(TrimmedNonEmptyString),
   sourceChats: Schema.optionalKey(Schema.UniqueArray(ChatId)),
+  hasCapturedRecordImages: Schema.optionalKey(Schema.Boolean),
   files: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -173,6 +175,9 @@ export type BenchmarkRun = typeof BenchmarkRun.Type;
 export const isReady = (task: BenchmarkTask, example: BenchmarkCase) =>
   example.checks.length > 0 || task.rubric !== undefined;
 
+export const isRecordedCase = (example: BenchmarkCase) =>
+  (example.sourceChats?.length ?? 0) > 0 || example.state?.workflow !== undefined;
+
 /** Groups compare their row contents because a replay can assign different row IDs. */
 export function readStepOutput(
   field: Field,
@@ -195,6 +200,27 @@ export function readStepOutput(
   const [row] = rows;
   return row !== undefined && Object.keys(row).length > 0 ? row : undefined;
 }
+
+/** Rebuilds the form values from a saved comparison, giving group rows local IDs. */
+export function stepOutputValues(field: Field, output: Schema.Json, path = field.id): FieldValues {
+  if (field.type !== "group") return { [path]: output };
+  const rows = field.repeatable ? (Array.isArray(output) ? output : []) : [output];
+  const ids = rows.map((_, index) => `entry-${index + 1}`);
+  return Object.fromEntries([
+    ...(field.repeatable ? [[path, ids]] : []),
+    ...rows.flatMap((row, index) => {
+      if (!isJsonObject(row)) return [];
+      const prefix = field.repeatable ? `${path}.${ids[index]}` : path;
+      return field.fields.flatMap((child) => {
+        const value = Object.hasOwn(row, child.id) ? row[child.id] : undefined;
+        return value === undefined
+          ? []
+          : Object.entries(stepOutputValues(child, value, `${prefix}.${child.id}`));
+      });
+    }),
+  ]);
+}
+const isJsonObject = Schema.is(Schema.Record(Schema.String, Schema.Json));
 
 export const isComplete = (attempt: Attempt) =>
   attempt.candidate.failure === null && (attempt.grader?.failure ?? null) === null;

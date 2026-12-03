@@ -20,6 +20,7 @@ export const de = {
   "Describe what the expected output means. The agent does not see this description or the expected values.":
     "Beschreibe das erwartete Ergebnis. Der Agent sieht weder diese Beschreibung noch die erwarteten Werte.",
   "Edit benchmark": "Benchmark bearbeiten",
+  "Edit case": "Fall bearbeiten",
   "Expected output": "Erwartete Ausgabe",
   "Expected value": "Erwarteter Wert",
   False: "Falsch",
@@ -29,6 +30,7 @@ export const de = {
   "Object or list": "Objekt oder Liste",
   "Recorded input": "Aufgezeichnete Eingabe",
   "Remove output field": "Ausgabefeld entfernen",
+  "Remove attachment": "Anhang entfernen",
   "Replays use the recorded input and a copy of the current ticket. Checked step fields start empty.":
     "Die Wiederholung verwendet die aufgezeichnete Eingabe und eine Kopie des aktuellen Tickets. Geprüfte Schrittfelder sind zu Beginn leer.",
   "Result description": "Ergebnisbeschreibung",

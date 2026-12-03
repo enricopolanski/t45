@@ -184,26 +184,44 @@ export function BenchmarksSettings({
                 </p>
               ) : (
                 task.cases.map((example) => (
-                  <details key={example.id} className="border-t px-4 py-3 text-sm">
-                    <summary className="cursor-pointer font-medium">{example.title}</summary>
-                    <div className="mt-3 space-y-3">
-                      {example.resultDescription && (
-                        <p className="whitespace-pre-wrap">{example.resultDescription}</p>
-                      )}
-                      {example.checks.length > 0 && (
-                        <dl className="space-y-2">
-                          {example.checks.map(({ id, label, expected }) => (
-                            <div key={id} className="grid gap-1 sm:grid-cols-2">
-                              <dt className="text-muted-foreground">{label}</dt>
-                              <dd className="min-w-0 wrap-anywhere font-mono">
-                                {JSON.stringify(expected)}
-                              </dd>
-                            </div>
-                          ))}
-                        </dl>
-                      )}
-                    </div>
-                  </details>
+                  <div key={example.id} className="relative border-t px-4 py-3 text-sm">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      className="absolute top-2.5 end-4"
+                      render={
+                        <Link
+                          to={benchmarksPath}
+                          search={{ view: "case", taskId: task.id, caseId: example.id }}
+                        />
+                      }
+                    >
+                      <PencilIcon aria-hidden />
+                      {t("Edit case")}
+                    </Button>
+                    <details>
+                      <summary className="cursor-pointer pe-24 font-medium">
+                        {example.title}
+                      </summary>
+                      <div className="mt-3 space-y-3">
+                        {example.resultDescription && (
+                          <p className="whitespace-pre-wrap">{example.resultDescription}</p>
+                        )}
+                        {example.checks.length > 0 && (
+                          <dl className="space-y-2">
+                            {example.checks.map(({ id, label, expected }) => (
+                              <div key={id} className="grid gap-1 sm:grid-cols-2">
+                                <dt className="text-muted-foreground">{label}</dt>
+                                <dd className="min-w-0 wrap-anywhere font-mono">
+                                  {JSON.stringify(expected)}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                      </div>
+                    </details>
+                  </div>
                 ))
               )}
             </section>

@@ -33,7 +33,8 @@ import { BenchmarkPage, benchmarkInventory, benchmarksPath } from "./BenchmarkEd
 
 type History = ApiSuccess<"benchmarks.inventory">["historicalRuns"];
 type RecordedCollections = ApiSuccess<"benchmarks.caseSource">["collections"];
-type ExpectedOutput = ApiInput<"benchmarks.addCase">["outputs"][number];
+type ExpectedOutput = ApiInput<"benchmarks.updateCase">["outputs"][number];
+type SavedCase = ApiSuccess<"benchmarks.getCase">;
 type ValueType = "text" | "number" | "boolean" | "null" | "json";
 type OutputRow = {
   readonly id: number;
@@ -46,6 +47,7 @@ type OutputRow = {
 };
 
 const caseSource = apiQuery("benchmarks.caseSource");
+const caseDraft = apiQuery("benchmarks.getCase");
 const noMissingFields = new Set<string>();
 
 const newOutput = (id: number, source: OutputRow["source"]): OutputRow => ({
@@ -55,6 +57,21 @@ const newOutput = (id: number, source: OutputRow["source"]): OutputRow => ({
   type: "text",
   value: "",
 });
+
+function savedOutput(output: ExpectedOutput, index: number, stepValues: FieldValues): OutputRow {
+  const { source, fieldId, expected } = output;
+  const row = { ...newOutput(-1 - index, source), fieldId };
+  if (source === "step") return { ...row, stepValues };
+  if (expected === null) return { ...row, type: "null" };
+  if (typeof expected === "string") return { ...row, value: expected };
+  if (typeof expected === "number" || typeof expected === "boolean")
+    return {
+      ...row,
+      type: typeof expected === "number" ? "number" : "boolean",
+      value: String(expected),
+    };
+  return { ...row, type: "json", value: JSON.stringify(expected, null, 2) };
+}
 
 function expectedValue(
   row: OutputRow,
@@ -100,11 +117,39 @@ async function uploadCaseFile(file: File) {
   return decodeUploadResult(result).attachmentId;
 }
 
-export function BenchmarkCaseEditor({ taskId }: { readonly taskId: string }) {
+export function BenchmarkCaseEditor({
+  taskId,
+  caseId,
+}: {
+  readonly taskId: string;
+  readonly caseId: string | undefined;
+}) {
   const t = useTranslation();
   const inventory = useApiQuery(benchmarkInventory);
+  const savedCase = useApiQuery(caseId === undefined ? null : caseDraft({ taskId, caseId }));
   const task = inventory.data?.tasks.find(({ id }) => id === taskId);
   const target = inventory.data?.agents.find(({ id }) => id === task?.agentId);
+  if (caseId !== undefined)
+    return (
+      <BenchmarkPage title={t("Edit case")} taskId={taskId}>
+        {savedCase.error !== null ? (
+          <ErrorText text={savedCase.error} />
+        ) : savedCase.data === null ? (
+          <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
+        ) : (
+          <CaseForm
+            key={`${taskId}:${caseId}`}
+            taskId={taskId}
+            editedCase={{ id: caseId, draft: savedCase.data }}
+            history={[]}
+            onSaved={() => {
+              savedCase.refresh();
+              inventory.refresh();
+            }}
+          />
+        )}
+      </BenchmarkPage>
+    );
   return (
     <BenchmarkPage title={t("Add case")} taskId={taskId}>
       {inventory.error ? (
@@ -131,17 +176,22 @@ export function BenchmarkCaseEditor({ taskId }: { readonly taskId: string }) {
 
 function CaseForm({
   taskId,
+  editedCase,
   history,
   onSaved,
 }: {
   readonly taskId: string;
+  readonly editedCase?: { readonly id: string; readonly draft: SavedCase };
   readonly history: History;
   readonly onSaved: () => void;
 }) {
   const t = useTranslation();
   const navigate = useNavigate();
+  const draft = editedCase?.draft;
   const rowId = useRef(1);
-  const [origin, setOrigin] = useState<"adHoc" | "history">("adHoc");
+  const [origin, setOrigin] = useState<"adHoc" | "history">(
+    draft?.isRecorded ? "history" : "adHoc",
+  );
   const [selectedRun, setSelectedRun] = useState<History[number]["chatId"] | null>(null);
   const savedInput = useApiQuery(
     origin === "history" && selectedRun !== null
@@ -152,15 +202,20 @@ function CaseForm({
     value: chatId,
     label: `${title} · ${formatDayAwareTimestamp(startedAt)} · ${t(RUN_STATUSES[status].label)}`,
   }));
-  const [title, setTitle] = useState("");
-  const [input, setInput] = useState("");
+  const [title, setTitle] = useState(draft?.title ?? "");
+  const [input, setInput] = useState(draft?.input ?? "");
   const [files, setFiles] = useState<ReadonlyArray<File>>([]);
-  const [description, setDescription] = useState("");
-  const [editedRows, setEditedRows] = useState<ReadonlyArray<OutputRow> | null>(null);
+  const [keptFiles, setKeptFiles] = useState(() => draft?.files.map((_, index) => index) ?? []);
+  const [description, setDescription] = useState(draft?.resultDescription ?? "");
+  const [editedRows, setEditedRows] = useState<ReadonlyArray<OutputRow> | null>(
+    () =>
+      draft?.outputs.map((output, index) => savedOutput(output, index, draft.stepValues)) ?? null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const stepFields = savedInput.data?.stepFields ?? [];
-  const stepValues = savedInput.data?.stepValues ?? {};
+  const reference = draft ?? savedInput.data;
+  const stepFields = reference?.stepFields ?? [];
+  const stepValues = reference?.stepValues ?? {};
   const recordedRows = stepFields.flatMap((field, index) =>
     readStepOutput(field, stepValues) === undefined
       ? []
@@ -179,13 +234,13 @@ function CaseForm({
   });
   const inputsReady =
     origin === "adHoc"
-      ? input.trim() !== "" || files.length > 0
-      : selectedRun !== null && savedInput.data !== null;
+      ? input.trim() !== "" || files.length > 0 || keptFiles.length > 0
+      : draft !== undefined || (selectedRun !== null && savedInput.data !== null);
   const ready =
     !busy &&
     inputsReady &&
     title.trim() !== "" &&
-    description.trim() !== "" &&
+    (draft !== undefined || description.trim() !== "") &&
     outputs.every(
       ({ fieldId, expected, source }) =>
         fieldId !== "" &&
@@ -201,26 +256,48 @@ function CaseForm({
     const valid = outputs.flatMap(({ expected, ...output }) =>
       expected === undefined ? [] : [{ ...output, expected }],
     );
-    const [first, ...others] = valid;
-    if (first === undefined || (origin === "history" && selectedRun === null)) return;
     setBusy(true);
     setError(null);
     try {
-      const source =
-        origin === "history" && selectedRun !== null
-          ? { _tag: "history" as const, chatId: selectedRun }
-          : {
-              _tag: "adHoc" as const,
-              input: input.trim(),
-              attachments: await Promise.all(files.map(uploadCaseFile)),
-            };
-      await api("benchmarks.addCase", {
+      const common = {
         taskId,
         title: title.trim(),
-        source,
-        resultDescription: description.trim(),
-        outputs: [first, ...others],
-      });
+      };
+      if (editedCase !== undefined) {
+        await api("benchmarks.updateCase", {
+          ...common,
+          caseId: editedCase.id,
+          revision: editedCase.draft.revision,
+          resultDescription: description.trim() || null,
+          outputs: valid,
+          ...(origin === "adHoc"
+            ? {
+                input: {
+                  text: input.trim(),
+                  keptFiles,
+                  attachments: await Promise.all(files.map(uploadCaseFile)),
+                },
+              }
+            : {}),
+        });
+      } else {
+        const [first, ...others] = valid;
+        if (first === undefined) return;
+        const source =
+          origin === "history" && selectedRun !== null
+            ? { _tag: "history" as const, chatId: selectedRun }
+            : {
+                _tag: "adHoc" as const,
+                input: input.trim(),
+                attachments: await Promise.all(files.map(uploadCaseFile)),
+              };
+        await api("benchmarks.addCase", {
+          ...common,
+          source,
+          resultDescription: description.trim(),
+          outputs: [first, ...others],
+        });
+      }
       onSaved();
       void navigate({ to: benchmarksPath, search: { taskId } });
     } catch (failure) {
@@ -247,30 +324,52 @@ function CaseForm({
               onChange={(event) => setTitle(event.target.value)}
             />
           </Field>
-          <Field label={t("Case source")}>
-            <Select
-              value={origin}
-              onValueChange={(value) => {
-                if (value === null || value === origin) return;
-                setOrigin(value);
-                setEditedRows(null);
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup>
-                <SelectItem value="adHoc">{t("Ad-hoc case")}</SelectItem>
-                <SelectItem value="history">{t("Recorded run")}</SelectItem>
-              </SelectPopup>
-            </Select>
-          </Field>
+          {draft === undefined && (
+            <Field label={t("Case source")}>
+              <Select
+                value={origin}
+                onValueChange={(value) => {
+                  if (value === null || value === origin) return;
+                  setOrigin(value);
+                  setEditedRows(null);
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="adHoc">{t("Ad-hoc case")}</SelectItem>
+                  <SelectItem value="history">{t("Recorded run")}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </Field>
+          )}
           {origin === "adHoc" ? (
             <>
               <Field label={t("Case input")}>
                 <Textarea value={input} onChange={(event) => setInput(event.target.value)} />
               </Field>
               <Field label={t("Attachments")}>
+                {draft !== undefined && keptFiles.length > 0 && (
+                  <ul className="space-y-1">
+                    {keptFiles.map((index) => (
+                      <li key={index} className="flex items-center justify-between gap-2 text-sm">
+                        <span className="min-w-0 wrap-anywhere">{draft.files[index]}</span>
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={t("Remove attachment")}
+                          onClick={() =>
+                            setKeptFiles((current) => current.filter((value) => value !== index))
+                          }
+                        >
+                          <Trash2Icon aria-hidden />
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <Input
                   type="file"
                   multiple
@@ -280,50 +379,52 @@ function CaseForm({
             </>
           ) : (
             <>
-              <Field label={t("Choose a run")}>
-                <Select
-                  items={historyOptions}
-                  value={selectedRun}
-                  onValueChange={(value) => {
-                    if (value === selectedRun) return;
-                    setSelectedRun(value);
-                    setEditedRows(null);
-                  }}
-                  disabled={history.length === 0}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder={t("Choose a run")} />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {historyOptions.map(({ value, label }) => (
-                      <SelectItem key={value} value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-                {history.length === 0 && (
-                  <p className="text-sm text-muted-foreground">
-                    {t("This agent has no finished runs.")}
-                  </p>
-                )}
-              </Field>
+              {draft === undefined && (
+                <Field label={t("Choose a run")}>
+                  <Select
+                    items={historyOptions}
+                    value={selectedRun}
+                    onValueChange={(value) => {
+                      if (value === selectedRun) return;
+                      setSelectedRun(value);
+                      setEditedRows(null);
+                    }}
+                    disabled={history.length === 0}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder={t("Choose a run")} />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {historyOptions.map(({ value, label }) => (
+                        <SelectItem key={value} value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  {history.length === 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      {t("This agent has no finished runs.")}
+                    </p>
+                  )}
+                </Field>
+              )}
               {isLoadingRun && savedInput.error === null && (
                 <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
               )}
               {savedInput.error !== null && <ErrorText text={savedInput.error} />}
-              {savedInput.data !== null && (
+              {reference !== null && (
                 <div className="space-y-2 text-sm text-muted-foreground">
                   <details key={selectedRun}>
                     <summary className="cursor-pointer font-medium">{t("Recorded input")}</summary>
                     <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">
-                      {savedInput.data.input}
+                      {reference.input}
                     </pre>
-                    {savedInput.data.files.length > 0 && (
-                      <p className="mt-2">{savedInput.data.files.join(", ")}</p>
+                    {reference.files.length > 0 && (
+                      <p className="mt-2">{reference.files.join(", ")}</p>
                     )}
                   </details>
-                  {stepFields.length > 0 && (
+                  {draft === undefined && stepFields.length > 0 && (
                     <p>
                       {t(
                         "Replays use the recorded input and a copy of the current ticket. Checked step fields start empty.",
@@ -347,7 +448,7 @@ function CaseForm({
             )}
           >
             <Textarea
-              required
+              required={draft === undefined}
               value={description}
               onChange={(event) => setDescription(event.target.value)}
             />
@@ -360,7 +461,7 @@ function CaseForm({
                 row={row}
                 stepFields={stepFields}
                 stepValues={stepValues}
-                collections={savedInput.data?.collections ?? []}
+                collections={reference?.collections ?? []}
                 onChange={(patch) => updateRow(row.id, patch)}
                 onRemove={
                   rows.length === 1

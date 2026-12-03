@@ -5,7 +5,7 @@ import {
   type BenchmarkCase,
   type BenchmarkRun,
   type BenchmarkTask,
-  type Check,
+  isRecordedCase,
   isReady,
   Refused,
 } from "@t45/contracts/models/Benchmark";
@@ -32,12 +32,13 @@ import { CollectionRecordRepository } from "../collections/CollectionRecordRepos
 import {
   attachmentInputs,
   captureFiles,
-  captureRecordImageChecks,
+  captureOutputChecks,
   captureStepState,
-  expectedStepField,
+  getCaseDraft,
   getStepOutputs,
   historyInput,
   loadStepContext,
+  updateCaseOutputs,
 } from "./BenchmarkCases.ts";
 import { gradingPrompt, parseVerdicts } from "./BenchmarkGrading.ts";
 import { BenchmarkRepository } from "./BenchmarkRepository.ts";
@@ -88,6 +89,13 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       if (agent === null || agent.status !== "active" || !canUse(agent, userId))
         return yield* refuse("An agent is archived or unavailable to you.");
       return agent;
+    });
+
+    const loadCase = Effect.fnUntraced(function* (taskId: string, caseId: string) {
+      const task = yield* loadTask(taskId);
+      const example = task.cases.find(({ id }) => id === caseId);
+      if (example === undefined) return yield* refuse("This case is unavailable.");
+      return { task, example };
     });
 
     const loadConfiguration = Effect.fnUntraced(function* (id: string) {
@@ -173,8 +181,6 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           const task = yield* loadTask(taskId);
           const agent = yield* loadAgent(task.agentId);
           const actor = yield* CurrentActor;
-          if (!distinct(outputs.map(({ source, fieldId }) => `${source}:${fieldId}`)))
-            return yield* refuse("Choose each output field once.");
           const history =
             source._tag === "history" ? yield* historyInput(agent.id, source.chatId) : null;
           const trigger = history?.trigger;
@@ -182,32 +188,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             trigger?.type === "step"
               ? yield* loadStepContext(trigger.automationId, trigger.stepId)
               : undefined;
-          const checks: Array<Check> = [];
-          for (const { source, fieldId, expected } of outputs) {
-            if (source === "answer") {
-              checks.push({
-                _tag: "answerField",
-                label: fieldId.slice(0, 200).trim(),
-                fieldId,
-                expected,
-              });
-              continue;
-            }
-            const field = context === undefined ? undefined : expectedStepField(context, fieldId);
-            if (context === undefined || field === undefined)
-              return yield* refuse("Choose an output field from this workflow step.");
-            checks.push({
-              _tag: "stepField",
-              label: field.label.slice(0, 200).trim(),
-              fieldId,
-              expected,
-              ...(field.type === "group" ? { isGroup: true } : {}),
-              ticketId: context.ticket.id,
-              stepId: context.step.id,
-            });
-            if (field.type === "records")
-              checks.push(...(yield* captureRecordImageChecks(field.collectionId, expected)));
-          }
+          const checks = yield* captureOutputChecks(outputs, context);
           const payload =
             source._tag === "adHoc"
               ? {
@@ -228,6 +209,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             input: payload.text,
             resultDescription,
             checks,
+            hasCapturedRecordImages: true,
             ...(source._tag === "history" ? { sourceChats: [source.chatId] } : {}),
             ...(files.length > 0 ? { files } : {}),
             ...(state === undefined ? {} : { state }),
@@ -237,6 +219,59 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           } satisfies BenchmarkCase;
           yield* repository.updateTask({ ...task, cases: [...task.cases, example] });
           return id;
+        }).pipe(repository.transaction),
+      "benchmarks.getCase": ({ taskId, caseId }) =>
+        Effect.gen(function* () {
+          const { example } = yield* loadCase(taskId, caseId);
+          return yield* getCaseDraft(example);
+        }),
+      "benchmarks.updateCase": ({
+        taskId,
+        caseId,
+        revision,
+        title,
+        resultDescription,
+        outputs,
+        input,
+      }) =>
+        Effect.gen(function* () {
+          const { task, example } = yield* loadCase(taskId, caseId);
+          if ((example.revision ?? 0) !== revision)
+            return yield* refuse("This case was edited. Reload it before saving.");
+          const updated = yield* updateCaseOutputs(example, outputs);
+          let text = example.input;
+          let files = example.files ?? [];
+          if (input !== undefined) {
+            if (isRecordedCase(example)) return yield* refuse("The recorded input is fixed.");
+            const kept = input.keptFiles.flatMap((index) => files.slice(index, index + 1));
+            if (kept.length !== input.keptFiles.length)
+              return yield* refuse("Some saved case attachments are unavailable.");
+            text = input.text.trim();
+            if (text === "" && kept.length === 0 && input.attachments.length === 0)
+              return yield* refuse("Enter input or attach a file.");
+            const actor = yield* CurrentActor;
+            const attachments = yield* attachmentInputs(input.attachments, actor.id);
+            files = [
+              ...kept,
+              ...(yield* captureFiles(
+                attachments,
+                undefined,
+                kept.map(({ upload }) => upload),
+              )),
+            ];
+          }
+          const replacement = {
+            ...Struct.omit(updated, ["resultDescription", "files"]),
+            revision: revision + 1,
+            title,
+            input: text,
+            ...(resultDescription === null ? {} : { resultDescription }),
+            ...(files.length === 0 ? {} : { files }),
+          } satisfies BenchmarkCase;
+          yield* repository.updateTask({
+            ...task,
+            cases: task.cases.map((row) => (row.id === caseId ? replacement : row)),
+          });
         }).pipe(repository.transaction),
       "benchmarks.inventory": () =>
         Effect.gen(function* () {
