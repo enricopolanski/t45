@@ -6,8 +6,9 @@ import {
   type BenchmarkRun,
 } from "@t45/contracts/models/Benchmark";
 import { BenchmarkTranscript } from "@t45/contracts/resources/Benchmarks";
+import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
-import { ArrowLeftIcon, CalendarIcon, CircleStopIcon, PinIcon } from "lucide-react";
+import { ArrowLeftIcon, CalendarIcon, CircleStopIcon, PinIcon, RotateCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
@@ -22,6 +23,7 @@ import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
 import { toastManager } from "../ui/toast";
 import { FoldChevron } from "../work/CardFold";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
+import { BenchmarkChecks } from "./BenchmarkChecks";
 
 const transcriptQuery = apiQuery("benchmarks.transcript");
 const decodeTranscript = Schema.decodeOption(BenchmarkTranscript);
@@ -35,22 +37,42 @@ const money = new Intl.NumberFormat(undefined, {
 const metrics = (cost: number, elapsedMs: number) =>
   `${money.format(cost)} · ${(elapsedMs / 1000).toFixed(2)} s`;
 
-export function BenchmarkStatus({
-  status,
-  large = false,
-}: {
-  readonly status: BenchmarkRun["status"];
-  readonly large?: boolean;
-}) {
+function getRetrySelection(run: BenchmarkRun) {
+  if (run.status === "running" || (run.status === "completed" && run.attempts.every(isComplete)))
+    return null;
+  const agentIds = run.agents.map(({ id }) => id);
+  const caseIds = run.caseIds ?? [...new Set(run.attempts.map(({ caseId }) => caseId))];
+  if (
+    !Arr.isArrayNonEmpty(agentIds) ||
+    !Arr.isReadonlyArrayNonEmpty(run.models) ||
+    !Arr.isReadonlyArrayNonEmpty(caseIds) ||
+    caseIds.length !== run.caseCount
+  )
+    return null;
+  return { taskId: run.taskId, mode: run.mode, agentIds, models: run.models, caseIds };
+}
+
+export function BenchmarkStatus({ run }: { readonly run: BenchmarkRun }) {
   const t = useTranslation();
-  const { label, Icon, tone } =
-    status === "interrupted"
-      ? ({ label: "Interrupted", Icon: CircleStopIcon, tone: "text-muted-foreground" } as const)
-      : RUN_STATUSES[status];
+  const failures = run.attempts.filter((attempt) => !isComplete(attempt)).length;
+  const { label, Icon, variant } = (() => {
+    if (run.status === "running") return { ...RUN_STATUSES.running, variant: "info" } as const;
+    if (run.status === "interrupted")
+      return { label: "Interrupted", Icon: CircleStopIcon, variant: "secondary" } as const;
+    if (failures === 0) return { ...RUN_STATUSES.completed, variant: "success" } as const;
+    if (failures === run.attempts.length)
+      return { ...RUN_STATUSES.failed, variant: "error" } as const;
+    return {
+      label: "Completed with failures",
+      Icon: RUN_STATUSES.failed.Icon,
+      variant: "warning",
+    } as const;
+  })();
   return (
-    <span role="img" aria-label={t(label)} className="flex shrink-0">
-      <Icon aria-hidden className={`${large ? "size-6" : "size-4"} ${tone}`} />
-    </span>
+    <Badge variant={variant}>
+      <Icon aria-hidden className={run.status === "running" ? "animate-spin" : undefined} />
+      {t(label)}
+    </Badge>
   );
 }
 
@@ -58,14 +80,18 @@ export function BenchmarkResults({
   run,
   onBack,
   onPinned,
+  onRetried,
 }: {
   readonly run: BenchmarkRun;
   readonly onBack: () => void;
   readonly onPinned: () => void;
+  readonly onRetried: (id: string) => void;
 }) {
   const t = useTranslation();
   const [cell, setCell] = useState<{ agentId: string; model: string } | null>(null);
   const [pinning, setPinning] = useState(false);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const retrySelection = getRetrySelection(run);
   const attempts = run.attempts.filter(
     ({ agentId, model }) => agentId === cell?.agentId && model === cell.model,
   );
@@ -74,6 +100,20 @@ export function BenchmarkResults({
     run.status === "completed" &&
     attempts.length === run.caseCount &&
     attempts.every(isComplete);
+  const retry = async () => {
+    if (retrySelection === null || isRetrying) return;
+    setIsRetrying(true);
+    try {
+      onRetried(await api("benchmarks.start", retrySelection));
+    } catch (failure) {
+      toastManager.add({
+        type: "error",
+        title: t("Could not retry benchmark"),
+        description: describeFailure(failure),
+      });
+      setIsRetrying(false);
+    }
+  };
   const pin = async () => {
     if (cell === null || pinning) return;
     setPinning(true);
@@ -103,10 +143,21 @@ export function BenchmarkResults({
         {t("Benchmarks")}
       </button>
       <header className="flex flex-col gap-2">
-        <h2 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-          <BenchmarkStatus status={run.status} large />
-          {run.taskTitle}
-        </h2>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 className="text-2xl font-semibold tracking-tight">{run.taskTitle}</h2>
+          <BenchmarkStatus run={run} />
+          {retrySelection !== null && (
+            <Button
+              size="sm"
+              className="ms-auto"
+              disabled={isRetrying}
+              onClick={() => void retry()}
+            >
+              <RotateCwIcon aria-hidden className={isRetrying ? "animate-spin" : undefined} />
+              {t("Retry")}
+            </Button>
+          )}
+        </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <RunDetail Icon={CalendarIcon}>{formatDayAwareTimestamp(run.startedAt)}</RunDetail>
           <span>{t(run.mode === "graders" ? "Graders" : "Candidates")}</span>
@@ -160,34 +211,40 @@ export function BenchmarkResults({
                     score.correct,
                     score.incorrect,
                   );
-                  const caseLabel = t(
-                    "{0} entirely correct · {1} failed",
-                    score.entirelyCorrect,
-                    score.failures,
-                  );
+                  const caseLabel = t("{0} entirely correct", score.entirelyCorrect);
+                  const failureLabel = t("{0} failed", score.failures);
                   const measured = metrics(score.cost, score.elapsedMs);
+                  const hasScore =
+                    results.length > score.failures || score.correct + score.incorrect > 0;
                   return (
                     <td key={model} className="p-1">
                       <Button
                         type="button"
                         variant={selected ? "secondary" : "ghost"}
-                        className="h-auto w-full justify-start whitespace-normal text-start"
+                        className="h-auto min-h-9 w-full justify-start text-start whitespace-normal sm:h-auto"
                         aria-pressed={selected}
-                        aria-label={
-                          results.length === 0
-                            ? `${agent.name} · ${model}`
-                            : `${agent.name} · ${model} · ${scoreLabel} · ${caseLabel} · ${measured}`
-                        }
+                        aria-label={[
+                          agent.name,
+                          model,
+                          ...(hasScore ? [scoreLabel, caseLabel] : []),
+                          ...(score.failures > 0 ? [failureLabel] : []),
+                          ...(results.length > 0 ? [measured] : []),
+                        ].join(" · ")}
                         onClick={() => setCell({ agentId: agent.id, model })}
                       >
                         {results.length === 0 ? (
                           <span className="text-sm text-muted-foreground">–</span>
                         ) : (
-                          <span className="flex flex-col gap-0.5 py-2">
-                            <span>{scoreLabel}</span>
-                            <span className="text-xs font-normal text-muted-foreground">
-                              {caseLabel}
-                            </span>
+                          <span className="flex flex-col items-start gap-1 py-2">
+                            {hasScore && (
+                              <>
+                                <span>{scoreLabel}</span>
+                                <span className="text-xs font-normal text-muted-foreground">
+                                  {caseLabel}
+                                </span>
+                              </>
+                            )}
+                            {score.failures > 0 && <Badge variant="error">{failureLabel}</Badge>}
                             <span className="text-xs font-normal text-muted-foreground tabular-nums">
                               {measured}
                             </span>
@@ -226,6 +283,7 @@ export function BenchmarkResults({
                 <AttemptDetails
                   key={attempt.caseId}
                   runId={run.id}
+                  taskId={run.taskId}
                   attempt={attempt}
                   defaultOpen={run.caseCount === 1}
                 />
@@ -240,15 +298,18 @@ export function BenchmarkResults({
 
 function AttemptDetails({
   runId,
+  taskId,
   attempt,
   defaultOpen,
 }: {
   readonly runId: string;
+  readonly taskId: string;
   readonly attempt: Attempt;
   readonly defaultOpen: boolean;
 }) {
   const t = useTranslation();
   const passing = attempt.checks.filter(({ isCorrect }) => isCorrect).length;
+  const hasFailed = !isComplete(attempt);
   return (
     <Collapsible defaultOpen={defaultOpen}>
       <CollapsibleTrigger className="group flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-start hover:bg-muted/40">
@@ -258,28 +319,37 @@ function AttemptDetails({
         <span className="text-xs text-muted-foreground">
           {metrics(attempt.candidate.cost, attempt.candidate.elapsedMs)}
         </span>
-        <Badge size="sm" variant={isComplete(attempt) ? "secondary" : "error"}>
-          {isComplete(attempt)
-            ? t("{0} correct / {1} incorrect", passing, attempt.checks.length - passing)
-            : t("Failed")}
+        <Badge size="sm" variant={hasFailed ? "error" : "secondary"}>
+          {hasFailed
+            ? t("Failed")
+            : t("{0} correct / {1} incorrect", passing, attempt.checks.length - passing)}
         </Badge>
         <FoldChevron />
       </CollapsibleTrigger>
       <CollapsiblePanel>
         <div className="flex flex-col gap-3 border-t px-4 py-3">
-          {attempt.candidate.model && (
-            <p className="text-xs text-muted-foreground">{attempt.candidate.model}</p>
+          {attempt.candidate.failure !== null ? (
+            <AttemptFailure
+              title={t("Candidate failed")}
+              measurement={attempt.candidate}
+              requestedModel={attempt.model}
+            />
+          ) : (
+            attempt.candidate.model && (
+              <p className="text-xs text-muted-foreground wrap-anywhere">
+                {attempt.candidate.model}
+              </p>
+            )
           )}
-          {attempt.candidate.failure && <ErrorText text={attempt.candidate.failure} />}
-          {attempt.grader && (
-            <>
+          {attempt.grader &&
+            (attempt.grader.failure !== null ? (
+              <AttemptFailure title={t("Grader failed")} measurement={attempt.grader} />
+            ) : (
               <p className="text-xs text-muted-foreground">
                 {t("Grading cost and time")} ·{" "}
                 {metrics(attempt.grader.cost, attempt.grader.elapsedMs)}
               </p>
-              {attempt.grader.failure && <ErrorText text={attempt.grader.failure} />}
-            </>
-          )}
+            ))}
           <Tabs defaultValue="checks">
             <TabsList className="self-start">
               <TabsTab className="flex-none" value="checks">
@@ -299,23 +369,15 @@ function AttemptDetails({
                 <p className="mb-3 whitespace-pre-wrap text-sm">{attempt.resultDescription}</p>
               )}
               {attempt.checks.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t("No results recorded yet.")}</p>
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    hasFailed
+                      ? "No checks were recorded for this attempt."
+                      : "No results recorded yet.",
+                  )}
+                </p>
               ) : (
-                <ol className="divide-y rounded-xl border bg-card">
-                  {attempt.checks.map((check) => (
-                    <li key={check.label} className="flex flex-col gap-1 px-4 py-3 text-sm">
-                      <p className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium">{check.label}</span>
-                        <Badge size="sm" variant={check.isCorrect ? "success" : "error"}>
-                          {t(check.isCorrect ? "Correct" : "Incorrect")}
-                        </Badge>
-                      </p>
-                      <p className="whitespace-pre-wrap text-xs text-muted-foreground wrap-anywhere">
-                        {check.detail}
-                      </p>
-                    </li>
-                  ))}
-                </ol>
+                <BenchmarkChecks taskId={taskId} caseId={attempt.caseId} checks={attempt.checks} />
               )}
             </TabsPanel>
             <TabsPanel value="candidate">
@@ -330,6 +392,37 @@ function AttemptDetails({
         </div>
       </CollapsiblePanel>
     </Collapsible>
+  );
+}
+
+function AttemptFailure({
+  title,
+  measurement,
+  requestedModel,
+}: {
+  readonly title: string;
+  readonly measurement: Attempt["candidate"];
+  readonly requestedModel?: string;
+}) {
+  const t = useTranslation();
+  return (
+    <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-destructive/20 bg-destructive/5 p-3">
+      <h4 className="text-sm font-semibold text-destructive-foreground">{title}</h4>
+      {measurement.failure !== null && <ErrorText text={measurement.failure} />}
+      <p className="text-xs text-muted-foreground wrap-anywhere">
+        {requestedModel !== undefined && `${t("Requested model: {0}", requestedModel)} · `}
+        {measurement.model === null
+          ? t("No model reported")
+          : t("Reported model: {0}", measurement.model)}
+        {" · "}
+        {metrics(measurement.cost, measurement.elapsedMs)}
+      </p>
+      {measurement.rootSessionId !== undefined && (
+        <p className="text-xs text-muted-foreground wrap-anywhere">
+          {t("Runner log reference: {0}", measurement.rootSessionId)}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -356,7 +449,7 @@ function Transcript({
   if (query.error) return <ErrorText text={query.error} />;
   if (query.isPending) return <p className="text-sm text-muted-foreground">{t("Loading…")}</p>;
   if (transcript?._tag !== "Some" || transcript.value.length === 0)
-    return <p className="text-sm text-muted-foreground">{t("No messages.")}</p>;
+    return <p className="text-sm text-muted-foreground">{t("No transcript was recorded.")}</p>;
   return (
     <ol className="max-h-96 divide-y overflow-auto rounded-xl border bg-card text-sm">
       {transcript.value.map(({ sessionId, message }) => {

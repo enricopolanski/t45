@@ -394,6 +394,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             startedAt: yield* DateTime.now,
             status: "running",
             caseCount: selected.length,
+            caseIds: selected.map(({ id }) => id),
             agents: configurations.map(({ agent }) => ({ id: agent.id, name: agent.name })),
             models,
             attempts: [],

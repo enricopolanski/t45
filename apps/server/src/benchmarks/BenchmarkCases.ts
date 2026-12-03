@@ -9,9 +9,11 @@ import type { AutomationId } from "@t45/contracts/models/Automation";
 import {
   type BenchmarkCase,
   type Check,
+  createReplayTicket,
   getOutputFields,
   getRecordOutputFields,
   getRecordOutputValues,
+  getReplayRecordKeys,
   isRecordedCase,
   Refused,
   type State,
@@ -19,6 +21,7 @@ import {
   withRecordOutputValues,
 } from "@t45/contracts/models/Benchmark";
 import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
+import type { CollectionRecord } from "@t45/contracts/models/Collection";
 import {
   type Field,
   type FieldValues,
@@ -28,9 +31,10 @@ import {
   valuesProblem,
 } from "@t45/contracts/models/Field";
 import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
-import { findStep, ownFields, putTicketStep, stepInTicket } from "@t45/contracts/models/Workflow";
+import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
 import { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
 import type { ExpectedOutput } from "@t45/contracts/resources/Benchmarks";
+import type { FieldView, StepSnapshot } from "@t45/contracts/resources/Workflows";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -79,7 +83,8 @@ export const loadStepContext = Effect.fnUntraced(function* (
   automationId: AutomationId,
   stepId: string,
 ) {
-  const ticket = yield* (yield* TicketRepository).getByStepId(stepId);
+  const tickets = yield* TicketRepository;
+  const ticket = yield* tickets.getByStepId(stepId);
   if (ticket === null) return yield* refuse("This run's ticket is unavailable.");
   const step = stepInTicket(ticket, stepId);
   const projects = yield* ProjectRepository;
@@ -92,7 +97,9 @@ export const loadStepContext = Effect.fnUntraced(function* (
   const definition = findStep(version.steps, step.stepDefinitionId)?.step;
   if (workflow === null || definition === undefined)
     return yield* refuse("This run's workflow definition is unavailable.");
-  return { workflow, project, version, ticket, step, definition, automationId };
+  const snapshot =
+    step.status.type === "completed" ? yield* tickets.completedSteps.get(stepId) : null;
+  return { workflow, project, version, ticket, step, definition, automationId, snapshot };
 });
 
 type StepContext = Effect.Success<ReturnType<typeof loadStepContext>>;
@@ -105,23 +112,53 @@ const getCollectionIds = (fields: ReadonlyArray<Field>): ReadonlyArray<string> =
     return [];
   });
 
-export const getStepOutputs = Effect.fnUntraced(function* ({ definition, step }: StepContext) {
+const listFields = (fields: ReadonlyArray<FieldView>): ReadonlyArray<FieldView> =>
+  fields.flatMap((field) => [field, ...field.rows.flatMap(({ fields }) => listFields(fields))]);
+
+const getCompletedCollection = (snapshot: StepSnapshot | null, collectionId: string) => {
+  const matching = listFields(snapshot?.fields ?? []).filter(
+    ({ collection }) => collection?.id === collectionId,
+  );
+  const collection = matching[0]?.collection;
+  if (collection == null) return undefined;
+  const records = new Map(
+    matching.flatMap(({ records }) => records.map((record) => [record.key, record] as const)),
+  );
+  return { collection, records };
+};
+
+export const getStepOutputs = Effect.fnUntraced(function* ({
+  definition,
+  step,
+  snapshot,
+}: StepContext) {
   const stepFields = getOutputFields(definition.fields);
+  const captured: FieldValues =
+    snapshot === null
+      ? step.values
+      : Object.fromEntries(
+          listFields(snapshot.fields).flatMap(({ key, value, type, repeatable, rows }) => {
+            if (type === "group" && repeatable)
+              return [[key, rows.flatMap(({ id }) => (id === null ? [] : [id]))]];
+            return value !== null || Object.hasOwn(step.values, key) ? [[key, value]] : [];
+          }),
+        );
   const stepValues = Object.fromEntries(
-    Object.entries(step.values).filter(
+    Object.entries(captured).filter(
       ([path]) => typeof resolveFieldPath(stepFields, path) !== "string",
     ),
   );
   return {
     stepFields,
     stepValues,
-    collections: yield* getOutputCollections(stepFields, stepValues),
+    collections: yield* getOutputCollections(stepFields, stepValues, snapshot),
   };
 });
 
 const getOutputCollections = Effect.fnUntraced(function* (
   stepFields: ReadonlyArray<Field>,
   stepValues: FieldValues,
+  snapshot: StepSnapshot | null = null,
 ) {
   const actor = yield* CurrentActor;
   const service = yield* CollectionService;
@@ -137,9 +174,14 @@ const getOutputCollections = Effect.fnUntraced(function* (
           field.type === "records" && field.collectionId === collectionId ? recordKeys(value) : [],
         ),
       );
+      const completed = getCompletedCollection(snapshot, collectionId);
       const records =
-        keys.size === 0 ? [] : yield* service.getRecords(actor, { collectionId, keys: [...keys] });
-      return { collection, records };
+        snapshot === null
+          ? keys.size === 0
+            ? []
+            : yield* service.getRecords(actor, { collectionId, keys: [...keys] })
+          : [...(completed?.records.values() ?? [])].filter(({ key }) => keys.has(key));
+      return { collection: { ...collection, ...completed?.collection }, records };
     }).pipe(
       Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
       Effect.mapError(() => refuse("This run's linked records are unavailable.")),
@@ -229,10 +271,22 @@ export const captureFiles = Effect.fnUntraced(function* (
     return yield* refuse("The case has too many attachments.");
   const repository = yield* AttachmentRepository;
   const byId = new Map(input.map((file) => [file.id, file]));
-  const steps = stepContext?.ticket.steps ?? [];
+  const steps =
+    stepContext === undefined
+      ? []
+      : (createReplayTicket(stepContext.ticket, stepContext.version, stepContext.step.id)?.steps ??
+        []);
   const files = yield* repository.forIds([...byId.keys()]);
   if (files.length !== byId.size) return yield* refuse("Some case attachments are unavailable.");
-  const stepFiles = (yield* Effect.forEach(steps, ({ id }) => repository.forStep(id))).flat();
+  const stepFiles = (yield* Effect.forEach(steps, (step) =>
+    repository
+      .forStep(step.id)
+      .pipe(
+        Effect.map((files) =>
+          files.filter(({ id, fieldKey }) => fieldKey !== null && step.values[fieldKey] === id),
+        ),
+      ),
+  )).flat();
   const attachedFiles = new Map([...files, ...stepFiles].map((file) => [file.id, file]));
   return yield* Effect.forEach([...attachedFiles.values()], (file) =>
     Effect.gen(function* () {
@@ -247,19 +301,16 @@ export const captureFiles = Effect.fnUntraced(function* (
       if (upload._tag === "None" || blob === null)
         return yield* refuse("Some case attachments could not be copied.");
       const contextId = byId.get(file.id)?.contextId;
+      const step = steps.find(({ id }) => id === file.stepId);
+      const fieldKey = file.fieldKey;
       return {
         upload: upload.value,
         bytes: yield* Stream.mkUint8Array(blob.stream),
         sourceId: file.id,
         ...(contextId === undefined ? {} : { contextId }),
-        ...(file.stepId === null || !steps.some(({ id }) => id === file.stepId)
-          ? {}
-          : {
-              step: {
-                id: file.stepId,
-                ...(file.fieldKey === null ? {} : { fieldKey: file.fieldKey }),
-              },
-            }),
+        ...(step !== undefined && fieldKey !== null && step.values[fieldKey] === file.id
+          ? { step: { id: step.id, fieldKey } }
+          : {}),
         ...(byId.has(file.id) ? {} : { stepOnly: true }),
       } satisfies CaseFile;
     }),
@@ -281,24 +332,57 @@ export const listRecordImages = Effect.fnUntraced(function* (
   );
 });
 
+const readReferenceRecords = Effect.fnUntraced(function* (
+  collectionId: string,
+  keys: ReadonlyArray<string>,
+  snapshot: StepSnapshot | null,
+  edited: ReadonlyMap<string, FieldValues>,
+) {
+  const completed = getCompletedCollection(snapshot, collectionId);
+  const currentKeys = keys.filter(
+    (key) => snapshot === null || (edited.has(key) && !completed?.records.has(key)),
+  );
+  const repository = yield* CollectionRecordRepository;
+  const records = yield* repository.listByKeys(collectionId, currentKeys);
+  return new Map<string, Pick<CollectionRecord, "key" | "values">>([
+    ...[...(completed?.records ?? [])].filter(([key]) => keys.includes(key)),
+    ...records.map((record) => [record.key, record] as const),
+  ]);
+});
+
 const captureRecordImageChecks = Effect.fnUntraced(function* (
   collectionId: string,
   keys: ReadonlyArray<string>,
+  snapshot: StepSnapshot | null,
+  edited: ReadonlyMap<string, FieldValues>,
 ) {
   if (keys.length === 0) return [];
   const actor = yield* CurrentActor;
   const service = yield* CollectionService;
-  const collection = yield* service.get(actor, collectionId).pipe(
+  const live = yield* service.get(actor, collectionId).pipe(
     Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
     Effect.mapError(() => refuse("This run's linked records are unavailable.")),
   );
-  if (collection === null) return [];
+  if (live === null) return [];
+  const completed = getCompletedCollection(snapshot, collectionId);
+  const collection = { ...live, ...completed?.collection };
   const image = resolveRecordDisplay(collection).image;
   if (image === undefined) return [];
-  const records = yield* (yield* CollectionRecordRepository).listByKeys(collectionId, keys);
+  const records = yield* readReferenceRecords(collectionId, keys, snapshot, edited);
+  const files = yield* AttachmentRepository;
   const checks: Array<Check> = [];
-  for (const record of records) {
-    if ((yield* listRecordImages(collectionId, image, record.values)).length === 0) continue;
+  for (const record of records.values()) {
+    const frozen = completed?.records.get(record.key);
+    const attachments =
+      frozen === undefined
+        ? yield* listRecordImages(collectionId, image, record.values)
+        : (yield* files.forIds(listFieldFiles(image, frozen.values).filter(isAttachmentId))).filter(
+            ({ id, sizeBytes, mimeType }) =>
+              frozen.files.some((file) => file.id === id) &&
+              sizeBytes > 0 &&
+              isAttachmentImageMimeType(mimeType),
+          );
+    if (attachments.length === 0) continue;
     checks.push({
       _tag: "recordImage",
       label: `${image.label} · ${record.key}`.slice(0, 200).trim(),
@@ -320,6 +404,7 @@ const captureRecordOutputChecks = Effect.fnUntraced(function* (
   keys: ReadonlySet<string>,
   edits: ReadonlyMap<string, FieldValues>,
   previous: BenchmarkCase | undefined,
+  snapshot: StepSnapshot | null,
 ) {
   const retained = (previous?.checks ?? []).filter(
     (check): check is Extract<Check, { _tag: "recordOutput" }> =>
@@ -337,15 +422,19 @@ const captureRecordOutputChecks = Effect.fnUntraced(function* (
     if (edits.size > 0) return yield* refuse("This case's linked collection is unavailable.");
     return retained;
   }
-  const collection = previous?.state?.collections?.find(({ id }) => id === collectionId) ?? live;
+  const completed = getCompletedCollection(snapshot, collectionId);
+  const collection = previous?.state?.collections?.find(({ id }) => id === collectionId) ?? {
+    ...live,
+    ...completed?.collection,
+  };
   const fields = getRecordOutputFields(collection);
   const saved = new Map(retained.map((check) => [check.recordKey, check.expected]));
-  const repository = yield* CollectionRecordRepository;
-  const records = yield* repository.listByKeys(
+  const recordsByKey = yield* readReferenceRecords(
     collectionId,
     [...keys].filter((key) => !saved.has(key)),
+    snapshot,
+    edits,
   );
-  const recordsByKey = new Map(records.map((record) => [record.key, record]));
   const checks: Array<Check> = [];
   for (const key of keys) {
     const record = recordsByKey.get(key);
@@ -372,7 +461,9 @@ const captureRecordOutputChecks = Effect.fnUntraced(function* (
 
 export const captureOutputChecks = Effect.fnUntraced(function* (
   outputs: ReadonlyArray<ExpectedOutput>,
-  context: Pick<StepContext, "definition" | "step" | "ticket"> | undefined,
+  context:
+    | (Pick<StepContext, "definition" | "step" | "ticket"> & Partial<Pick<StepContext, "snapshot">>)
+    | undefined,
   previous?: BenchmarkCase,
 ) {
   const keys = outputs.map(({ source, fieldId }) => `${source}:${fieldId}`);
@@ -425,12 +516,14 @@ export const captureOutputChecks = Effect.fnUntraced(function* (
     formerRecords.set(field.collectionId, selected);
   }
   for (const [collectionId, keys] of records) {
+    const edits = recordEdits.get(collectionId) ?? new Map();
     checks.push(
       ...(yield* captureRecordOutputChecks(
         collectionId,
         keys,
-        recordEdits.get(collectionId) ?? new Map(),
+        edits,
         previous,
+        context?.snapshot ?? null,
       )),
     );
     const retained = (previous?.checks ?? []).filter(
@@ -449,6 +542,8 @@ export const captureOutputChecks = Effect.fnUntraced(function* (
       ...(yield* captureRecordImageChecks(
         collectionId,
         [...keys].filter((key) => !captured.has(key)),
+        context?.snapshot ?? null,
+        edits,
       )),
     );
   }
@@ -457,18 +552,6 @@ export const captureOutputChecks = Effect.fnUntraced(function* (
 
 const isWithinField = (path: string, field: string) =>
   path === field || path.startsWith(`${field}.`);
-
-function clearStepOutputs(step: StepContext["step"], checks: ReadonlyArray<Check>) {
-  const fields = checks.flatMap((check) =>
-    check._tag === "stepField" && check.stepId === step.id ? [check.fieldId] : [],
-  );
-  const isOutput = (path: string) => fields.some((field) => isWithinField(path, field));
-  return {
-    ...step,
-    values: Object.fromEntries(Object.entries(step.values).filter(([key]) => !isOutput(key))),
-    proposals: (step.proposals ?? []).filter(({ fieldKey }) => !isOutput(fieldKey)),
-  };
-}
 
 function clearRecordOutputs(
   records: NonNullable<State["records"]>,
@@ -523,7 +606,6 @@ export const updateCaseOutputs = Effect.fnUntraced(function* (
   const state = example.state;
   if (state?.workflow === undefined || context === undefined)
     return { ...example, checks, hasCapturedRecordImages: true };
-  const workflow = state.workflow;
   const collections = [...(state.collections ?? [])];
   const repository = yield* CollectionRepository;
   for (const id of checkedCollections(context, checks)) {
@@ -539,10 +621,6 @@ export const updateCaseOutputs = Effect.fnUntraced(function* (
       ...state,
       collections,
       records: clearRecordOutputs(state.records ?? [], collections, checks),
-      workflow: {
-        ...workflow,
-        ticket: putTicketStep(workflow.ticket, clearStepOutputs(context.step, checks)),
-      },
     },
   } satisfies BenchmarkCase;
 });
@@ -551,32 +629,21 @@ export const captureStepState = Effect.fnUntraced(function* (
   context: StepContext,
   checks: ReadonlyArray<Check>,
 ) {
-  const { workflow, project, version, ticket, step, automationId } = context;
+  const { workflow, project, version, ticket, step, automationId, snapshot } = context;
   const projects = yield* ProjectRepository;
   const collections = yield* CollectionRepository;
   const records = yield* CollectionRecordRepository;
-  const keysByCollection = new Map(
-    [...checkedCollections(context, checks)].map((id) => [id, new Set<string>()]),
-  );
-  const reopened = {
-    ...clearStepOutputs(step, checks),
-    status: { type: "working", at: step.status.at } as const,
-  };
-  const steps = ticket.steps.map((entry) => (entry.id === step.id ? reopened : entry));
-  for (const entry of steps) {
-    const stepDefinition = findStep(version.steps, entry.stepDefinitionId)?.step;
-    if (stepDefinition === undefined) continue;
-    for (const field of ownFields(stepDefinition)) {
-      if (field.type !== "records") continue;
-      const keys = keysByCollection.get(field.collectionId) ?? new Set<string>();
-      for (const key of recordKeys(entry.values[field.id])) keys.add(key);
-      keysByCollection.set(field.collectionId, keys);
-    }
-  }
+  const replay = createReplayTicket(ticket, version, step.id);
+  if (replay === null) return yield* refuse("This run's workflow step is unavailable.");
+  const keysByCollection = getReplayRecordKeys(replay, version);
+  for (const id of checkedCollections(context, checks))
+    if (!keysByCollection.has(id)) keysByCollection.set(id, new Set());
   const snapshots = yield* Effect.forEach([...keysByCollection], ([id, keys]) =>
     Effect.gen(function* () {
-      const collection = yield* collections.get(id);
-      if (collection === null || collection.fields.some(isSecretField)) return null;
+      const live = yield* collections.get(id);
+      if (live === null) return null;
+      const collection = { ...live, ...getCompletedCollection(snapshot, id)?.collection };
+      if (collection.fields.some(isSecretField)) return null;
       return { collection, records: yield* records.listByKeys(id, [...keys]) };
     }),
   );
@@ -595,7 +662,7 @@ export const captureStepState = Effect.fnUntraced(function* (
       workflow,
       version,
       project: { ...project, workflowVersionId: version.id },
-      ticket: { ...ticket, status: { type: "open" }, steps },
+      ticket: replay,
       stepId: step.id,
       automationId,
       members,

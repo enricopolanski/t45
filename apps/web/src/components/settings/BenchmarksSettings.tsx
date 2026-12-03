@@ -90,6 +90,9 @@ export function BenchmarksSettings({
           run={run}
           onBack={() => showTask(run.taskId)}
           onPinned={inventory.refresh}
+          onRetried={(id) =>
+            void navigate({ to: benchmarksPath, search: { taskId: run.taskId, runId: id } })
+          }
         />
       ) : (
         <>
@@ -352,11 +355,11 @@ function BenchmarkRunRow({
         onClick={onSelect}
       >
         <span className="flex min-w-0 grow basis-60 flex-col gap-1">
-          <span className="flex min-w-0 items-center gap-2 font-semibold">
-            <BenchmarkStatus status={run.status} />
+          <span className="flex min-w-0 flex-wrap items-center gap-2 font-semibold">
             <span className="min-w-0 wrap-anywhere">{run.taskTitle}</span>
+            <BenchmarkStatus run={run} />
           </span>
-          <span className="ps-6 text-xs text-muted-foreground">
+          <span className="text-xs text-muted-foreground">
             {t(run.mode === "graders" ? "Graders" : "Candidates")} ·{" "}
             {t(
               "{0} of {1} attempts recorded",

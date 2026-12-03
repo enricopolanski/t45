@@ -9,7 +9,7 @@ import {
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
 import type { Proposal } from "@t45/contracts/models/Workflow";
-import { CriteriaRows, rankCriteria } from "./ComparisonCriteriaTable";
+import { ComparisonTable, CriteriaRows, rankCriteria } from "./ComparisonCriteriaTable";
 import type { FieldView, StepView } from "@t45/contracts/resources/Workflows";
 import { getFieldLink } from "@t45/core/fieldViews";
 import { useEffect, useId, useState } from "react";
@@ -456,43 +456,29 @@ export function RecordComparison({
           </div>
         </div>
       </section>
-      <div className="overflow-x-auto rounded-xl border">
-        <table
-          aria-label={t("Record comparison")}
-          className="w-full min-w-[36rem] table-fixed border-collapse text-sm"
-        >
-          <thead className="bg-muted/60 text-left text-xs text-muted-foreground">
-            <tr>
-              <th scope="col" className="w-1/5 p-3 font-medium">
-                {criteria.length > 0
-                  ? t("{0} equal · {1} differ", equalCount, criteria.length - equalCount)
-                  : t("Property")}
-              </th>
-              <th scope="col" className="p-3 font-medium">
-                {sourceLabel}
-              </th>
-              <th scope="col" className="p-3 font-medium">
-                {t("Proposed record")}
-              </th>
-              <th scope="col" className="w-14 p-3">
-                <span className="sr-only">{t("Comparison")}</span>
-              </th>
-            </tr>
-          </thead>
-          <CriteriaRows key={confirmed?.recordKey} rows={criteria} />
-          <tbody>
-            {rows.map((field) => (
-              <ComparisonPropertyRow
-                key={field.id}
-                field={field}
-                source={source}
-                collection={collection}
-                record={record}
-              />
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <ComparisonTable
+        label={t("Record comparison")}
+        property={
+          criteria.length > 0
+            ? t("{0} equal · {1} differ", equalCount, criteria.length - equalCount)
+            : t("Property")
+        }
+        left={sourceLabel}
+        right={t("Proposed record")}
+      >
+        <CriteriaRows key={confirmed?.recordKey} rows={criteria} />
+        <tbody>
+          {rows.map((field) => (
+            <ComparisonPropertyRow
+              key={field.id}
+              field={field}
+              source={source}
+              collection={collection}
+              record={record}
+            />
+          ))}
+        </tbody>
+      </ComparisonTable>
       <details className="rounded-lg border p-3">
         <summary className="cursor-pointer text-sm font-medium">{t("Full record details")}</summary>
         <div className="mt-4 grid min-w-0 gap-6 lg:grid-cols-2">
