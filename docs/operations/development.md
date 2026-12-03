@@ -83,7 +83,7 @@ Built-in MCP tools call the server’s regular workflow RPCs and attachment uplo
 
 ### The Cloudflare runner
 
-`apps/runner/cloudflare` is a Worker that serves the same runner calls from Cloudflare Containers, for a server and web app that run anywhere, including locally. Each script and each execution gets a new container from the agent image (`apps/runner/image`), destroyed when it ends. Point the server at it with `RUNNER_URL=https://<worker>.workers.dev` and `RUNNER_TOKEN`.
+`apps/runner/cloudflare` is a Worker that serves the same runner calls from Cloudflare Containers, for a server and web app that run anywhere, including locally. Each execution, and each script that writes a file, gets a new container from the agent image (`apps/runner/image`), destroyed when it ends. A JavaScript script that only prints its result runs in a new Worker isolate instead (`worker_loaders`), without network, which starts in milliseconds where a container takes seconds; it reads its files under `/bundle/work` and can import only Node built-ins and its own files. Point the server at it with `RUNNER_URL=https://<worker>.workers.dev` and `RUNNER_TOKEN`.
 
 - **Secrets:** `T45_RUNNER_TOKEN` (the token the server sends) and each `CAPABILITY_SECRET_<NAME>`, as Worker secrets (`wrangler secret put`, or `--secrets-file` on deploy). Containers only hold placeholders: an outbound handler in the Worker adds the real values, and the run's provider key, on the way to their hosts.
 - **Network:** a provider-only agent reaches the provider and its capabilities' hosts over ports 80 and 443, and nothing else; an open agent reaches the internet directly.

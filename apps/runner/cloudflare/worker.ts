@@ -16,6 +16,7 @@ import { RpcSerialization, RpcServer } from "effect/rpc";
 import { makeScripts, ScriptSandbox } from "../src/Scripts.ts";
 import type { ScriptResult } from "./calculation.ts";
 import { decodeLine, ExecutionRequestJson } from "./execution.ts";
+import { runInIsolate, runsInIsolate } from "./isolate.ts";
 
 export { Calculation } from "./calculation.ts";
 export { Execution, Outbound } from "./execution.ts";
@@ -25,12 +26,17 @@ const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
 const encodeRequest = Schema.encodeSync(ExecutionRequestJson);
 
-/** Each script in a new container; the binding's type refers back to this module, so it is annotated. */
+/**
+ * Each script in a new isolate when it only prints, else in a new container; the binding's type
+ * refers back to this module, so it is annotated.
+ */
 const calculationSandbox = Layer.succeed(ScriptSandbox, {
   run: (script) =>
     Effect.tryPromise({
       try: (): Promise<ScriptResult> =>
-        env.CALCULATION.get(env.CALCULATION.newUniqueId()).run(script),
+        runsInIsolate(script)
+          ? runInIsolate(env.LOADER, script)
+          : env.CALCULATION.get(env.CALCULATION.newUniqueId()).run(script),
       catch: (error) => new ExecutionFailed({ reason: `The sandbox failed: ${String(error)}` }),
     }).pipe(
       Effect.flatMap((result) =>
