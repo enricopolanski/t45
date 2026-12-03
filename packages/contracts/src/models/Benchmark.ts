@@ -31,6 +31,12 @@ const Check = Schema.Union([
     collectionId: StringId,
     expected: Schema.Array(Schema.String),
   }),
+  Schema.TaggedStruct("recordImage", {
+    label: Title,
+    collectionId: StringId,
+    recordKey: TrimmedNonEmptyString,
+    fieldId: StringId,
+  }),
   Schema.TaggedStruct("stepField", {
     label: Title,
     ticketId: StringId,

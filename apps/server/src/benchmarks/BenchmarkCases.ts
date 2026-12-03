@@ -6,7 +6,12 @@ import {
 } from "@t45/contracts/models/Attachment";
 import { CurrentActor } from "@t45/contracts/auth/Authorization";
 import type { AutomationId } from "@t45/contracts/models/Automation";
-import { type BenchmarkCase, Refused, type State } from "@t45/contracts/models/Benchmark";
+import {
+  type BenchmarkCase,
+  type Check,
+  Refused,
+  type State,
+} from "@t45/contracts/models/Benchmark";
 import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
 import {
   type Field,
@@ -178,19 +183,24 @@ export const captureFiles = Effect.fnUntraced(function* (
 
 export const captureStepState = Effect.fnUntraced(function* (
   context: StepContext,
-  checkedFields: ReadonlyArray<string>,
+  checks: ReadonlyArray<Check>,
 ) {
   const { workflow, project, version, ticket, step, automationId } = context;
   const projects = yield* ProjectRepository;
   const collections = yield* CollectionRepository;
   const records = yield* CollectionRecordRepository;
   const keysByCollection = new Map<string, Set<string>>();
-  const includesField = (path: string) =>
-    checkedFields.some((key) => path === key || path.startsWith(`${key}.`));
+  const isWithinField = (path: string, field: string) =>
+    path === field || path.startsWith(`${field}.`);
+  const checkedFields = checks.flatMap((check) =>
+    check._tag === "stepField" ? [check.fieldId] : [],
+  );
+  const isCheckedField = (path: string) =>
+    checkedFields.some((field) => isWithinField(path, field));
   const reopened = {
     ...step,
-    values: Object.fromEntries(Object.entries(step.values).filter(([key]) => !includesField(key))),
-    proposals: (step.proposals ?? []).filter(({ fieldKey }) => !includesField(fieldKey)),
+    values: Object.fromEntries(Object.entries(step.values).filter(([key]) => !isCheckedField(key))),
+    proposals: (step.proposals ?? []).filter(({ fieldKey }) => !isCheckedField(fieldKey)),
     status: { type: "working", at: step.status.at } as const,
   };
   const steps = ticket.steps.map((entry) => (entry.id === step.id ? reopened : entry));
@@ -214,7 +224,26 @@ export const captureStepState = Effect.fnUntraced(function* (
   const members = yield* projects.members.listForProject(project.id);
   return {
     collections: snapshots.flatMap((entry) => (entry === null ? [] : [entry.collection])),
-    records: snapshots.flatMap((entry) => entry?.records ?? []),
+    records: snapshots
+      .flatMap((entry) => entry?.records ?? [])
+      .map((record) => {
+        const imageFields = checks.flatMap((check) =>
+          check._tag === "recordImage" &&
+          check.collectionId === record.collectionId &&
+          check.recordKey === record.key
+            ? [check.fieldId]
+            : [],
+        );
+        if (imageFields.length === 0) return record;
+        return {
+          ...record,
+          values: Object.fromEntries(
+            Object.entries(record.values).filter(([key]) =>
+              imageFields.every((field) => !isWithinField(key, field)),
+            ),
+          ),
+        };
+      }),
     workflow: {
       workflow,
       version,

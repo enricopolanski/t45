@@ -170,6 +170,7 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     fields: [
       { id: "article_key", label: "Key", type: "text" },
       { id: "article_name", label: "Article", type: "text" },
+      { id: "article_image", label: "Photo", type: "file" },
     ],
     primaryKeyFieldId: "article_key",
     memberUserIds: [userId],
@@ -312,6 +313,7 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(articles.getByText("Zinc nuts", { exact: true })).toBeVisible();
   await articles.getByRole("button", { name: "Unlink record sample_bolts" }).click();
   await expect(articles.getByText("Zinc bolts", { exact: true })).toHaveCount(0);
+  await page.getByRole("switch", { name: "Require an image in Photo for each record" }).click();
   const liveStep = await rpc<{ step: { values: Record<string, unknown> } }>(
     page,
     "workflows.getStep",
@@ -327,5 +329,7 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(page.getByText("40", { exact: true })).toBeVisible();
   await expect(page.getByText(/Steel bolts/)).toBeVisible();
   await expect(page.getByText(/Polished/)).toBeVisible();
-  await expect(page.getByText(/sample_nuts/)).toBeVisible();
+  await expect(page.getByText('["sample_nuts"]', { exact: true })).toBeVisible();
+  await expect(page.getByText("Photo · sample_nuts", { exact: true })).toBeVisible();
+  await expect(page.getByText('"At least one image"', { exact: true })).toBeVisible();
 });

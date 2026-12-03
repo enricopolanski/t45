@@ -1,9 +1,10 @@
 import type { SessionMessage } from "@opencode/schema/session-message";
 import { parseModelReference } from "@t45/contracts/models/Agent";
 import { AutomationId } from "@t45/contracts/models/Automation";
-import type { ChatAttachment } from "@t45/contracts/models/Attachment";
+import { type ChatAttachment, isAttachmentImageMimeType } from "@t45/contracts/models/Attachment";
 import { type BenchmarkCase, type Check, readStepOutput } from "@t45/contracts/models/Benchmark";
 import { resolveFieldPath } from "@t45/contracts/models/Field";
+import { listFieldFiles } from "@t45/contracts/models/Layout";
 import {
   findStep,
   putTicketStep,
@@ -20,7 +21,7 @@ import * as Stream from "effect/Stream";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
 import { SkillRepository } from "../agents/SkillRepository.ts";
-import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
+import { AttachmentRepository, isAttachmentId } from "../attachments/AttachmentRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import { rootSessionId } from "../chats/ChatIds.ts";
@@ -42,6 +43,33 @@ const decodeAnswer = Schema.decodeUnknownOption(
 );
 const show = (value: unknown) => (value === undefined ? "no value" : encodeJson(value));
 const encodeTranscript = Schema.encodeSync(BenchmarkTranscript);
+
+const hasRecordImage = Effect.fnUntraced(function* (
+  check: Extract<Check, { _tag: "recordImage" }>,
+) {
+  const collection = yield* (yield* CollectionRepository).get(check.collectionId);
+  const field = collection?.fields.find(({ id }) => id === check.fieldId);
+  if (field === undefined) return false;
+  const record = yield* (yield* CollectionRecordRepository).get(
+    check.collectionId,
+    check.recordKey,
+  );
+  if (record === null) return false;
+  const files = yield* AttachmentRepository;
+  const attachments = yield* files.forIds(
+    listFieldFiles(field, record.values).filter(isAttachmentId),
+  );
+  for (const attachment of attachments) {
+    if (
+      attachment.collectionId !== check.collectionId ||
+      !isAttachmentImageMimeType(attachment.mimeType)
+    )
+      continue;
+    const bytes = yield* files.read(attachment.id);
+    if (bytes !== null && bytes.sizeBytes > 0) return true;
+  }
+  return false;
+});
 
 const seed = Effect.fnUntraced(function* (configuration: Configuration, example: BenchmarkCase) {
   const agent = configuration.agent;
@@ -149,6 +177,14 @@ const evaluate = Effect.fnUntraced(function* (
       label: check.label,
       isCorrect: calls.some((input) => Equal.equals(input, check.input)),
       detail: `Expected a completed ${check.name} call with ${show(check.input)}. Received ${show(calls)}.`,
+    };
+  }
+  if (check._tag === "recordImage") {
+    const isCorrect = yield* hasRecordImage(check);
+    return {
+      label: check.label,
+      isCorrect,
+      detail: isCorrect ? "Found a readable image." : "No readable image was saved.",
     };
   }
   let expected: unknown = check.expected;

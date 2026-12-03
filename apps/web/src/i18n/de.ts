@@ -29,6 +29,7 @@ export const de = {
   "Object or list": "Objekt oder Liste",
   "Recorded input": "Aufgezeichnete Eingabe",
   "Remove output field": "Ausgabefeld entfernen",
+  "Require an image in {0} for each record": "Für jeden Datensatz ein Bild in {0} verlangen",
   "Replays use the recorded input and a copy of the current ticket. Checked step fields start empty.":
     "Die Wiederholung verwendet die aufgezeichnete Eingabe und eine Kopie des aktuellen Tickets. Geprüfte Schrittfelder sind zu Beginn leer.",
   "Result description": "Ergebnisbeschreibung",
