@@ -20,6 +20,7 @@ import type * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -285,6 +286,47 @@ const createOpencodeReader = (
 
 const isExecutionFailed = Schema.is(ExecutionFailed);
 
+function describeClientError(cause: unknown, operation?: string): string {
+  const summary =
+    operation === undefined ? "The OpenCode request failed" : `OpenCode could not ${operation}`;
+  if (HttpClientError.isHttpClientError(cause)) {
+    // Keep diagnostic metadata without including request URLs, headers, or bodies.
+    const status = cause.response === undefined ? "" : ` (HTTP ${cause.response.status})`;
+    const detail =
+      cause.reason._tag === "DecodeError"
+        ? "The runner could not decode OpenCode’s response."
+        : cause.reason._tag === "TransportError"
+          ? "The runner could not connect to OpenCode."
+          : `The ${cause.request.method} request raised ${cause.reason._tag}.`;
+    return `${summary}${status}. ${detail}`;
+  }
+  if (Schema.isSchemaError(cause))
+    return `${summary}. The request or response did not match its schema.`;
+  return `${summary}. The runner log has the details.`;
+}
+
+class OpenCodeOperationFailed extends Schema.TaggedError<OpenCodeOperationFailed>()(
+  "OpenCodeOperationFailed",
+  { reason: Schema.String, cause: Schema.Defect() },
+) {}
+
+const runOpenCodeOperation = <A, E extends { readonly _tag: string }, R>(
+  operation: string,
+  effect: Effect.Effect<A, E, R>,
+) =>
+  effect.pipe(
+    Effect.mapError(
+      (error) =>
+        new OpenCodeOperationFailed({
+          cause: error,
+          reason:
+            error._tag === "ClientError" && "cause" in error
+              ? describeClientError(error.cause, operation)
+              : `OpenCode could not ${operation} (${error._tag}).`,
+        }),
+    ),
+  );
+
 /** The runner calls that drive an execution; scripts and relayed server requests are the runner's own. */
 const ExecutionRpcs = RunnerRpcs.omit("runScript", "runScriptForFile", "respond");
 
@@ -381,26 +423,31 @@ export const makeExecutions = Effect.gen(function* () {
     /** Until OpenCode is done with every message; returns the rootId's outcome. */
     const startAndTrackSession = Effect.gen(function* () {
       yield* writeFiles(request.files);
-      yield* opencodeClient.session.create({
-        id: rootId,
-        title: request.title,
-        model,
-        // Session permissions override the agent's ones.
-        // Allow tools without approval; commands and file access run safely inside the sandbox.
-        permissions: [
-          { action: "*", resource: "*", effect: "allow" },
-          ...(request.allowQuestions
-            ? []
-            : [{ action: "question", resource: "*", effect: "deny" } as const]),
-        ],
-      });
-      yield* opencodeClient.session.switchModel({ sessionID: rootId, model });
+      yield* runOpenCodeOperation(
+        "create the agent session",
+        opencodeClient.session.create({
+          id: rootId,
+          title: request.title,
+          model,
+          // Session permissions override the agent's ones.
+          // Allow tools without approval; commands and file access run safely inside the sandbox.
+          permissions: [
+            { action: "*", resource: "*", effect: "allow" },
+            ...(request.allowQuestions
+              ? []
+              : [{ action: "question", resource: "*", effect: "deny" } as const]),
+          ],
+        }),
+      );
+      yield* runOpenCodeOperation(
+        "switch the session to the requested model",
+        opencodeClient.session.switchModel({ sessionID: rootId, model }),
+      );
       for (const message of request.messages) {
-        yield* opencodeClient.session.prompt({
-          ...message,
-          sessionID: rootId,
-          delivery: "queue",
-        });
+        yield* runOpenCodeOperation(
+          "submit the input",
+          opencodeClient.session.prompt({ ...message, sessionID: rootId, delivery: "queue" }),
+        );
       }
       // It stops with this scope, before the disk is saved.
       if (summarizer !== null) yield* Effect.forkScoped(summarizer.run);
@@ -492,7 +539,12 @@ export const makeExecutions = Effect.gen(function* () {
             isExecutionFailed(error)
               ? error
               : new ExecutionFailed({
-                  reason: `The runner failed: ${"message" in error && error.message ? error.message : error._tag}.`,
+                  reason:
+                    error._tag === "OpenCodeOperationFailed"
+                      ? error.reason
+                      : error._tag === "ClientError"
+                        ? describeClientError(error.cause)
+                        : `The runner failed: ${"message" in error && error.message ? error.message : error._tag}.`,
                 }),
           ),
           Effect.andThen(Queue.end(queue)),

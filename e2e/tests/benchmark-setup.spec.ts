@@ -122,6 +122,8 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await expect(page.getByText("Revised quote", { exact: true })).toBeVisible();
   await expect(page.getByText("Recorded quote", { exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Run benchmark" }).click();
+  await page.getByRole("combobox", { name: "Benchmark cases" }).click();
+  await page.getByRole("option", { name: "Revised quote", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "Agents" })).toContainText("Extraction agent");
   await page.getByRole("combobox", { name: "Agents" }).click();
   await page.getByRole("option", { name: "Initial agent", exact: true }).click();
@@ -130,10 +132,44 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await page.getByRole("option", { name: model.name, exact: true }).click();
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Run benchmark", exact: true }).click();
-  await expect(page.getByRole("img", { name: "Completed" })).toBeVisible();
-  await expect(page.getByText("4 of 4 attempts recorded")).toBeVisible();
+  await expect(page.getByText("Failed", { exact: true })).toBeVisible();
+  await expect(page.getByText("2 of 2 attempts recorded")).toBeVisible();
+  const comparison = page.getByRole("table", { name: "Benchmark comparison" });
+  const failedCell = comparison.getByRole("button", { name: /Extraction agent.*1 failed/ });
+  await expect(failedCell.getByText("1 failed", { exact: true })).toBeVisible();
+  const fits = await failedCell.evaluate((button) => {
+    const buttonBounds = button.getBoundingClientRect();
+    const contentBounds = button.firstElementChild!.getBoundingClientRect();
+    return buttonBounds.top <= contentBounds.top && buttonBounds.bottom >= contentBounds.bottom;
+  });
+  expect(fits).toBe(true);
+  await failedCell.click();
+  await expect(page.getByRole("heading", { name: "Candidate failed" })).toBeVisible();
+  await expect(page.getByText("No API key is available for this model.")).toBeVisible();
+  await expect(page.getByText(`Requested model: ${model.slug}`, { exact: false })).toBeVisible();
+  await expect(page.getByText("No checks were recorded for this attempt.")).toBeVisible();
+  await page.getByRole("tab", { name: "Transcript", exact: true }).click();
+  await expect(page.getByText("No transcript was recorded.")).toBeVisible();
+
+  const originalRunId = new URL(page.url()).searchParams.get("runId");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(page).toHaveURL(
+    (url) => url.searchParams.has("runId") && url.searchParams.get("runId") !== originalRunId,
+  );
+  await expect(page.getByText("2 of 2 attempts recorded")).toBeVisible();
+  await expect(
+    comparison.getByRole("columnheader", { name: model.slug, exact: true }),
+  ).toBeVisible();
+  await expect(comparison.getByRole("rowheader", { name: "Initial agent" })).toBeVisible();
+  await failedCell.click();
+  await expect(page.getByRole("button", { name: /Revised quote.*Failed/ })).toBeVisible();
 
   await page.getByRole("button", { name: "Benchmarks", exact: true }).click();
+  await expect(
+    page
+      .getByRole("region", { name: "Benchmark comparisons" })
+      .getByText("Failed", { exact: true }),
+  ).toHaveCount(2);
   const deleteBenchmark = page.getByRole("button", { name: "Delete benchmark", exact: true });
   const confirmation = page.getByRole("alertdialog", {
     name: 'Delete benchmark "Extraction agent"?',
@@ -393,4 +429,55 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     key: "sample_bolts",
   });
   expect(liveRecord.values.article_name).toBe("Zinc bolts");
+
+  const { historicalRuns } = await rpc<{
+    historicalRuns: ReadonlyArray<{ chatId: string; agentId: string }>;
+  }>(page, "benchmarks.inventory", null);
+  const chatId = historicalRuns.find(({ agentId }) => agentId === agent.id)!.chatId;
+  await rpc(page, "workflows.markStepDone", { stepId });
+  await rpc(page, "collections.saveRecord", {
+    collectionId,
+    values: { article_key: "sample_bolts", article_name: "Changed after intake" },
+  });
+  await rpc(page, "collections.saveRecord", {
+    collectionId,
+    values: { article_key: "sample_nuts", article_name: "Zinc nuts", article_image: null },
+  });
+  const completion = await rpc<{
+    stepValues: Record<string, unknown>;
+    collections: ReadonlyArray<{
+      records: ReadonlyArray<{ key: string; values: Record<string, unknown> }>;
+    }>;
+  }>(page, "benchmarks.caseSource", { taskId, chatId });
+  expect(
+    completion.collections
+      .flatMap(({ records }) => records)
+      .find(({ key }) => key === "sample_bolts")?.values.article_name,
+  ).toBe("Zinc bolts");
+  const completionCaseId = await rpc<string>(page, "benchmarks.addCase", {
+    taskId,
+    title: "Quote at step completion",
+    resultDescription: "Compare against the completed intake.",
+    source: { _tag: "history", chatId },
+    outputs: [{ source: "step", fieldId: "articles", expected: completion.stepValues.articles }],
+  });
+  const inventory = await rpc<{
+    tasks: ReadonlyArray<{
+      id: string;
+      cases: ReadonlyArray<{
+        id: string;
+        checks: ReadonlyArray<{ label: string; expected: unknown }>;
+      }>;
+    }>;
+  }>(page, "benchmarks.inventory", null);
+  const completionCase = inventory.tasks
+    .find(({ id }) => id === taskId)
+    ?.cases.find(({ id }) => id === completionCaseId);
+  expect(
+    completionCase?.checks.find(({ label }) => label === "Supplier articles · sample_bolts")
+      ?.expected,
+  ).toEqual({ article_name: "Zinc bolts" });
+  expect(
+    completionCase?.checks.find(({ label }) => label === "Photo · sample_nuts")?.expected,
+  ).toBe("At least one image");
 });

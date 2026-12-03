@@ -5,10 +5,14 @@ import type { ChatAttachment } from "@t45/contracts/models/Attachment";
 import {
   type BenchmarkCase,
   type Check,
+  createReplayTicket,
+  getOutputFields,
+  getRecordOutputFields,
+  getReplayRecordKeys,
   readRecordOutput,
   readStepOutput,
 } from "@t45/contracts/models/Benchmark";
-import { resolveFieldPath } from "@t45/contracts/models/Field";
+import { resolveFieldPath, type Field } from "@t45/contracts/models/Field";
 import {
   findStep,
   putTicketStep,
@@ -76,12 +80,22 @@ const seed = Effect.fnUntraced(function* (configuration: Configuration, example:
   yield* (yield* AgentRepository).save({ ...agent, creatorUserId: null });
 
   const state = example.state;
+  let workflow = state?.workflow;
+  if (workflow !== undefined) {
+    const ticket = createReplayTicket(workflow.ticket, workflow.version, workflow.stepId);
+    if (ticket === null)
+      return yield* Effect.die(new Error("The benchmark step could not be created."));
+    workflow = { ...workflow, ticket };
+  }
   const collections = yield* CollectionRepository;
   const records = yield* CollectionRecordRepository;
   for (const collection of state?.collections ?? []) yield* collections.save(collection);
-  for (const record of state?.records ?? []) yield* records.save(record);
+  const inputRecords =
+    workflow === undefined ? null : getReplayRecordKeys(workflow.ticket, workflow.version);
+  for (const record of state?.records ?? [])
+    if (inputRecords === null || inputRecords.get(record.collectionId)?.has(record.key))
+      yield* records.save(record);
 
-  const workflow = state?.workflow;
   if (workflow !== undefined) {
     const users = yield* UserRepository;
     const actors = new Set([
@@ -127,26 +141,34 @@ const seed = Effect.fnUntraced(function* (configuration: Configuration, example:
   const files: Array<ChatAttachment> = [];
   for (const { upload, bytes, sourceId, contextId, step: location, stepOnly } of example.files ??
     []) {
+    const savedStep =
+      workflow === undefined ? null : stepInTicket(workflow.ticket, location?.id ?? null);
+    const field = location?.fieldKey;
+    const inputLocation =
+      savedStep !== null &&
+      field !== undefined &&
+      savedStep.values[field] === sourceId &&
+      sourceId !== undefined
+        ? { stepId: savedStep.id, fieldKey: field }
+        : null;
+    if (workflow !== undefined && stepOnly && inputLocation === null) continue;
     const file = yield* attachments.upload(upload, BENCHMARK_USER, Stream.succeed(bytes));
     if (workflow !== undefined && ticket !== undefined) {
-      const stepId = location?.id ?? workflow.stepId;
-      const step = stepInTicket(ticket, stepId);
-      if (step === null)
-        return yield* Effect.die(new Error("A benchmark attachment names a missing step."));
-      const fieldKey = location?.fieldKey ?? null;
       const claimed = yield* attachments.claimForStep({
         id: file.id,
         actor: BENCHMARK_USER,
-        stepId,
-        fieldKey,
+        stepId: inputLocation?.stepId ?? workflow.stepId,
+        fieldKey: inputLocation?.fieldKey ?? null,
       });
       if (claimed === null)
         return yield* Effect.die(new Error("A benchmark attachment could not be restored."));
-      if (fieldKey !== null)
+      if (inputLocation !== null) {
+        const step = stepInTicket(ticket, inputLocation.stepId)!;
         ticket = putTicketStep(ticket, {
           ...step,
-          values: { ...step.values, [fieldKey]: file.id },
+          values: { ...step.values, [inputLocation.fieldKey]: file.id },
         });
+      }
     }
     if (sourceId !== undefined) text = text.replaceAll(sourceId, file.id);
     if (!stepOnly) files.push({ ...upload, id: file.id, name: file.name, contextId });
@@ -185,8 +207,10 @@ const evaluate = Effect.fnUntraced(function* (
       detail: isCorrect ? "Found a readable image." : "No readable image was saved.",
     };
   }
-  let expected: unknown = check.expected;
-  let actual: unknown;
+  let expected: Schema.Json = check.expected;
+  let actual: Schema.Json | undefined;
+  let field: Field | undefined;
+  let fields: ReadonlyArray<Field> | undefined;
   switch (check._tag) {
     case "recordOutput": {
       const collection = yield* (yield* CollectionRepository).get(check.collectionId);
@@ -195,6 +219,7 @@ const evaluate = Effect.fnUntraced(function* (
         check.recordKey,
       );
       if (collection !== null) {
+        fields = getRecordOutputFields(collection);
         expected = readRecordOutput(collection, check.expected);
         if (row !== null) actual = readRecordOutput(collection, row.values);
       }
@@ -221,6 +246,7 @@ const evaluate = Effect.fnUntraced(function* (
         const definition = findStep(version.steps, step.stepDefinitionId)?.step;
         const resolved = resolveFieldPath(definition?.fields ?? [], check.fieldId);
         if (typeof resolved !== "string") {
+          [field] = getOutputFields([resolved.field]);
           if (check.isGroup && resolved.field.type === "group")
             actual =
               readStepOutput(resolved.field, step.values, check.fieldId) ??
@@ -246,7 +272,13 @@ const evaluate = Effect.fnUntraced(function* (
   return {
     label: check.label,
     isCorrect: Equal.equals(actual, expected),
-    detail: `Expected ${show(expected)}. Received ${show(actual)}.`,
+    detail: "",
+    comparison: {
+      expected,
+      ...(actual === undefined ? {} : { actual }),
+      ...(field === undefined ? {} : { field }),
+      ...(fields === undefined ? {} : { fields }),
+    },
   };
 });
 
@@ -308,7 +340,8 @@ export const runAttempt = Effect.fnUntraced(function* (
   const elapsedMs = (yield* Clock.currentTimeMillis) - start;
   const transcript = yield* repository.transcript(chatId);
   const messages = transcript.map(({ message }) => message);
-  const root = transcript.filter(({ sessionId }) => sessionId === rootSessionId(chatId));
+  const rootId = rootSessionId(chatId);
+  const root = transcript.filter(({ sessionId }) => sessionId === rootId);
   const reply = root
     .map(({ message }) => message)
     .findLast((message) => message.type === "assistant");
@@ -345,6 +378,7 @@ export const runAttempt = Effect.fnUntraced(function* (
       cost: yield* repository.measurement(chatId),
       elapsedMs,
       failure,
+      ...(failure === null ? {} : { rootSessionId: rootId }),
     },
     checks:
       failure === null

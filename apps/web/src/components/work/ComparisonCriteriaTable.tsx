@@ -1,7 +1,7 @@
 import type { Proposal } from "@t45/contracts/models/Workflow";
 import type { StepView } from "@t45/contracts/resources/Workflows";
 import { CheckIcon, CircleHelpIcon, EqualApproximatelyIcon, MinusIcon, XIcon } from "lucide-react";
-import { Fragment, useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { useTranslation } from "~/i18n/locale";
 import { ExternalUrl } from "../ExternalUrl";
 
@@ -75,7 +75,7 @@ export const rankCriteria = (
     .map((criterion) => {
       const assessment = assessments.find((row) => row.criterionId === criterion.id);
       const currentValue = currentValues.get(criterion.id);
-      const status = !assessment
+      const status: keyof typeof states = !assessment
         ? "unassessed"
         : currentValue === "" && assessment.status !== "missing"
           ? "recheck"
@@ -89,6 +89,84 @@ export const rankCriteria = (
 /** The label of an assessment's verdict, as a reviewer reads it. */
 export const criterionStateLabel = (status: Assessment["status"]) => states[status].label;
 
+export function ComparisonTable({
+  label,
+  property,
+  left,
+  right,
+  children,
+}: {
+  readonly label: string;
+  readonly property: string;
+  readonly left: string;
+  readonly right: string;
+  readonly children: ReactNode;
+}) {
+  const t = useTranslation();
+  return (
+    <div className="overflow-x-auto rounded-xl border">
+      <table
+        aria-label={label}
+        className="w-full min-w-[36rem] table-fixed border-collapse text-sm"
+      >
+        <thead className="bg-muted/60 text-xs text-muted-foreground">
+          <tr>
+            <th scope="col" className="w-1/5 p-3 text-start font-medium">
+              {property}
+            </th>
+            <th scope="col" className="p-3 text-start font-medium">
+              {left}
+            </th>
+            <th scope="col" className="p-3 text-start font-medium">
+              {right}
+            </th>
+            <th scope="col" className="w-14 p-3">
+              <span className="sr-only">{t("Comparison")}</span>
+            </th>
+          </tr>
+        </thead>
+        {children}
+      </table>
+    </div>
+  );
+}
+
+export function ComparisonStatus({ status }: { readonly status: keyof typeof states }) {
+  const t = useTranslation();
+  const { Icon, label, color } = states[status];
+  return (
+    <span className={`inline-flex size-6 items-center justify-center rounded-full ${color}`}>
+      <Icon aria-hidden="true" className="size-3.5" />
+      <span className="sr-only">{t(label)}</span>
+    </span>
+  );
+}
+
+export function ComparisonRow({
+  label,
+  left,
+  right,
+  status,
+  isDifferent,
+}: {
+  readonly label: ReactNode;
+  readonly left: ReactNode;
+  readonly right: ReactNode;
+  readonly status: ReactNode;
+  readonly isDifferent: boolean;
+}) {
+  return (
+    <tr className={`border-t align-top ${isDifferent ? "bg-warning/6" : ""}`}>
+      <th scope="row" className="p-3 text-start font-medium wrap-anywhere">
+        {label}
+      </th>
+      <td className="p-3 wrap-anywhere whitespace-pre-wrap">{left}</td>
+      <td className="p-3 wrap-anywhere whitespace-pre-wrap">{right}</td>
+      <td className="p-3 text-end">{status}</td>
+    </tr>
+  );
+}
+
 /**
  * The characteristics as rows of the comparison table: what the source has, what the proposed
  * record has, and whether they match, its evidence a click away.
@@ -99,37 +177,29 @@ export function CriteriaRows({ rows }: { readonly rows: ReadonlyArray<CriterionR
   return (
     <tbody>
       {rows.map(({ criterion, assessment, currentValue, state, status }) => {
-        const Icon = state.Icon;
-        const isEqual = status === "equal";
-        const icon = (
-          <span
-            className={`inline-flex size-6 items-center justify-center rounded-full ${state.color}`}
-          >
-            <Icon aria-hidden="true" className="size-3.5" />
-            <span className="sr-only">{t(state.label)}</span>
-          </span>
-        );
+        const icon = <ComparisonStatus status={status} />;
         return (
           <Fragment key={criterion.id}>
-            <tr className={`border-t align-top ${isEqual ? "" : "bg-warning/6"}`}>
-              <th scope="row" className="p-3 text-left font-medium wrap-anywhere">
-                {criterion.name}
-              </th>
-              <td className="p-3 wrap-anywhere">{criterion.value}</td>
-              <td className="p-3 wrap-anywhere">
-                {(currentValue ?? assessment?.value) || (
-                  <span className="text-muted-foreground">{t("Not provided")}</span>
-                )}
-                {currentValue !== undefined &&
-                  assessment?.value &&
-                  !sameDisplayedValue(assessment.value, currentValue) && (
-                    <div className="mt-1 text-xs text-muted-foreground">
-                      {t("Saved assessment value: {0}", assessment.value)}
-                    </div>
+            <ComparisonRow
+              label={criterion.name}
+              left={criterion.value}
+              isDifferent={status !== "equal"}
+              right={
+                <>
+                  {(currentValue ?? assessment?.value) || (
+                    <span className="text-muted-foreground">{t("Not provided")}</span>
                   )}
-              </td>
-              <td className="p-3 text-right">
-                {assessment ? (
+                  {currentValue !== undefined &&
+                    assessment?.value &&
+                    !sameDisplayedValue(assessment.value, currentValue) && (
+                      <div className="mt-1 text-xs text-muted-foreground">
+                        {t("Saved assessment value: {0}", assessment.value)}
+                      </div>
+                    )}
+                </>
+              }
+              status={
+                assessment ? (
                   <button
                     type="button"
                     aria-label={t("Evidence for {0}", criterion.name)}
@@ -141,9 +211,9 @@ export function CriteriaRows({ rows }: { readonly rows: ReadonlyArray<CriterionR
                   </button>
                 ) : (
                   icon
-                )}
-              </td>
-            </tr>
+                )
+              }
+            />
             {expanded === criterion.id && assessment && (
               <tr>
                 <td colSpan={4} className="bg-muted/30 px-3 py-2 text-sm">
