@@ -19,6 +19,8 @@
       { "name": "OPENCODE", "class_name": "OpenCodeHost", "script_name": "t45-opencode" },
     ],
   },
+  // Scripts that only print a result run in a Worker isolate instead of a container (cloudflare/isolate.ts).
+  "worker_loaders": [{ "binding": "LOADER" }],
   "containers": [
     {
       "class_name": "Calculation",
