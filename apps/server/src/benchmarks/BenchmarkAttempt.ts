@@ -1,10 +1,9 @@
 import type { SessionMessage } from "@opencode/schema/session-message";
 import { parseModelReference } from "@t45/contracts/models/Agent";
 import { AutomationId } from "@t45/contracts/models/Automation";
-import { type ChatAttachment, isAttachmentImageMimeType } from "@t45/contracts/models/Attachment";
+import type { ChatAttachment } from "@t45/contracts/models/Attachment";
 import { type BenchmarkCase, type Check, readStepOutput } from "@t45/contracts/models/Benchmark";
 import { resolveFieldPath } from "@t45/contracts/models/Field";
-import { listFieldFiles } from "@t45/contracts/models/Layout";
 import {
   findStep,
   putTicketStep,
@@ -21,7 +20,7 @@ import * as Stream from "effect/Stream";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
 import { SkillRepository } from "../agents/SkillRepository.ts";
-import { AttachmentRepository, isAttachmentId } from "../attachments/AttachmentRepository.ts";
+import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import { rootSessionId } from "../chats/ChatIds.ts";
@@ -33,6 +32,7 @@ import { UserRepository } from "../org/UserRepository.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
+import { listRecordImages } from "./BenchmarkCases.ts";
 import type { Configuration, SandboxResult } from "./BenchmarkSandbox.ts";
 
 const BENCHMARK_USER = "benchmark-author";
@@ -56,15 +56,8 @@ const hasRecordImage = Effect.fnUntraced(function* (
   );
   if (record === null) return false;
   const files = yield* AttachmentRepository;
-  const attachments = yield* files.forIds(
-    listFieldFiles(field, record.values).filter(isAttachmentId),
-  );
+  const attachments = yield* listRecordImages(check.collectionId, field, record.values);
   for (const attachment of attachments) {
-    if (
-      attachment.collectionId !== check.collectionId ||
-      !isAttachmentImageMimeType(attachment.mimeType)
-    )
-      continue;
     const bytes = yield* files.read(attachment.id);
     if (bytes !== null && bytes.sizeBytes > 0) return true;
   }

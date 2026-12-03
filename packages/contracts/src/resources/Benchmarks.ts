@@ -66,7 +66,6 @@ const ExpectedOutput = Schema.Struct({
   source: Schema.Literals(["answer", "step"]),
   fieldId: TrimmedNonEmptyString,
   expected: Schema.Json,
-  requireRecordImages: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const BenchmarkTranscript = Schema.fromJsonString(

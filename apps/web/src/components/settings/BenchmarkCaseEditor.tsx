@@ -11,7 +11,6 @@ import {
   resolveFieldPath,
   withFieldValue,
 } from "@t45/contracts/models/Field";
-import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
 import type { FieldView } from "@t45/contracts/resources/Workflows";
 import { buildFieldViews } from "@t45/core/fieldViews";
@@ -27,7 +26,6 @@ import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { FieldInputs } from "../work/StepFields";
 import { RUN_STATUSES } from "../work/StepPage";
@@ -45,7 +43,6 @@ type OutputRow = {
   readonly value: string;
   readonly stepValues?: FieldValues | undefined;
   readonly pickedRecords?: ReadonlyArray<CollectionRecordView> | undefined;
-  readonly requireRecordImages?: boolean;
 };
 
 const caseSource = apiQuery("benchmarks.caseSource");
@@ -178,7 +175,6 @@ function CaseForm({
       source: row.source,
       fieldId: row.fieldId.trim(),
       expected: expectedValue(row, field, stepValues),
-      ...(row.requireRecordImages ? { requireRecordImages: true as const } : {}),
     };
   });
   const inputsReady =
@@ -191,10 +187,9 @@ function CaseForm({
     title.trim() !== "" &&
     description.trim() !== "" &&
     outputs.every(
-      ({ fieldId, expected, source, requireRecordImages }) =>
+      ({ fieldId, expected, source }) =>
         fieldId !== "" &&
         expected !== undefined &&
-        (!requireRecordImages || recordKeys(expected).length > 0) &&
         (source === "answer" || stepFields.some(({ id }) => id === fieldId)),
     );
   const updateRow = (id: number, patch: Partial<OutputRow>) =>
@@ -454,11 +449,6 @@ function OutputEditor({
 }) {
   const t = useTranslation();
   const field = row.source === "step" ? stepFields.find(({ id }) => id === row.fieldId) : undefined;
-  const collection =
-    field?.type === "records"
-      ? collections.find(({ collection }) => collection.id === field.collectionId)?.collection
-      : undefined;
-  const imageField = collection === undefined ? undefined : resolveRecordDisplay(collection).image;
   const values = row.stepValues ?? stepValues;
   const types = [
     { value: "text", label: t("Text") },
@@ -480,7 +470,6 @@ function OutputEditor({
                   fieldId: "",
                   stepValues: undefined,
                   pickedRecords: undefined,
-                  requireRecordImages: false,
                 });
             }}
           >
@@ -515,7 +504,6 @@ function OutputEditor({
                 fieldId: value ?? "",
                 stepValues: undefined,
                 pickedRecords: undefined,
-                requireRecordImages: false,
               })
             }
           >
@@ -547,15 +535,6 @@ function OutputEditor({
               onChange({ pickedRecords: [...(row.pickedRecords ?? []), record] })
             }
           />
-          {imageField !== undefined && (
-            <Field label={t("Require an image in {0} for each record", imageField.label)}>
-              <Switch
-                size="sm"
-                checked={row.requireRecordImages ?? false}
-                onCheckedChange={(requireRecordImages) => onChange({ requireRecordImages })}
-              />
-            </Field>
-          )}
         </div>
       ) : row.source === "answer" ? (
         <>

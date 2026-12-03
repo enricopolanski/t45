@@ -15,18 +15,20 @@ import {
 import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
 import {
   type Field,
+  type FieldValues,
   GroupField,
   isSecretField,
   recordKeys,
   resolveFieldPath,
 } from "@t45/contracts/models/Field";
+import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import { findStep, ownFields, stepInTicket } from "@t45/contracts/models/Workflow";
 import { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
+import { AttachmentRepository, isAttachmentId } from "../attachments/AttachmentRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { CollectionRepository } from "../collections/CollectionRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
@@ -181,6 +183,51 @@ export const captureFiles = Effect.fnUntraced(function* (
   );
 });
 
+export const listRecordImages = Effect.fnUntraced(function* (
+  collectionId: string,
+  field: Field,
+  values: FieldValues,
+) {
+  const files = yield* AttachmentRepository;
+  const attachments = yield* files.forIds(listFieldFiles(field, values).filter(isAttachmentId));
+  return attachments.filter(
+    (file) =>
+      file.collectionId === collectionId &&
+      file.sizeBytes > 0 &&
+      isAttachmentImageMimeType(file.mimeType),
+  );
+});
+
+export const captureRecordImageChecks = Effect.fnUntraced(function* (
+  collectionId: string,
+  expected: Schema.Json,
+) {
+  const keys = recordKeys(expected);
+  if (keys.length === 0) return [];
+  const actor = yield* CurrentActor;
+  const service = yield* CollectionService;
+  const collection = yield* service.get(actor, collectionId).pipe(
+    Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
+    Effect.mapError(() => refuse("This run's linked records are unavailable.")),
+  );
+  if (collection === null) return [];
+  const image = resolveRecordDisplay(collection).image;
+  if (image === undefined) return [];
+  const records = yield* (yield* CollectionRecordRepository).listByKeys(collectionId, keys);
+  const checks: Array<Check> = [];
+  for (const record of records) {
+    if ((yield* listRecordImages(collectionId, image, record.values)).length === 0) continue;
+    checks.push({
+      _tag: "recordImage",
+      label: `${image.label} · ${record.key}`.slice(0, 200).trim(),
+      collectionId,
+      recordKey: record.key,
+      fieldId: image.id,
+    });
+  }
+  return checks;
+});
+
 export const captureStepState = Effect.fnUntraced(function* (
   context: StepContext,
   checks: ReadonlyArray<Check>,
@@ -195,6 +242,10 @@ export const captureStepState = Effect.fnUntraced(function* (
   const checkedFields = checks.flatMap((check) =>
     check._tag === "stepField" ? [check.fieldId] : [],
   );
+  for (const fieldId of checkedFields) {
+    const field = expectedStepField(context, fieldId);
+    if (field?.type === "records") keysByCollection.set(field.collectionId, new Set());
+  }
   const isCheckedField = (path: string) =>
     checkedFields.some((field) => isWithinField(path, field));
   const reopened = {

@@ -176,14 +176,26 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     memberUserIds: [userId],
     isPublished: true,
   });
-  for (const [key, name] of [
-    ["sample_bolts", "Zinc bolts"],
-    ["sample_nuts", "Zinc nuts"],
-  ])
-    await rpc(page, "collections.saveRecord", {
-      collectionId,
-      values: { article_key: key, article_name: name },
-    });
+  const image = await page.request.post(
+    "/api/attachments?type=image&name=nuts.png&mimeType=image%2Fpng",
+    {
+      headers: { "content-type": "image/png" },
+      data: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRuoAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    },
+  );
+  await expect(image).toBeOK();
+  const { attachmentId } = (await image.json()) as { attachmentId: string };
+  await rpc(page, "collections.saveRecord", {
+    collectionId,
+    values: { article_key: "sample_bolts", article_name: "Zinc bolts" },
+  });
+  await rpc(page, "collections.saveRecord", {
+    collectionId,
+    values: { article_key: "sample_nuts", article_name: "Zinc nuts", article_image: attachmentId },
+  });
   const stepDefinitionId = "intake";
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Quote workflow",
@@ -253,7 +265,7 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await rpc(page, "workflows.setStepField", {
     stepId,
     fieldKey: "articles",
-    value: ["sample_bolts"],
+    value: ["sample_bolts", "sample_nuts"],
   });
   await rpc(page, "workflows.setStepField", {
     stepId,
@@ -305,21 +317,21 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(article).toHaveValue("Zinc bolts");
   await expect(article).toBeDisabled();
   await record.getByRole("button", { name: "Close", exact: true }).click();
-  await page.getByRole("button", { name: "Link record", exact: true }).click();
-  await page
-    .getByRole("table", { name: "Records to link" })
-    .getByRole("row", { name: "Record sample_nuts", exact: true })
-    .click();
   await expect(articles.getByText("Zinc nuts", { exact: true })).toBeVisible();
   await articles.getByRole("button", { name: "Unlink record sample_bolts" }).click();
   await expect(articles.getByText("Zinc bolts", { exact: true })).toHaveCount(0);
-  await page.getByRole("switch", { name: "Require an image in Photo for each record" }).click();
+  await page.getByRole("button", { name: "Link record", exact: true }).click();
+  await page
+    .getByRole("table", { name: "Records to link" })
+    .getByRole("row", { name: "Record sample_bolts", exact: true })
+    .click();
+  await expect(articles.getByText("Zinc bolts", { exact: true })).toBeVisible();
   const liveStep = await rpc<{ step: { values: Record<string, unknown> } }>(
     page,
     "workflows.getStep",
     { stepId },
   );
-  expect(liveStep.step.values.articles).toEqual(["sample_bolts"]);
+  expect(liveStep.step.values.articles).toEqual(["sample_bolts", "sample_nuts"]);
   await page.getByRole("spinbutton", { name: "Unit price" }).fill("40");
   await page.getByLabel("Name", { exact: true }).fill("Recorded quote");
   await page.getByLabel("Result description").fill("Check the net unit price and quote items.");
@@ -329,7 +341,8 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(page.getByText("40", { exact: true })).toBeVisible();
   await expect(page.getByText(/Steel bolts/)).toBeVisible();
   await expect(page.getByText(/Polished/)).toBeVisible();
-  await expect(page.getByText('["sample_nuts"]', { exact: true })).toBeVisible();
+  await expect(page.getByText('["sample_nuts","sample_bolts"]', { exact: true })).toBeVisible();
   await expect(page.getByText("Photo · sample_nuts", { exact: true })).toBeVisible();
   await expect(page.getByText('"At least one image"', { exact: true })).toBeVisible();
+  await expect(page.getByText("Photo · sample_bolts", { exact: true })).toHaveCount(0);
 });

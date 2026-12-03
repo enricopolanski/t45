@@ -31,7 +31,6 @@ export const it = {
   "Object or list": "Oggetto o elenco",
   "Recorded input": "Input registrato",
   "Remove output field": "Rimuovi il campo di output",
-  "Require an image in {0} for each record": "Richiedi un’immagine in {0} per ogni record",
   "Replays use the recorded input and a copy of the current ticket. Checked step fields start empty.":
     "La ripetizione usa l’input registrato e una copia del ticket corrente. I campi verificati del passaggio partono vuoti.",
   "Result description": "Descrizione del risultato",

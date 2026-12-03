@@ -9,8 +9,6 @@ import {
   isReady,
   Refused,
 } from "@t45/contracts/models/Benchmark";
-import { recordKeys } from "@t45/contracts/models/Field";
-import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import { runModel } from "@t45/contracts/models/Provider";
 import {
   RUN_REPORTING_CAPABILITY_ID,
@@ -31,10 +29,10 @@ import { SkillRepository } from "../agents/SkillRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
-import { CollectionRepository } from "../collections/CollectionRepository.ts";
 import {
   attachmentInputs,
   captureFiles,
+  captureRecordImageChecks,
   captureStepState,
   expectedStepField,
   getStepOutputs,
@@ -185,12 +183,8 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
               ? yield* loadStepContext(trigger.automationId, trigger.stepId)
               : undefined;
           const checks: Array<Check> = [];
-          for (const { source, fieldId, expected, requireRecordImages } of outputs) {
+          for (const { source, fieldId, expected } of outputs) {
             if (source === "answer") {
-              if (requireRecordImages)
-                return yield* refuse(
-                  "Choose a workflow field with linked records to check images.",
-                );
               checks.push({
                 _tag: "answerField",
                 label: fieldId.slice(0, 200).trim(),
@@ -211,28 +205,8 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
               ticketId: context.ticket.id,
               stepId: context.step.id,
             });
-            if (requireRecordImages) {
-              if (field.type !== "records")
-                return yield* refuse(
-                  "Choose a workflow field with linked records to check images.",
-                );
-              const keys = recordKeys(expected);
-              if (keys.length === 0)
-                return yield* refuse("Link at least one expected record to check images.");
-              const collection = yield* (yield* CollectionRepository).get(field.collectionId);
-              const image =
-                collection === null ? undefined : resolveRecordDisplay(collection).image;
-              if (image === undefined)
-                return yield* refuse("The linked collection has no image field to check.");
-              for (const recordKey of keys)
-                checks.push({
-                  _tag: "recordImage",
-                  label: `${image.label} · ${recordKey}`.slice(0, 200).trim(),
-                  collectionId: field.collectionId,
-                  recordKey,
-                  fieldId: image.id,
-                });
-            }
+            if (field.type === "records")
+              checks.push(...(yield* captureRecordImageChecks(field.collectionId, expected)));
           }
           const payload =
             source._tag === "adHoc"
