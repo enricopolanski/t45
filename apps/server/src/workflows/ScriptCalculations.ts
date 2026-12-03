@@ -263,6 +263,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
             ? {}
             : {
                 proposalId: proposal.id,
+                ...(proposal.score === undefined ? {} : { score: proposal.score }),
                 proposalFilters: filters.flatMap(({ driftSummary, items }) => {
                   const item = items.find(({ proposalId }) => proposalId === proposal.id);
                   return item === undefined ? [] : [{ summary: driftSummary, reason: item.reason }];
