@@ -197,6 +197,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
   const triggerItems = [
     { value: "on_demand", label: t("On demand") },
     { value: "step_entry", label: t("On step entry") },
+    { value: "entry_automations_finished", label: t("When the step-entry automations finish") },
     { value: "mention", label: t("When a comment mentions it") },
   ] as const;
   const renderAutomations = (step: StepDefinition, stepPath: string) =>

@@ -723,7 +723,10 @@ const make = Effect.gen(function* () {
     if (Option.isNone(loaded)) return;
     const { work, step } = loaded.value;
     // A run someone stopped hands nothing on; the assignee hears once its last phase ends.
-    if (actorId === null && (yield* startNextPhase(chatId, origin, work, step))) return;
+    if (actorId === null) {
+      if (yield* startNextPhase(chatId, origin, work, step)) return;
+      yield* startFinishedAutomations(work, step, origin.trigger.automationId);
+    }
     yield* notify({
       kind: "automation_ended",
       to: step.assignee,
@@ -859,15 +862,19 @@ const make = Effect.gen(function* () {
     );
   });
   /**
-   * Starts the automations the project runs when a ticket enters the step, using each agent's own
-   * access. Each that can't start leaves the step entered and keeps why on the step; it runs
-   * in the same transaction as the entry, so the step's runs start once, with it.
+   * Starts the automations the project runs on the step for `trigger`, using each agent's own
+   * access, and returns why each that couldn't start didn't. It runs in the same transaction as
+   * what triggers it, so the runs start once.
    */
-  const startEntryAutomations = Effect.fnUntraced(function* (work: Work, step: Step) {
+  const startTriggeredAutomations = Effect.fnUntraced(function* (
+    work: Work,
+    step: Step,
+    trigger: "step_entry" | "entry_automations_finished",
+  ) {
     const at = yield* DateTime.now;
     const skipped = yield* Effect.forEach(
       definitionOf(work, step).automationIds.filter(
-        (id) => automationTriggerOf(work.project, step.stepDefinitionId, id) === "step_entry",
+        (id) => automationTriggerOf(work.project, step.stepDefinitionId, id) === trigger,
       ),
       (automationId) =>
         Effect.gen(function* () {
@@ -897,8 +904,43 @@ const make = Effect.gen(function* () {
           Effect.map((reason) => (reason === null ? null : { automationId, reason, at })),
         ),
     );
-    const skippedAutomations = skipped.filter((entry) => entry !== null);
+    return skipped.filter((entry) => entry !== null);
+  });
+  /**
+   * Starts the automations the project runs when a ticket enters the step. Each that can't start
+   * leaves the step entered and keeps why on the step.
+   */
+  const startEntryAutomations = Effect.fnUntraced(function* (work: Work, step: Step) {
+    const skippedAutomations = yield* startTriggeredAutomations(work, step, "step_entry");
     if (skippedAutomations.length > 0) putStep(work, { ...step, skippedAutomations });
+  });
+  /**
+   * Once the last of the step's entry automations ends, each one's latest run having ended well,
+   * starts the automations the project runs when they finish.
+   */
+  const startFinishedAutomations = Effect.fnUntraced(function* (
+    work: Work,
+    step: Step,
+    ended: AutomationId,
+  ) {
+    const isEntry = (id: AutomationId) =>
+      automationTriggerOf(work.project, step.stepDefinitionId, id) === "step_entry";
+    if (step.status.type !== "working" || !isEntry(ended)) return;
+    const runs = yield* stepRuns(work, step);
+    if (runs.some((run) => run.status === "running")) return;
+    const isEveryEntryDone = definitionOf(work, step)
+      .automationIds.filter(isEntry)
+      .every(
+        (id) => runs.findLast((run) => run.trigger.automationId === id)?.status === "completed",
+      );
+    if (!isEveryEntryDone) return;
+    const skipped = yield* startTriggeredAutomations(work, step, "entry_automations_finished");
+    if (skipped.length === 0) return;
+    putStep(work, {
+      ...step,
+      skippedAutomations: [...(step.skippedAutomations ?? []), ...skipped],
+    });
+    yield* save(work);
   });
   /** Starts the entry automations of the step and of the sub-steps entered with it, parents first. */
   const startEnteredAutomations = (work: Work, step: Step) =>

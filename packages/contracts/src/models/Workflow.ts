@@ -268,9 +268,15 @@ export const isPreviousStep = (
 
 /**
  * What starts an automation attached to a step: a member on demand, or also each ticket entering
- * the step, or a person's comment on the step that mentions it as `@` and its title.
+ * the step, the step's entry automations all finishing well, or a person's comment on the step
+ * that mentions it as `@` and its title.
  */
-export const AutomationTrigger = Schema.Literals(["on_demand", "step_entry", "mention"]);
+export const AutomationTrigger = Schema.Literals([
+  "on_demand",
+  "step_entry",
+  "entry_automations_finished",
+  "mention",
+]);
 export type AutomationTrigger = typeof AutomationTrigger.Type;
 
 /** Whether a comment mentions the automation titled `title`: `@` and the title, in any case. */
