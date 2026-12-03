@@ -47,6 +47,8 @@ const Metric = Schema.Struct({
 const Line = Schema.Struct({
   text: Schema.String,
   link: Schema.optionalKey(Schema.String),
+  /** The candidate a table row's line names: the row gets the candidate's details and removal. */
+  recordKey: Schema.optionalKey(Schema.String),
 });
 const Card = Schema.Struct({
   label: Schema.String,

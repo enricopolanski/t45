@@ -1362,7 +1362,9 @@ export const de = {
   "{0} effort": "Aufwand für {0}",
   Restore: "Wiederherstellen",
   Removed: "Entfernt",
-  "{0}: {1} of {2} compared": "{0}: {1} von {2} im Vergleich",
+  "Details of {0}": "Details zu {0}",
+  "Restore {0}": "{0} wiederherstellen",
+  "Why it fits · Fit {0}%": "Was dafür spricht · {0} % Übereinstimmung",
   "changed which candidates are compared": "hat geändert, welche Kandidaten verglichen werden",
 } as const;
 

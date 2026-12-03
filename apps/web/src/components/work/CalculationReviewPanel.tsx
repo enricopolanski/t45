@@ -20,6 +20,7 @@ import { Field } from "../ui/field";
 import { Input } from "../ui/input";
 import { CalculationItems, formatMetric } from "./CalculationItems";
 import { CardFold } from "./CardFold";
+import { useCandidates } from "./ItemCandidates";
 import { formatStepResultValue } from "./formatStepResultValue";
 
 function LineText({ text, link }: CalculationCard["lines"][number]) {
@@ -39,6 +40,13 @@ function CardLines({ lines }: { readonly lines: CalculationCard["lines"] }) {
 }
 
 function ResultTable({ table }: { readonly table: CalculationTable }) {
+  const t = useTranslation();
+  const candidates = useCandidates();
+  const recordKeyOf = (row: CalculationTable["rows"][number]) =>
+    row.find(({ recordKey }) => recordKey !== undefined)?.recordKey;
+  const hasActions =
+    candidates !== null && table.rows.some((row) => recordKeyOf(row) !== undefined);
+  const removed = hasActions ? candidates.removed : [];
   return (
     <div className="min-w-0 overflow-x-auto">
       <table aria-label={table.label} className="w-full text-sm">
@@ -49,16 +57,37 @@ function ResultTable({ table }: { readonly table: CalculationTable }) {
                 {column}
               </th>
             ))}
+            {hasActions ? (
+              <th scope="col">
+                <span className="sr-only">{t("Actions")}</span>
+              </th>
+            ) : null}
           </tr>
         </thead>
         <tbody>
-          {table.rows.map((row) => (
-            <tr key={JSON.stringify(row)} className="border-b last:border-0">
-              {row.map((cell, index) => (
-                <td key={index} className="break-words px-2 py-1.5 tabular-nums">
-                  <LineText {...cell} />
-                </td>
-              ))}
+          {table.rows.map((row) => {
+            const recordKey = recordKeyOf(row);
+            return (
+              <tr key={JSON.stringify(row)} className="border-b last:border-0">
+                {row.map((cell, index) => (
+                  <td key={index} className="break-words px-2 py-1.5 tabular-nums">
+                    <LineText {...cell} />
+                  </td>
+                ))}
+                {hasActions ? (
+                  <td className="px-2 py-1">
+                    {recordKey === undefined ? null : candidates.actionsOf(recordKey)}
+                  </td>
+                ) : null}
+              </tr>
+            );
+          })}
+          {removed.map(({ recordKey, label }) => (
+            <tr key={recordKey} className="border-b text-muted-foreground last:border-0">
+              <td colSpan={table.columns.length} className="px-2 py-1.5">
+                <span className="line-through">{label}</span> · {t("Removed")}
+              </td>
+              <td className="px-2 py-1">{candidates?.actionsOf(recordKey)}</td>
             </tr>
           ))}
         </tbody>
