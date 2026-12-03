@@ -584,13 +584,6 @@ export function CalculationItems({
       ) : (
         <div className="flex flex-col gap-3">
           <ItemList items={list} picked={item.key} onPick={setPicked} />
-          <ItemCandidates
-            key={`candidates-${item.key}`}
-            view={view}
-            itemKey={item.key}
-            isEditable={isEditable}
-            onChanged={onChanged}
-          />
           <ItemForm
             key={item.key}
             stepId={view.step.id}
@@ -604,13 +597,23 @@ export function CalculationItems({
             meter={result.sections.find((section) => section.key === item.key)?.meter}
             revision={result.revision}
             isPending={result.isPending}
-            results={result.sections
-              .filter((section) => section.key === item.key)
-              .map((section) => (
-                <div key={section.key} className="flex flex-col gap-4">
-                  {renderSectionContent(section)}
-                </div>
-              ))}
+            results={
+              <ItemCandidates
+                key={`candidates-${item.key}`}
+                view={view}
+                itemKey={item.key}
+                isEditable={isEditable}
+                onChanged={onChanged}
+              >
+                {result.sections
+                  .filter((section) => section.key === item.key)
+                  .map((section) => (
+                    <div key={section.key} className="flex flex-col gap-4">
+                      {renderSectionContent(section)}
+                    </div>
+                  ))}
+              </ItemCandidates>
+            }
           />
         </div>
       )}

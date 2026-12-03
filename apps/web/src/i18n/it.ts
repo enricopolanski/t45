@@ -1365,6 +1365,8 @@ export const it = {
   "{0} effort": "Impegno per {0}",
   Restore: "Ripristina",
   Removed: "Rimosso",
-  "{0}: {1} of {2} compared": "{0}: {1} di {2} a confronto",
+  "Details of {0}": "Dettagli di {0}",
+  "Restore {0}": "Ripristina {0}",
+  "Why it fits · Fit {0}%": "Perché è adatto · Corrispondenza {0}%",
   "changed which candidates are compared": "ha cambiato quali candidati vengono confrontati",
 } satisfies Record<Message, string>;

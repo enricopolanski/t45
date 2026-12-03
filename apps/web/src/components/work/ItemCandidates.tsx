@@ -1,14 +1,12 @@
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { StepView } from "@t45/contracts/resources/Workflows";
-import { useState } from "react";
+import { EyeIcon, Undo2Icon, XIcon } from "lucide-react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import { useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
-import { cn } from "../../lib/utils";
 import { api } from "../../rpc/api";
-import { listImageUrls } from "../collections/RecordDisplay";
 import { formatRecordValue } from "../collections/Records";
-import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
@@ -19,20 +17,31 @@ type CandidateInput = NonNullable<
 >["candidateInputs"][number];
 type Candidate = CandidateInput["candidates"][number];
 
+/** What a calculation's tables show of one record's candidates: their row actions, and the removed. */
+type Candidates = {
+  readonly actionsOf: (recordKey: string) => ReactNode;
+  readonly removed: ReadonlyArray<{ readonly recordKey: string; readonly label: string }>;
+};
+const CandidatesContext = createContext<Candidates | null>(null);
+export const useCandidates = () => useContext(CandidatesContext);
+
 /**
- * The candidates an earlier step passed on for one record, each with why it was proposed: people
- * remove the ones that don't compare, and the calculation leaves them out for this record.
+ * The candidates an earlier step passed on for one record, for the calculation's tables to show
+ * in the rows that name them: people remove the ones that don't compare, and the calculation
+ * leaves them out for this record.
  */
 export function ItemCandidates({
   view,
   itemKey,
   isEditable,
   onChanged,
+  children,
 }: {
   readonly view: StepView;
   readonly itemKey: string;
   readonly isEditable: boolean;
   readonly onChanged: () => void;
+  readonly children: ReactNode;
 }) {
   const t = useTranslation();
   const [opened, setOpened] = useState<{
@@ -41,14 +50,21 @@ export function ItemCandidates({
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const groups = (view.calculatedReview?.items?.candidateInputs ?? []).flatMap((input) => {
+  const entries = (view.calculatedReview?.items?.candidateInputs ?? []).flatMap((input) => {
     const field = view.inputs.find(({ key }) => key === input.fieldKey);
-    const candidates = input.candidates
+    if (field === undefined) return [];
+    const display = field.collection ? resolveRecordDisplay(field.collection) : undefined;
+    return input.candidates
       .filter(({ sourceRecordKeys }) => sourceRecordKeys.includes(itemKey))
-      .toSorted((one, other) => (other.proposal?.score ?? -1) - (one.proposal?.score ?? -1));
-    return field === undefined || candidates.length === 0 ? [] : [{ input, field, candidates }];
+      .map((candidate) => {
+        const record = field.records.find(({ key }) => key === candidate.recordKey);
+        const title = display?.title;
+        const label =
+          (record && title && formatRecordValue(title, record.values[title.id], record.files)) ||
+          candidate.recordKey;
+        return { input, candidate, label, isRemoved: candidate.removedFrom.includes(itemKey) };
+      });
   });
-  if (groups.length === 0) return null;
   const setRemoved = (recordKey: string, isRemoved: boolean) => {
     setIsBusy(true);
     setError(null);
@@ -61,93 +77,46 @@ export function ItemCandidates({
       .then(onChanged, (cause: unknown) => setError(describeFailure(cause)))
       .finally(() => setIsBusy(false));
   };
+  const actionsOf = (recordKey: string) => {
+    const entry = entries.find(({ candidate }) => candidate.recordKey === recordKey);
+    if (entry === undefined) return null;
+    const { input, candidate, label, isRemoved } = entry;
+    return (
+      <div className="flex items-center justify-end gap-1">
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label={t("Details of {0}", label)}
+          title={t("Details")}
+          onClick={() => setOpened({ input, candidate })}
+        >
+          <EyeIcon />
+        </Button>
+        {isEditable ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            disabled={isBusy}
+            aria-label={isRemoved ? t("Restore {0}", label) : t("Remove {0}", label)}
+            title={isRemoved ? t("Restore") : t("Remove")}
+            onClick={() => setRemoved(recordKey, !isRemoved)}
+          >
+            {isRemoved ? <Undo2Icon /> : <XIcon />}
+          </Button>
+        ) : null}
+      </div>
+    );
+  };
+  const removed = entries
+    .filter(({ isRemoved }) => isRemoved)
+    .map(({ candidate, label }) => ({ recordKey: candidate.recordKey, label }));
   const openedField = opened && view.inputs.find(({ key }) => key === opened.input.fieldKey);
   const openedRecord = openedField?.records.find(({ key }) => key === opened?.candidate.recordKey);
   return (
-    <>
-      {groups.map(({ input, field, candidates }) => {
-        const display = field.collection ? resolveRecordDisplay(field.collection) : undefined;
-        const kept = candidates.filter(({ removedFrom }) => !removedFrom.includes(itemKey));
-        return (
-          <section
-            key={`${input.sourceStepId}.${input.fieldKey}`}
-            aria-label={field.label}
-            className="flex flex-col gap-2"
-          >
-            <h3 className="text-sm font-semibold">
-              {t("{0}: {1} of {2} compared", field.label, kept.length, candidates.length)}
-            </h3>
-            <ul className="overflow-hidden rounded-xl border">
-              {candidates.map((candidate) => {
-                const record = field.records.find(({ key }) => key === candidate.recordKey);
-                const title = display?.title;
-                const label =
-                  (record &&
-                    title &&
-                    formatRecordValue(title, record.values[title.id], record.files)) ||
-                  candidate.recordKey;
-                const image = record && display ? listImageUrls(display, record)[0] : undefined;
-                const isRemoved = candidate.removedFrom.includes(itemKey);
-                return (
-                  <li
-                    key={candidate.recordKey}
-                    className={cn(
-                      "grid grid-cols-[4rem_minmax(0,1fr)_auto] items-center gap-4 border-t px-4 py-3 text-sm first:border-t-0",
-                      isRemoved && "bg-muted/40 text-muted-foreground",
-                    )}
-                  >
-                    <div
-                      aria-hidden
-                      className="flex size-16 items-center justify-center overflow-hidden rounded-lg border bg-muted"
-                    >
-                      {image === undefined ? null : (
-                        <img src={image} alt="" className="size-full bg-white object-contain" />
-                      )}
-                    </div>
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <span
-                        className={cn("font-semibold wrap-anywhere", isRemoved && "line-through")}
-                      >
-                        {label}
-                      </span>
-                      <span className="flex flex-wrap items-center gap-2 text-xs">
-                        {candidate.proposal?.score === undefined ? null : (
-                          <Badge variant="success">{t("Fit {0}%", candidate.proposal.score)}</Badge>
-                        )}
-                        {isRemoved ? <span>{t("Removed")}</span> : null}
-                      </span>
-                      {candidate.proposal ? (
-                        <span className="line-clamp-2">{candidate.proposal.whyYes}</span>
-                      ) : null}
-                    </div>
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setOpened({ input, candidate })}
-                      >
-                        {t("Details")}
-                      </Button>
-                      {isEditable ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={isRemoved ? "outline" : "destructive"}
-                          disabled={isBusy}
-                          onClick={() => setRemoved(candidate.recordKey, !isRemoved)}
-                        >
-                          {isRemoved ? t("Restore") : t("Remove")}
-                        </Button>
-                      ) : null}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        );
-      })}
+    <CandidatesContext.Provider value={entries.length === 0 ? null : { actionsOf, removed }}>
+      {children}
       {error && <ErrorText text={error} />}
       <Dialog open={opened !== null} onOpenChange={(isOpen) => !isOpen && setOpened(null)}>
         <DialogPopup aria-label={t("Details")} className="sm:max-w-7xl">
@@ -168,7 +137,11 @@ export function ItemCandidates({
                 />
                 {opened.candidate.proposal ? (
                   <section className="flex flex-col gap-1 rounded-lg border p-3 text-sm">
-                    <h4 className="font-medium">{t("Why it fits")}</h4>
+                    <h4 className="font-medium">
+                      {opened.candidate.proposal.score === undefined
+                        ? t("Why it fits")
+                        : t("Why it fits · Fit {0}%", opened.candidate.proposal.score)}
+                    </h4>
                     <p className="whitespace-pre-wrap wrap-anywhere">
                       {opened.candidate.proposal.whyYes}
                     </p>
@@ -185,6 +158,6 @@ export function ItemCandidates({
           </DialogPanel>
         </DialogPopup>
       </Dialog>
-    </>
+    </CandidatesContext.Provider>
   );
 }
