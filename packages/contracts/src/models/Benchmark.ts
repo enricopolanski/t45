@@ -1,20 +1,34 @@
+import { Session } from "@opencode/schema/session";
 import * as Schema from "effect/Schema";
 
 import { AttachmentId, ChatContextId } from "./Attachment.ts";
 import { AutomationId } from "./Automation.ts";
 import { ChatId } from "./Chat.ts";
 import {
-  type Field,
+  defaultValues,
+  Field,
   FieldValues,
   GroupField,
   groupRows,
   isSecretField,
+  recordKeys,
   resolveFieldPath,
 } from "./Field.ts";
 import { resolveRecordDisplay } from "./Layout.ts";
 import { NonNegativeInt, Title, StringId, TrimmedNonEmptyString } from "./primitives.ts";
 import { Collection, CollectionRecord } from "./Collection.ts";
-import { Project, Ticket, Workflow, WorkflowVersion } from "./Workflow.ts";
+import {
+  findStep,
+  ownFields,
+  Project,
+  Step,
+  stepInputFields,
+  stepInTicket,
+  Ticket,
+  topLevelStep,
+  Workflow,
+  WorkflowVersion,
+} from "./Workflow.ts";
 import { AttachmentUploadInput } from "../resources/Attachments.ts";
 
 const Criterion = Schema.Struct({ id: StringId, instruction: TrimmedNonEmptyString });
@@ -129,6 +143,58 @@ export const BenchmarkCase = Schema.Struct({
 });
 export type BenchmarkCase = typeof BenchmarkCase.Type;
 
+/** Enters the recorded step anew in the isolated ticket. IDs remain stable for prompts and checks. */
+export function createReplayTicket(ticket: Ticket, version: WorkflowVersion, stepId: string) {
+  const source = stepInTicket(ticket, stepId);
+  if (source === null) return null;
+  const sourceDefinition = findStep(version.steps, source.stepDefinitionId)?.step;
+  if (sourceDefinition === undefined) return null;
+  const referencedInputs = stepInputFields(version.steps, ticket, sourceDefinition);
+  const root = topLevelStep(ticket, source);
+  const first = ticket.steps.indexOf(root);
+  const last = ticket.steps.findIndex((step, index) => index > first && step.parentStepId === null);
+  const steps = ticket.steps.slice(0, first);
+  for (const step of ticket.steps.slice(first, last === -1 ? undefined : last)) {
+    const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+    if (definition === undefined) return null;
+    const inputs = [
+      ...definition.providedInputs.map(({ field }) => field),
+      ...referencedInputs.flatMap(({ source, field }) => (source.id === step.id ? [field] : [])),
+    ];
+    const values = Object.fromEntries(
+      Object.entries(step.values).filter(
+        ([path]) => typeof resolveFieldPath(inputs, path) !== "string",
+      ),
+    );
+    steps.push(
+      Step.make({
+        id: step.id,
+        stepDefinitionId: step.stepDefinitionId,
+        parentStepId: step.parentStepId,
+        assignee: step.assignee,
+        status: { type: "working", at: step.status.at },
+        values: { ...defaultValues(ownFields(definition)), ...values },
+      }),
+    );
+  }
+  return { ...ticket, status: { type: "open" }, steps } satisfies Ticket;
+}
+
+export function getReplayRecordKeys(ticket: Ticket, version: WorkflowVersion) {
+  const keysByCollection = new Map<string, Set<string>>();
+  for (const step of ticket.steps) {
+    const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+    if (definition === undefined) continue;
+    for (const field of ownFields(definition)) {
+      if (field.type !== "records") continue;
+      const keys = keysByCollection.get(field.collectionId) ?? new Set<string>();
+      for (const key of recordKeys(step.values[field.id])) keys.add(key);
+      keysByCollection.set(field.collectionId, keys);
+    }
+  }
+  return keysByCollection;
+}
+
 export const BenchmarkTask = Schema.Struct({
   id: StringId,
   /** Previous drafts can have a title without a target agent. */
@@ -153,12 +219,21 @@ export const ResultCheck = Schema.Struct({
   label: Schema.String,
   isCorrect: Schema.Boolean,
   detail: Schema.String,
+  comparison: Schema.optionalKey(
+    Schema.Struct({
+      expected: Schema.optionalKey(Schema.Json),
+      actual: Schema.optionalKey(Schema.Json),
+      field: Schema.optionalKey(Field),
+      fields: Schema.optionalKey(Schema.Array(Field)),
+    }),
+  ),
 });
 export const Measurement = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   cost: Schema.Number,
   elapsedMs: Schema.Number,
   failure: Schema.NullOr(Schema.String),
+  rootSessionId: Schema.optionalKey(Session.ID),
 });
 export const Attempt = Schema.Struct({
   caseId: StringId,
@@ -180,6 +255,7 @@ export const BenchmarkRun = Schema.Struct({
   startedAt: Schema.DateTimeUtcFromString,
   status: Schema.Literals(["running", "completed", "interrupted"]),
   caseCount: Schema.Number,
+  caseIds: Schema.optionalKey(Schema.UniqueArray(StringId)),
   agents: Schema.Array(Schema.Struct({ id: StringId, name: Schema.String })),
   models: Schema.Array(Schema.String),
   attempts: Schema.Array(Attempt),
