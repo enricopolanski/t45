@@ -1,20 +1,17 @@
 // @effect-diagnostics nodeBuiltinImport:off - File tools exist only where there is a working folder.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import type { Collection } from "@t45/contracts/models/Collection";
 import { FieldValues, fileKeys } from "@t45/contracts/models/Field";
-import { AttachmentUploadResult } from "@t45/contracts/resources/Attachments";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { makeOperations, refuse, type ToolEnvironment, type ToolProgram } from "../tool-host.ts";
+import { makeUploadFile, resolveInWorkingFolder } from "./working-files.ts";
 
 export const collectionTools = (environment: ToolEnvironment): ToolProgram => {
-  const { apiHeaders, apiUrl, callOperation, rpcTool } = makeOperations(environment);
-  const fetch = environment.fetch;
+  const { callOperation, rpcTool } = makeOperations(environment);
   const UploadInput = Schema.Struct({ path: Schema.String });
   const decodeUpload = Schema.decodeUnknownSync(UploadInput);
-  const decodeUploadResult = Schema.decodeUnknownSync(AttachmentUploadResult);
   const document = Schema.toJsonSchemaDocument(UploadInput);
 
   const ImportInput = Schema.Struct({
@@ -30,33 +27,7 @@ export const collectionTools = (environment: ToolEnvironment): ToolProgram => {
   /** How many refused lines an import names; the rest are only counted. */
   const NAMED_REFUSALS = 10;
 
-  const resolveInWorkingFolder = async (path: string) => {
-    const file = await NodeFSP.realpath(NodePath.resolve(path));
-    const root = await NodeFSP.realpath(process.cwd());
-    if (!file.startsWith(`${root}${NodePath.sep}`))
-      refuse("The file must be in your working folder.");
-    return file;
-  };
-
-  /** Uploads a file of the working folder as an attachment, answering its id. */
-  const uploadFile = async (path: string) => {
-    const file = await resolveInWorkingFolder(path);
-    const stat = await NodeFSP.stat(file);
-    if (!stat.isFile() || stat.size === 0 || stat.size > ATTACHMENT_MAX_FILE_BYTES)
-      refuse(`Upload a file of at most ${ATTACHMENT_MAX_FILE_BYTES / 1024 / 1024} MB.`);
-    const params = new URLSearchParams({
-      type: "file",
-      name: NodePath.basename(file),
-      mimeType: "application/octet-stream",
-    });
-    const response = await fetch(apiUrl(`/api/attachments?${params}`), {
-      method: "POST",
-      headers: apiHeaders,
-      body: await NodeFSP.readFile(file),
-    });
-    if (!response.ok) refuse(await response.text());
-    return decodeUploadResult(await response.json()).attachmentId;
-  };
+  const uploadFile = makeUploadFile(environment);
 
   /** Whether `path` names a file of the working folder rather than an uploaded file's id. */
   const isWorkingFile = (path: string) =>

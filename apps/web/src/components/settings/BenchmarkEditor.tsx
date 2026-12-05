@@ -1,10 +1,11 @@
+import type { BenchmarkAutomation } from "@t45/contracts/models/Benchmark";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
 import { api, type ApiSuccess } from "../../rpc/api";
-import { apiQuery, useApiQuery } from "../../state/rpc";
+import { apiQuery, apiWatch, useApiQuery } from "../../state/rpc";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
@@ -13,7 +14,25 @@ import { BackLink } from "../work/WorkFrame";
 import { PageContent } from "../PageContent";
 
 export const benchmarkInventory = apiQuery("benchmarks.inventory")(undefined);
+export const benchmarkRuns = apiWatch("benchmarks.watchRuns", { idleTtlMs: 0 })(undefined);
 export const benchmarksPath = "/settings/automations/benchmarks";
+
+/** An automation's phases in order, each with its agent. */
+export function AutomationPhases({ phases }: { readonly phases: BenchmarkAutomation["phases"] }) {
+  const t = useTranslation();
+  if (phases.length === 0) return null;
+  return (
+    <ol className="flex flex-col gap-0.5 text-xs font-normal text-muted-foreground">
+      {/* oxlint-disable react/no-array-index-key -- A phase is its position. */}
+      {phases.map(({ title, agentName }, index) => (
+        <li key={index} className="wrap-anywhere">
+          {[t("Phase {0}", index + 1), title, agentName].filter(Boolean).join(" · ")}
+        </li>
+      ))}
+      {/* oxlint-enable react/no-array-index-key */}
+    </ol>
+  );
+}
 
 export function BenchmarkPage({
   title,
@@ -56,6 +75,7 @@ export function BenchmarkEditor({ taskId }: { readonly taskId?: string }) {
           key={taskId}
           task={task}
           agents={inventory.data.agents}
+          automations={inventory.data.automations}
           onSaved={inventory.refresh}
         />
       )}
@@ -68,27 +88,48 @@ type Inventory = ApiSuccess<"benchmarks.inventory">;
 function BenchmarkForm({
   task,
   agents,
+  automations,
   onSaved,
 }: {
   readonly task: Inventory["tasks"][number] | undefined;
   readonly agents: Inventory["agents"];
+  readonly automations: Inventory["automations"];
   readonly onSaved: () => void;
 }) {
   const t = useTranslation();
   const navigate = useNavigate();
-  const [agentId, setAgentId] = useState(task?.agentId ?? null);
+  const [targetValue, setTargetValue] = useState(
+    task?.automationId != null
+      ? `automation:${task.automationId}`
+      : task?.agentId != null
+        ? `agent:${task.agentId}`
+        : null,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const options = agents.map(({ id, name }) => ({ value: id, label: name }));
-  const hasAvailableTarget = agents.some(({ id }) => id === agentId);
-  const canSave = !busy && hasAvailableTarget;
+  const options = [
+    ...agents.map(({ id, name }) => ({ value: `agent:${id}`, label: name })),
+    ...automations.map(({ id, title }) => ({
+      value: `automation:${id}`,
+      label: `${title} · ${t("Automation")}`,
+    })),
+  ];
+  const agent = agents.find(({ id }) => `agent:${id}` === targetValue);
+  const automation = automations.find(({ id }) => `automation:${id}` === targetValue);
+  const target =
+    automation !== undefined
+      ? { automationId: automation.id }
+      : agent !== undefined
+        ? { agentId: agent.id }
+        : null;
+  const canSave = !busy && target !== null;
   const save = async () => {
-    if (!canSave || agentId === null) return;
+    if (!canSave || target === null) return;
     setBusy(true);
     setError(null);
     try {
-      const taskId = task === undefined ? await api("benchmarks.create", { agentId }) : task.id;
-      if (task !== undefined) await api("benchmarks.update", { taskId, agentId });
+      const taskId = task === undefined ? await api("benchmarks.create", target) : task.id;
+      if (task !== undefined) await api("benchmarks.update", { taskId, ...target });
       onSaved();
       void navigate({ to: benchmarksPath, search: { taskId } });
     } catch (failure) {
@@ -106,15 +147,15 @@ function BenchmarkForm({
       }}
     >
       <Fieldset disabled={busy}>
-        <Field label={t("Target agent")}>
+        <Field label={t("Target agent or automation")}>
           <Select
             items={options}
-            value={agentId}
-            onValueChange={setAgentId}
+            value={targetValue}
+            onValueChange={setTargetValue}
             disabled={options.length === 0}
           >
             <SelectTrigger>
-              <SelectValue placeholder={t("Choose an agent")} />
+              <SelectValue placeholder={t("Choose an agent or automation")} />
             </SelectTrigger>
             <SelectPopup>
               {options.map(({ value, label }) => (
@@ -124,6 +165,12 @@ function BenchmarkForm({
               ))}
             </SelectPopup>
           </Select>
+          {automation !== undefined && <AutomationPhases phases={automation.phases} />}
+          <p className="text-xs text-muted-foreground">
+            {t(
+              "A benchmark compares like with like: an agent's compares agents on its cases, an automation's compares automations on its cases' step. Chained and parallel automations can't be benchmarked yet: an attempt starts one automation.",
+            )}
+          </p>
           {options.length === 0 && (
             <Link to="/settings/agents" className="w-fit text-sm text-primary hover:underline">
               {t("Create an agent first")}

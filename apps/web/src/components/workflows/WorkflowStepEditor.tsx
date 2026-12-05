@@ -4,7 +4,7 @@ import { getScriptOutputFields, type CalculatorLabels } from "@t45/contracts/mod
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
 import type { DraftField, DraftStep, inputSourcesFor } from "./workflowLogic";
 import { XIcon } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 
 import { useApiQuery } from "../../state/rpc";
 import { collectionListQuery } from "../collections/collectionQueries";
@@ -31,6 +31,11 @@ import { GroupLayoutButton } from "./GroupLayout";
 import { RecordReviewSettings } from "./RecordReviewSettings";
 import { RecordTableColumnsEditor } from "./RecordTableColumnsEditor";
 import { blankStep, listEntries } from "./workflowLogic";
+
+// The chart editor and its layout load only once a step's editor opens.
+const StepFlowEditor = lazy(() =>
+  import("./flow/StepFlowEditor").then(({ StepFlowEditor }) => ({ default: StepFlowEditor })),
+);
 
 /** What a step holds, shown beside its title, e.g. "5 fields · 1 sub-step". */
 function stepSummary(step: DraftStep, t: Translate) {
@@ -519,6 +524,31 @@ export function WorkflowStepEditor({
                 "The step marks itself done and the ticket moves on as soon as its fields are complete and every record review is confirmed, by a person or an automation.",
               )}
             </p>
+          </div>
+          <hr />
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-muted-foreground">{t("Flow")}</span>
+              <p className="text-xs text-muted-foreground">
+                {t(
+                  "How work moves through the step: each path from the start to a stop or the end can become a benchmark case.",
+                )}
+              </p>
+            </div>
+            <Suspense fallback={<p className="text-xs text-muted-foreground">{t("Loading…")}</p>}>
+              <StepFlowEditor
+                key={step.id}
+                flow={step.flow}
+                automationIds={step.automationIds ?? []}
+                workflowId={workflow.id}
+                stepId={step.id}
+                onChange={(flow) => {
+                  const { flow: _, ...rest } = step;
+                  onChange(flow === undefined ? rest : { ...rest, flow });
+                }}
+                disabled={disabled}
+              />
+            </Suspense>
           </div>
           <hr />
           <div className="flex flex-col gap-2">

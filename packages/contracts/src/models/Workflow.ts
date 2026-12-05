@@ -31,6 +31,7 @@ import {
   StepCalculation,
   StepCalculator,
 } from "./StepCalculator.ts";
+import { StepFlow } from "./StepFlow.ts";
 
 /** A field of an earlier step that a step reads: the whole field, a group with all its rows. */
 export const StepInput = CalculatorInput;
@@ -61,6 +62,7 @@ export interface StepDefinitionEncoded {
   readonly automationIds?: ReadonlyArray<string>;
   readonly isDoneWhenApproved?: boolean;
   readonly calculator?: StepCalculator;
+  readonly flow?: typeof StepFlow.Encoded;
 }
 
 export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition")({
@@ -94,6 +96,8 @@ export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   calculator: Schema.optionalKey(StepCalculator),
+  /** How work flows through the step, as drawn for people and benchmarks. */
+  flow: Schema.optionalKey(StepFlow),
   isDoneWhenApproved: Schema.optionalKey(
     Schema.Boolean.annotate({
       description:
@@ -1329,6 +1333,11 @@ export const WorkflowEdit = Schema.Union([
     calculator: Schema.NullOr(StepCalculator),
   }),
   Schema.Struct({
+    type: Schema.Literal("set_step_flow"),
+    ...stepRef,
+    flow: Schema.NullOr(StepFlow),
+  }),
+  Schema.Struct({
     type: Schema.Literal("set_calculator_labels"),
     ...stepRef,
     labels: CalculatorLabels,
@@ -1450,6 +1459,14 @@ const applyWorkflowEdit = (steps: StepList, edit: WorkflowEdit): StepList | null
         return siblings.with(
           index,
           edit.calculator === null ? definition : { ...definition, calculator: edit.calculator },
+        );
+      });
+    case "set_step_flow":
+      return changeSiblings(steps, edit.stepId, (siblings, index) => {
+        const { flow: _, ...definition } = siblings[index]!;
+        return siblings.with(
+          index,
+          edit.flow === null ? definition : { ...definition, flow: edit.flow },
         );
       });
     case "set_calculator_labels":

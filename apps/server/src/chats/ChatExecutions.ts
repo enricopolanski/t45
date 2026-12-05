@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpMethod from "effect/http/HttpMethod";
+import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -56,6 +57,9 @@ const messageOf = (chatId: ChatId, { inputId, payload }: Posted) => ({
   text: PromptService.format(payload),
   metadata: encodeInputMetadata({ t45: payload }),
 });
+
+/** The report of an execution the runner dropped, being unreachable or stopping: no fault of the run. */
+export const RUNNER_LOST_REPORT = "Failed: the runner stopped before the run finished.";
 
 /** The only one running a chat's executions; a stop asks it to end the current one. */
 interface Owner {
@@ -422,12 +426,14 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
               cause,
             });
             // The last report says why, where a run shows what it is doing.
-            const failure = Cause.findErrorOption(cause);
+            const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
             yield* repository.appendReport(chat.id, {
               message:
-                failure._tag === "Some" && failure.value._tag === "ExecutionFailed"
-                  ? `Failed: ${failure.value.reason}`
-                  : "Failed: the run stopped unexpectedly. The server log has the details.",
+                failure?._tag === "ExecutionFailed"
+                  ? `Failed: ${failure.reason}`
+                  : failure?._tag === "RpcClientError"
+                    ? RUNNER_LOST_REPORT
+                    : "Failed: the run stopped unexpectedly. The server log has the details.",
               at: yield* DateTime.now,
             });
             yield* clearQuestions(chat.id);

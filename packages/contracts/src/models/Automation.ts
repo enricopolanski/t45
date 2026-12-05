@@ -1,4 +1,5 @@
 import * as DateTime from "effect/DateTime";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -63,6 +64,45 @@ export const Phase = Schema.Struct({
 });
 export type Phase = typeof Phase.Type;
 
+/** A phase's final answer, as the next phase of its automation reads it. */
+export const Handoff = Schema.Struct({
+  /** The automation's title. */
+  title: Title,
+  /** The phase that answered. */
+  phase: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  answer: TrimmedNonEmptyString,
+});
+export type Handoff = typeof Handoff.Type;
+
+/** What the next phase's input ends with. */
+export const formatHandoff = (handoff: Handoff) =>
+  `Phase ${handoff.phase} of the automation "${handoff.title}" ran on this step just before you, and answered:\n\n${handoff.answer}`;
+
+const decodeHandoff = Schema.decodeUnknownOption(Handoff);
+
+/**
+ * Parts a later phase's input into what precedes its handoff and the handoff it ends with, so the
+ * handoff can be replaced; an input that doesn't end with one stays whole.
+ */
+export const splitHandoff = (input: string) => {
+  const match =
+    /\n\nPhase (\d+) of the automation "([^\n]*)" ran on this step just before you, and answered:\n\n/u.exec(
+      input,
+    );
+  const before = match === null ? input : input.slice(0, match.index);
+  const handoff =
+    match === null
+      ? Option.none()
+      : decodeHandoff({
+          title: match[2],
+          phase: Number(match[1]),
+          answer: input.slice(match.index + match[0].length),
+        });
+  return Option.isSome(handoff) && `${before}\n\n${formatHandoff(handoff.value)}` === input
+    ? { input: before, handoff: handoff.value }
+    : { input, handoff: null };
+};
+
 export class Automation extends Schema.Opaque<Automation>()(
   Schema.Struct({
     id: AutomationId,
@@ -88,6 +128,36 @@ export class Automation extends Schema.Opaque<Automation>()(
     updatedAt: Schema.DateTimeUtcFromString,
   }),
 ) {}
+
+/** The automation's phases in order, starting with the one its own agent runs. */
+export const getPhases = (
+  automation: Pick<Automation, "agentId" | "firstPhaseTitle" | "nextPhases">,
+) => [
+  { title: automation.firstPhaseTitle, agentId: automation.agentId },
+  ...(automation.nextPhases ?? []),
+];
+
+/**
+ * Whether new settings keep all but the prompts of an automation's phases, as an agent changing an
+ * automation may: the same agents, phases, titles, step context and schedule.
+ */
+export const hasOnlyPromptChanges = (
+  saved: Pick<
+    Automation,
+    "title" | "agentId" | "stepContext" | "firstPhaseTitle" | "nextPhases" | "schedule"
+  >,
+  settings: typeof saved,
+) => {
+  const withoutPrompts = (automation: typeof saved) => ({
+    title: automation.title,
+    agentId: automation.agentId,
+    stepContext: automation.stepContext,
+    firstPhaseTitle: automation.firstPhaseTitle,
+    schedule: automation.schedule,
+    nextPhases: (automation.nextPhases ?? []).map((phase) => Struct.omit(phase, ["prompt"])),
+  });
+  return Equal.equals(withoutPrompts(saved), withoutPrompts(settings));
+};
 
 /** The path of an automation's webhook, under the server's origin. */
 export const webhookPath = (automation: Pick<Automation, "id" | "webhookToken">) =>

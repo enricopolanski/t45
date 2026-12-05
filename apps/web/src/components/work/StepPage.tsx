@@ -494,7 +494,7 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
   );
 }
 
-const stepperStatus = {
+export const stepperStatus = {
   completed: {
     label: "Done",
     Icon: CheckIcon,

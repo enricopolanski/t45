@@ -1,10 +1,18 @@
-import { Attempt, BenchmarkRun, BenchmarkTask, Refused } from "@t45/contracts/models/Benchmark";
+import {
+  Attempt,
+  BenchmarkRun,
+  BenchmarkTask,
+  getCandidateId,
+  isComplete,
+  Refused,
+} from "@t45/contracts/models/Benchmark";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import { BlobStore } from "../attachments/BlobStore.ts";
@@ -41,9 +49,6 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const blobs = yield* BlobStore;
   const changes = yield* PubSub.sliding<void>(1);
-  yield* sql`UPDATE benchmark_runs SET status = 'interrupted' WHERE status = 'running'`.pipe(
-    Effect.orDie,
-  );
 
   // A grader selection could have persisted one of the retired built-in tasks.
   const getTask = (id: string) =>
@@ -60,25 +65,27 @@ const make = Effect.gen(function* () {
       Effect.orDie,
     );
 
-  const readRuns = sql<{
-    comparison: string;
-    status: BenchmarkRun["status"];
-    id: string;
-  }>`SELECT id, comparison, status FROM benchmark_runs ORDER BY started_at DESC, id DESC`.pipe(
-    Effect.flatMap((rows) =>
-      Effect.forEach(rows, ({ comparison, status, id }) =>
-        sql<{ result: string }>`SELECT result FROM benchmark_attempts
-        WHERE run_id = ${id} ORDER BY rowid`.pipe(
-          Effect.map((attempts) => ({
-            ...decodeComparison(comparison),
-            status,
-            attempts: attempts.map(({ result }) => decodeAttempt(result)),
-          })),
+  const readRuns = (where: Statement.Fragment) =>
+    sql<{
+      comparison: string;
+      status: BenchmarkRun["status"];
+      id: string;
+    }>`SELECT id, comparison, status FROM benchmark_runs ${where}
+      ORDER BY started_at DESC, id DESC`.pipe(
+      Effect.flatMap((rows) =>
+        Effect.forEach(rows, ({ comparison, status, id }) =>
+          sql<{ result: string }>`SELECT result FROM benchmark_attempts
+          WHERE run_id = ${id} ORDER BY rowid`.pipe(
+            Effect.map((attempts): BenchmarkRun => ({
+              ...decodeComparison(comparison),
+              status,
+              attempts: attempts.map(({ result }) => decodeAttempt(result)),
+            })),
+          ),
         ),
       ),
-    ),
-    Effect.orDie,
-  );
+      Effect.orDie,
+    );
 
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
@@ -97,6 +104,29 @@ const make = Effect.gen(function* () {
       Effect.map((rows) => rows.length > 0),
       Effect.orDie,
     ),
+    /** The runs that were running when the server stopped, which its start continues. */
+    listRunning: readRuns(sql`WHERE status = 'running'`),
+    /**
+     * Sets an interrupted run, or a completed one with failed attempts, running again without
+     * those attempts, so it runs them anew; null when the run has nothing to run again.
+     */
+    reopen: (runId: string) =>
+      Effect.gen(function* () {
+        const [run] = yield* readRuns(sql`WHERE id = ${runId}`);
+        if (
+          run === undefined ||
+          run.status === "running" ||
+          (run.status === "completed" && run.attempts.every(isComplete))
+        )
+          return null;
+        yield* sql`UPDATE benchmark_runs SET status = 'running' WHERE id = ${runId}`;
+        for (const attempt of run.attempts.filter((attempt) => !isComplete(attempt)))
+          yield* sql`DELETE FROM benchmark_attempts WHERE run_id = ${runId}
+            AND agent_id = ${getCandidateId(attempt)} AND model = ${attempt.model}
+            AND case_id = ${attempt.caseId}`;
+        yield* sql.afterCommit(publish);
+        return { ...run, status: "running" as const, attempts: run.attempts.filter(isComplete) };
+      }).pipe(transaction),
     listTasks: sql<{ id: string }>`SELECT id FROM benchmark_tasks ORDER BY id`.pipe(
       Effect.flatMap((rows) => Effect.forEach(rows, ({ id }) => getTask(id))),
       Effect.map((rows) => rows.filter((row) => row !== null)),
@@ -121,8 +151,9 @@ const make = Effect.gen(function* () {
         yield* sql`DELETE FROM benchmark_tasks WHERE id = ${taskId}`;
         yield* sql.afterCommit(publish);
       }).pipe(transaction),
-    setGrader: (taskId: string, grader: typeof Pinned.Type) =>
-      sql`UPDATE benchmark_tasks SET grader = ${encodePinned(grader)}
+    /** Pins the task's grader, or unpins it with null. */
+    setGrader: (taskId: string, grader: typeof Pinned.Type | null) =>
+      sql`UPDATE benchmark_tasks SET grader = ${grader === null ? null : encodePinned(grader)}
         WHERE id = ${taskId}`.pipe(Effect.asVoid, Effect.orDie),
     begin: (run: BenchmarkRun, graders: typeof GraderCandidates.Type | null) =>
       Effect.gen(function* () {
@@ -140,26 +171,28 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const candidateBlob = yield* storeTranscript(candidate);
         const graderBlob = grader === null ? null : yield* storeTranscript(grader);
+        // An automation's attempts are kept under its id, as its row of the comparison.
         yield* sql`INSERT INTO benchmark_attempts
           (run_id, agent_id, model, case_id, result, candidate_transcript, grader_transcript)
-          VALUES (${runId}, ${attempt.agentId}, ${attempt.model}, ${attempt.caseId}, ${encodeAttempt(attempt)},
+          VALUES (${runId}, ${getCandidateId(attempt)}, ${attempt.model}, ${attempt.caseId}, ${encodeAttempt(attempt)},
             ${candidateBlob}, ${graderBlob})`;
         yield* publish;
       }).pipe(Effect.orDie),
     transcript: ({
       runId,
-      agentId,
       caseId,
       model,
       kind,
-    }: Pick<Attempt, "agentId" | "caseId" | "model"> & {
+      ...candidate
+    }: Pick<Attempt, "agentId" | "automationId" | "caseId" | "model"> & {
       readonly runId: string;
       readonly kind: "candidate" | "grader";
     }) =>
       Effect.gen(function* () {
         const [row] = yield* sql<{ readonly candidate: string; readonly grader: string | null }>`
         SELECT candidate_transcript AS candidate, grader_transcript AS grader FROM benchmark_attempts
-        WHERE run_id = ${runId} AND case_id = ${caseId} AND agent_id = ${agentId} AND model = ${model}`;
+        WHERE run_id = ${runId} AND case_id = ${caseId} AND agent_id = ${getCandidateId(candidate)}
+          AND model = ${model}`;
         const key = row?.[kind];
         const blob = key == null ? null : yield* blobs.read(key);
         return blob === null ? null : decoder.decode(yield* Stream.mkUint8Array(blob.stream));
@@ -195,10 +228,11 @@ const make = Effect.gen(function* () {
         ),
         Effect.orDie,
       ),
+    runs: readRuns(sql``),
     watch: Stream.unwrap(
       Effect.map(PubSub.subscribe(changes), (sub) =>
         Stream.concat(Stream.succeed(undefined), Stream.fromSubscription(sub)).pipe(
-          Stream.mapEffect(() => readRuns),
+          Stream.mapEffect(() => readRuns(sql``)),
         ),
       ),
     ),

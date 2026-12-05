@@ -5,23 +5,25 @@ import {
   limitRefusal,
 } from "@t45/contracts/models/Attachment";
 import { CurrentActor } from "@t45/contracts/auth/Authorization";
-import type { AutomationId } from "@t45/contracts/models/Automation";
+import { type AutomationId, splitHandoff } from "@t45/contracts/models/Automation";
 import {
   type BenchmarkCase,
   type Check,
   createReplayTicket,
+  getFlowEndingOutcomes,
   getOutputFields,
   getRecordOutputFields,
   getRecordOutputValues,
   getReplayRecordKeys,
   isRecordedCase,
+  type PinnedRecords,
   Refused,
   type State,
   stepOutputValues,
   withRecordOutputValues,
 } from "@t45/contracts/models/Benchmark";
 import type { ChatId, InputPayload } from "@t45/contracts/models/Chat";
-import type { CollectionRecord } from "@t45/contracts/models/Collection";
+import type { Collection, CollectionRecord } from "@t45/contracts/models/Collection";
 import {
   type Field,
   type FieldValues,
@@ -31,13 +33,16 @@ import {
   valuesProblem,
 } from "@t45/contracts/models/Field";
 import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
-import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
+import { findStep, type Step, stepInTicket, type Ticket } from "@t45/contracts/models/Workflow";
 import { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
-import type { ExpectedOutput } from "@t45/contracts/resources/Benchmarks";
+import type { ExpectedOutcome, ExpectedOutput } from "@t45/contracts/resources/Benchmarks";
 import type { FieldView, StepSnapshot } from "@t45/contracts/resources/Workflows";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import { AttachmentRepository, isAttachmentId } from "../attachments/AttachmentRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
@@ -67,16 +72,56 @@ export const attachmentInputs = Effect.fnUntraced(function* (
   );
 });
 
-export const historyInput = Effect.fnUntraced(function* (agentId: string, chatId: ChatId) {
+/** Pages a browser replays: a HAR, whose entries Playwright serves by URL. */
+const decodeHar = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({ log: Schema.Struct({ entries: Schema.NonEmptyArray(Schema.Unknown) }) }),
+  ),
+);
+
+/** The HAR is kept in the benchmark's task row, and a Durable Object's SQLite holds about 2 MB a value. */
+const CAPTURED_PAGES_MAX_BYTES = 1_500_000;
+
+/** The uploaded HAR of the pages a case's browser serves. */
+export const readCapturedPages = Effect.fnUntraced(function* (id: AttachmentId, uploader: string) {
+  const repository = yield* AttachmentRepository;
+  const [file] = yield* repository.forIds([id]);
+  const blob = file?.uploader === uploader ? yield* repository.read(id) : null;
+  if (file === undefined || blob === null)
+    return yield* refuse("The captured pages are unavailable.");
+  if (file.sizeBytes > CAPTURED_PAGES_MAX_BYTES)
+    return yield* refuse(
+      "Captured pages must be under 1.5 MB: record them without images, fonts and media.",
+    );
+  const har = new TextDecoder().decode(yield* Stream.mkUint8Array(blob.stream));
+  if (Option.isNone(decodeHar(har)))
+    return yield* refuse("Captured pages must be a HAR file with pages in it.");
+  return { name: file.name.slice(0, 200).trim(), har };
+});
+
+/** A recorded run by one of `agentIds`, the benchmark's agent or its automation's phase agents. */
+export const historyInput = Effect.fnUntraced(function* (
+  agentIds: ReadonlyArray<string>,
+  chatId: ChatId,
+) {
   const repository = yield* ChatRepository;
   const origin = yield* repository.origins.get(chatId);
   const chat = yield* repository.get(chatId);
-  if (origin?.kind !== "automation" || chat?.agentId !== agentId)
+  if (origin?.kind !== "automation" || chat === null || !agentIds.includes(chat.agentId))
     return yield* refuse("Choose a recorded run by this benchmark's agent.");
   if (chat.status === "running") return yield* refuse("Wait until the agent's run ends.");
   const input = yield* repository.firstInput(chatId);
   if (input === null) return yield* refuse("This run has no saved input.");
-  return { input, trigger: origin.trigger };
+  const { trigger } = origin;
+  const recorded =
+    trigger.type === "step" && (trigger.phase ?? 1) > 1
+      ? splitHandoff(input.text)
+      : { input: input.text, handoff: null };
+  return {
+    input: { ...input, text: recorded.input },
+    handoff: recorded.handoff,
+    trigger,
+  };
 });
 
 export const loadStepContext = Effect.fnUntraced(function* (
@@ -212,6 +257,98 @@ const editableChecks = (example: BenchmarkCase, context = savedStep(example)) =>
         getOutputFields(context.definition.fields).some(({ id }) => id === check.fieldId)),
   );
 
+/** A check as the outcome a case's editor expects, for the kinds that are outcomes. */
+const readOutcome = (check: Check): ReadonlyArray<ExpectedOutcome> => {
+  switch (check._tag) {
+    case "stepStatus":
+      return [Struct.omit(check, ["label", "ticketId", "stepId"])];
+    case "stepComments":
+      return [Struct.omit(check, ["label", "ticketId", "stepId"])];
+    case "toolNotUsed":
+      return [Struct.omit(check, ["label"])];
+    case "recordCount":
+      return [Struct.omit(check, ["label"])];
+    case "answerValue":
+      return [Struct.omit(check, ["label"])];
+    default:
+      return [];
+  }
+};
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const labelOutcome = (outcome: ExpectedOutcome, collectionTitle: string | undefined) => {
+  switch (outcome._tag) {
+    case "recordCount": {
+      const values = Object.entries(outcome.values);
+      return `${outcome.count} ${collectionTitle ?? outcome.collectionId} record${outcome.count === 1 ? "" : "s"}${values.length === 0 ? "" : ` with ${values.map(([field, value]) => `${field} ${encodeJson(value)}`).join(", ")}`}`;
+    }
+    case "answerValue":
+      return `${outcome.count === undefined ? "Some" : outcome.count} answer ${outcome.path}${outcome.expected === undefined ? "" : ` matching ${encodeJson(outcome.expected)}`}`;
+    case "stepStatus":
+      return `Step ${outcome.expected}`;
+    case "stepComments":
+      return outcome.contains === undefined
+        ? "Step comment"
+        : `Step comment containing "${outcome.contains}"`;
+    case "toolNotUsed":
+      return outcome.inputContains === undefined
+        ? `No ${outcome.name} call`
+        : `No ${outcome.name} call containing "${outcome.inputContains}"`;
+  }
+};
+
+/** Replaces the outcome checks among `checks`; step outcomes check the case's own step. */
+export const withOutcomeChecks = Effect.fnUntraced(function* (
+  checks: ReadonlyArray<Check>,
+  outcomes: ReadonlyArray<ExpectedOutcome>,
+  context: { readonly ticket: Ticket; readonly step: Step } | undefined,
+) {
+  const collections = yield* CollectionRepository;
+  const added = yield* Effect.forEach(outcomes, (outcome) =>
+    Effect.gen(function* () {
+      const collection =
+        outcome._tag === "recordCount" ? yield* collections.get(outcome.collectionId) : null;
+      if (outcome._tag === "recordCount" && collection === null)
+        return yield* refuse("A checked collection is unavailable.");
+      const label = labelOutcome(outcome, collection?.title).slice(0, 200).trim();
+      if (outcome._tag !== "stepStatus" && outcome._tag !== "stepComments")
+        return { ...outcome, label } satisfies Check;
+      if (context === undefined)
+        return yield* refuse("Choose a recorded workflow run to check its step.");
+      return {
+        ...outcome,
+        label,
+        ticketId: context.ticket.id,
+        stepId: context.step.id,
+      } satisfies Check;
+    }),
+  );
+  if (new Set(added.map(({ label }) => label)).size !== added.length)
+    return yield* refuse("Add each expected outcome once.");
+  if (outcomes.filter(({ _tag }) => _tag === "stepStatus").length > 1)
+    return yield* refuse("Expect one step status.");
+  return [...checks.filter((check) => readOutcome(check).length === 0), ...added];
+});
+
+/**
+ * The outcomes a case expects once it has just been bound to a recorded run: those given, or else
+ * those it holds, with the ending of the flow path it was drawn from where they name none.
+ */
+export const withFlowEnding = (
+  example: BenchmarkCase,
+  outcomes: ReadonlyArray<ExpectedOutcome> | undefined,
+) => {
+  if (example.flowPath === undefined || example.state?.workflow === undefined) return outcomes;
+  const given = outcomes ?? example.checks.flatMap(readOutcome);
+  return [
+    ...given,
+    ...getFlowEndingOutcomes(example.flowPath.ending).filter(
+      ({ _tag }) => !given.some((outcome) => outcome._tag === _tag),
+    ),
+  ];
+};
+
 export const getCaseDraft = Effect.fnUntraced(function* (example: BenchmarkCase) {
   const context = savedStep(example);
   const stepFields = getOutputFields(context?.definition.fields ?? []);
@@ -234,9 +371,16 @@ export const getCaseDraft = Effect.fnUntraced(function* (example: BenchmarkCase)
     title: example.title,
     input: example.input,
     isRecorded: isRecordedCase(example),
+    hasStep: context !== undefined,
     files: (example.files ?? []).map(({ upload }) => upload.name),
     resultDescription: example.resultDescription ?? null,
     outputs,
+    outcomes: example.checks.flatMap(readOutcome),
+    wholeCollectionIds: example.state?.wholeCollectionIds ?? [],
+    handoff: example.handoff ?? null,
+    capturedPages: example.capturedPages?.name ?? null,
+    pinnedRecords: example.state?.pinnedRecords ?? [],
+    ...(example.flowPath === undefined ? {} : { flowEnding: example.flowPath.ending }),
     stepFields,
     stepValues,
     collections: collections.map(({ collection, records }) => {
@@ -600,9 +744,14 @@ function checkedCollections(
 export const updateCaseOutputs = Effect.fnUntraced(function* (
   example: BenchmarkCase,
   outputs: ReadonlyArray<ExpectedOutput>,
+  outcomes: ReadonlyArray<ExpectedOutcome> | undefined,
 ) {
   const context = savedStep(example);
-  const checks = yield* captureOutputChecks(outputs, context, example);
+  const outputChecks = yield* captureOutputChecks(outputs, context, example);
+  const checks =
+    outcomes === undefined
+      ? outputChecks
+      : yield* withOutcomeChecks(outputChecks, outcomes, context);
   const state = example.state;
   if (state?.workflow === undefined || context === undefined)
     return { ...example, checks, hasCapturedRecordImages: true };
@@ -623,6 +772,119 @@ export const updateCaseOutputs = Effect.fnUntraced(function* (
       records: clearRecordOutputs(state.records ?? [], collections, checks),
     },
   } satisfies BenchmarkCase;
+});
+
+/** When the recorded run started, if it is still there. */
+export const getRunStart = Effect.fnUntraced(function* (chatId: ChatId | undefined) {
+  if (chatId === undefined) return undefined;
+  const runs = yield* (yield* ChatRepository).origins.listAutomated;
+  return runs.find((run) => run.chatId === chatId)?.startedAt;
+});
+
+/** Adds the collection to those a case holds, unless it is there; secret fields can't be copied. */
+const holdCollection = Effect.fnUntraced(function* (
+  collections: Array<Collection>,
+  id: string,
+  missing: string,
+) {
+  let collection = collections.find((each) => each.id === id) ?? null;
+  if (collection === null) {
+    collection = yield* (yield* CollectionRepository).get(id);
+    if (collection === null) return yield* refuse(missing);
+    collections.push(collection);
+  }
+  if (collection.fields.some(isSecretField))
+    return yield* refuse("Collections with secret fields can't be copied into a case.");
+});
+
+/**
+ * Holds the chosen collections with all their records, keeping the records already captured and
+ * dropping the unlinked records of collections no longer chosen. Records created from
+ * `runStartedAt` on are left out: the recorded run may have made them, and the attempt must not
+ * find them there before it acts.
+ */
+export const withWholeCollections = Effect.fnUntraced(function* (
+  state: State | undefined,
+  ids: ReadonlyArray<string>,
+  checks: ReadonlyArray<Check>,
+  runStartedAt: DateTime.Utc | undefined,
+) {
+  const previous = new Set(state?.wholeCollectionIds ?? []);
+  if (ids.length === 0 && previous.size === 0) return state;
+  const workflow = state?.workflow;
+  const linked =
+    workflow === undefined ? null : getReplayRecordKeys(workflow.ticket, workflow.version);
+  const collections = [...(state?.collections ?? [])];
+  const records = (state?.records ?? []).filter(
+    ({ collectionId, key }) =>
+      !previous.has(collectionId) ||
+      ids.includes(collectionId) ||
+      linked?.get(collectionId)?.has(key) === true,
+  );
+  const recordRepository = yield* CollectionRecordRepository;
+  for (const id of ids) {
+    if (previous.has(id)) continue;
+    yield* holdCollection(collections, id, "A chosen collection is unavailable.");
+    const captured = new Set(
+      records.flatMap((record) => (record.collectionId === id ? [record.key] : [])),
+    );
+    const keys = (yield* recordRepository.keys(id)).filter((key) => !captured.has(key));
+    records.push(
+      ...(yield* recordRepository.listByKeys(id, keys)).filter(
+        ({ createdAt }) =>
+          runStartedAt === undefined || DateTime.isLessThan(createdAt, runStartedAt),
+      ),
+    );
+  }
+  return {
+    ...(state === undefined ? {} : Struct.omit(state, ["wholeCollectionIds"])),
+    collections,
+    records: clearRecordOutputs(records, collections, checks),
+    ...(ids.length === 0 ? {} : { wholeCollectionIds: ids }),
+  } satisfies State;
+});
+
+/**
+ * Holds the pinned records beside the ones the ticket links, such as the rows of a lookup table too
+ * large to copy whole; records pinned before and no longer are dropped unless linked or held whole.
+ */
+export const withPinnedRecords = Effect.fnUntraced(function* (
+  state: State | undefined,
+  pinned: ReadonlyArray<PinnedRecords>,
+  checks: ReadonlyArray<Check>,
+) {
+  const previous = state?.pinnedRecords ?? [];
+  if (pinned.length === 0 && previous.length === 0) return state;
+  const isPinned = (list: ReadonlyArray<PinnedRecords>, collectionId: string, key: string) =>
+    list.some((entry) => entry.collectionId === collectionId && entry.keys.includes(key));
+  const workflow = state?.workflow;
+  const linked =
+    workflow === undefined ? null : getReplayRecordKeys(workflow.ticket, workflow.version);
+  const whole = new Set(state?.wholeCollectionIds ?? []);
+  const records = (state?.records ?? []).filter(
+    ({ collectionId, key }) =>
+      !isPinned(previous, collectionId, key) ||
+      whole.has(collectionId) ||
+      linked?.get(collectionId)?.has(key) === true,
+  );
+  const collections = [...(state?.collections ?? [])];
+  const recordRepository = yield* CollectionRecordRepository;
+  for (const { collectionId, keys } of pinned) {
+    yield* holdCollection(collections, collectionId, "A pinned collection is unavailable.");
+    const held = new Set(
+      records.flatMap((record) => (record.collectionId === collectionId ? [record.key] : [])),
+    );
+    const found = yield* recordRepository.listByKeys(collectionId, keys);
+    if (found.length !== new Set(keys).size)
+      return yield* refuse("Some pinned records are unavailable.");
+    records.push(...found.filter(({ key }) => !held.has(key)));
+  }
+  return {
+    ...(state === undefined ? {} : Struct.omit(state, ["pinnedRecords"])),
+    collections,
+    records: clearRecordOutputs(records, collections, checks),
+    ...(pinned.length === 0 ? {} : { pinnedRecords: pinned }),
+  } satisfies State;
 });
 
 export const captureStepState = Effect.fnUntraced(function* (

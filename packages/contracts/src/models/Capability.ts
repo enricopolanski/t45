@@ -33,3 +33,9 @@ export type Capability = typeof Capability.Type;
 
 /** Managed capability files live outside the agent's writable /work configuration. */
 export const CAPABILITIES_DIR = "/opt/t45";
+
+/**
+ * Set to a HAR file's path, it makes the agent's browser the VM's own Chromium, which answers only
+ * from that file; a benchmark sets it in place of a browser capability's live endpoint.
+ */
+export const BROWSER_REPLAY_ENV = "T45_BROWSER_REPLAY";

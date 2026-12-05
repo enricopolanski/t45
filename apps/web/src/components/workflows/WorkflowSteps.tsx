@@ -10,6 +10,7 @@ import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { PageBreadcrumbLink } from "../PageBreadcrumb";
 import { WorkFrame } from "../work/WorkFrame";
+import { hasUnsavableFlow } from "./flow/flowDraft";
 import { useWorkflowData } from "./useWorkflowData";
 import { WorkflowStepEditor } from "./WorkflowStepEditor";
 import {
@@ -102,6 +103,7 @@ export function WorkflowSteps({
 
   const { workflow, version, canEdit } = detail;
   const disabled = busy || !canEdit || workflow.isArchived;
+  const hasInvalidFlow = hasUnsavableFlow(steps);
   const edit = (next: ReadonlyArray<DraftStep>) => {
     setSteps(next);
     setDirty(true);
@@ -134,9 +136,13 @@ export function WorkflowSteps({
       actions={
         <>
           <span aria-live="polite" className="text-xs text-muted-foreground">
-            {dirty ? t("Unsaved changes.") : t("All changes saved.")}
+            {hasInvalidFlow
+              ? t("Fix the problems listed under a step's flow before saving.")
+              : dirty
+                ? t("Unsaved changes.")
+                : t("All changes saved.")}
           </span>
-          <Button size="sm" disabled={disabled || !dirty} onClick={save}>
+          <Button size="sm" disabled={disabled || !dirty || hasInvalidFlow} onClick={save}>
             {t("Save")}
           </Button>
         </>

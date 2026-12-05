@@ -37,12 +37,14 @@ export const execute = <R, E>(
       Layer.fresh(
         Instance.dependencies({ model: job.model, key: Redacted.make(job.key) }).pipe(
           Layer.provideMerge(database),
+          Layer.provideMerge(
+            Layer.succeed(Restarts, { whileRunning: Effect.void, continuesRunning: false }),
+          ),
           Layer.provide(
             Layer.mergeAll(
               Storage.layer,
               OwnApi.layerHandler((request) => own.handler!(request)),
               Layer.succeed(Source, { read: Effect.succeedNone }),
-              Layer.succeed(Restarts, { whileRunning: Effect.void, continuesRunning: false }),
               Layer.succeed(Wakeups, { wakeBy: () => Effect.void }),
             ),
           ),
@@ -58,8 +60,5 @@ export const execute = <R, E>(
       Scope.Scope | HttpServerRequest.HttpServerRequest
     >(Context.empty())(Effect.provideService(app, Crypto.Crypto, crypto));
     yield* register(own.handler);
-    return yield* runAttempt(job.configuration, job.example, job.model).pipe(
-      Effect.provideContext(services),
-      Effect.flatMap(encode),
-    );
+    return yield* runAttempt(job).pipe(Effect.provideContext(services), Effect.flatMap(encode));
   }).pipe(Effect.scoped, Effect.orDie);

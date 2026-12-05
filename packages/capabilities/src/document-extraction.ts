@@ -51,7 +51,8 @@ export const documentReading = Capability.make({
 /**
  * The saving half: saves the articles another run read to the step's records field in one batch,
  * and reads the product categories and their fields. It gets the fields and the reference files in
- * its prompt, and no tool but its own: it never reads the documents again.
+ * its prompt, and no file or shell tool: it never reads the documents again. The tools of the
+ * agent's other capabilities stay.
  */
 export const extractionSaving = Capability.make({
   id: EXTRACTION_SAVING_CAPABILITY_ID,
