@@ -2,6 +2,7 @@ import {
   type Agent,
   canManage,
   canUse,
+  hasOnlyInstructionOrModelChanges,
   isBuiltIn,
   LAST_RESORT_MODEL,
   parseModelReference,
@@ -11,7 +12,7 @@ import type { ProviderId } from "@t45/contracts/models/Provider";
 import { lastAdminRefusal } from "@t45/contracts/models/User";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Agents, AgentSummary } from "@t45/contracts/resources/Agents";
-import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
+import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import * as Cache from "effect/Cache";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -342,6 +343,16 @@ export const layer = Agents.middleware(Authorization).toLayer(
       "agents.update": ({ agentId, ...draft }) =>
         Effect.gen(function* () {
           const agent = yield* findCustom(agentId);
+          const actor = yield* CurrentActor;
+          // An agent tunes other agents' instructions and models; people change the rest.
+          if (
+            actor.chatId !== undefined &&
+            (actor.id === agentId || !hasOnlyInstructionOrModelChanges(agent, draft))
+          )
+            return yield* new AccessDenied({
+              message:
+                "An agent changes only another agent's instructions and models, never its own setup.",
+            });
           yield* requireOfferedModels(draft, agent);
           yield* requireSkills(draft.skills);
           yield* requireCapabilities(draft.capabilities);

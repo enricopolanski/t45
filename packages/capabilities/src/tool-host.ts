@@ -1,5 +1,8 @@
 // @effect-diagnostics globalFetch:off - Tools call the server with the fetch their host gives them.
 import { Authorization } from "@t45/contracts/auth/Authorization";
+import { Agents } from "@t45/contracts/resources/Agents";
+import { Automations } from "@t45/contracts/resources/Automations";
+import { Benchmarks } from "@t45/contracts/resources/Benchmarks";
 import { ReportProgress, WriteRunReport } from "@t45/contracts/resources/Chats";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import { Workflows } from "@t45/contracts/resources/Workflows";
@@ -48,6 +51,16 @@ export interface ToolProgram {
 const operations = Workflows.omit("workflows.watchStep")
   .add(ReportProgress, WriteRunReport)
   .merge(CollectionOperations)
+  .merge(
+    Benchmarks.omit("benchmarks.watchRuns", "benchmarks.delete", "benchmarks.pinGrader"),
+    Agents.omit("agents.archive", "agents.create", "agents.publish", "agents.changeRole"),
+    Automations.omit(
+      "automations.watch",
+      "automations.archive",
+      "automations.create",
+      "automations.runNow",
+    ),
+  )
   .middleware(Authorization);
 const client = RpcClient.make(operations, { disableTracing: true, flatten: true });
 
@@ -87,14 +100,32 @@ export const makeOperations = (environment: ToolEnvironment) => {
     );
   };
 
-  /** The API payload supplies the tool schema; bound IDs come from its execution. */
+  /** Calls one operation for its answer as JSON, the way the operation sends it. */
+  const readOperation = async (tag: OperationTag, payload: unknown) => {
+    const result = await callOperation(tag, payload);
+    if (Result.isFailure(result)) refuse(result.failure);
+    return Schema.encodeUnknownSync(operations.requests.get(tag)!.successSchema)(result.success);
+  };
+
+  /**
+   * The API payload supplies the tool schema; bound IDs come from its execution. An operation that
+   * replaces a whole value takes `current`: the tool then requires only `keys`, and the arguments
+   * left out keep what `current` reads; `fixed` arguments, such as a revision, always do.
+   */
   const rpcTool = (
     name: string,
     tag: OperationTag,
     description: string,
     bound: Record<string, string> = {},
+    merge?: {
+      readonly keys: ReadonlyArray<string>;
+      readonly fixed?: ReadonlyArray<string>;
+      readonly current: (input: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    },
   ): Tool => {
     const rpc = operations.requests.get(tag)!;
+    const fixed = merge?.fixed ?? [];
+    const isGiven = (key: string) => !(key in bound) && !fixed.includes(key);
     const decode = Schema.decodeUnknownSync(rpc.payloadSchema);
     const decodeArguments = (input: Record<string, unknown>) => {
       try {
@@ -112,10 +143,12 @@ export const makeOperations = (environment: ToolEnvironment) => {
         ? {
             ...schema,
             properties: Object.fromEntries(
-              Object.entries(schema.properties ?? {}).filter(([key]) => !(key in bound)),
+              Object.entries(schema.properties ?? {}).filter(([key]) => isGiven(key)),
             ),
             required: Array.isArray(schema.required)
-              ? schema.required.filter((key) => !(key in bound))
+              ? schema.required.filter(
+                  (key) => isGiven(key) && (merge === undefined || merge.keys.includes(key)),
+                )
               : [],
             $defs: document.definitions,
           }
@@ -126,12 +159,23 @@ export const makeOperations = (environment: ToolEnvironment) => {
       description,
       inputSchema,
       call: async (input: Record<string, unknown>) => {
-        const result = await callOperation(tag, decodeArguments({ ...input, ...bound }));
+        const current = merge === undefined ? {} : await merge.current({ ...input, ...bound });
+        // Fixed keys keep what the current value holds, or stay absent when it holds none.
+        const given = Object.fromEntries(
+          Object.entries(input).filter(([key]) => !fixed.includes(key)),
+        );
+        const kept = Object.fromEntries(
+          fixed.flatMap((key) => (key in current ? [[key, current[key]]] : [])),
+        );
+        const result = await callOperation(
+          tag,
+          decodeArguments({ ...current, ...given, ...kept, ...bound }),
+        );
         if (Result.isFailure(result)) refuse(result.failure);
         return JSON.stringify(result.success) ?? "Done.";
       },
     };
   };
 
-  return { apiHeaders, apiUrl, callOperation, rpcTool };
+  return { apiHeaders, apiUrl, callOperation, readOperation, rpcTool };
 };

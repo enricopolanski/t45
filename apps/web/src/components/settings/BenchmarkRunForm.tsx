@@ -1,6 +1,6 @@
 import { useTranslation } from "~/i18n/locale";
 import { canUse } from "@t45/contracts/models/Agent";
-import type { Mode } from "@t45/contracts/models/Benchmark";
+import { getComparedKind, type Mode } from "@t45/contracts/models/Benchmark";
 import { useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
@@ -12,17 +12,21 @@ import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { AutomationPhases } from "./BenchmarkEditor";
 
-type Tasks = ApiSuccess<"benchmarks.inventory">["tasks"];
+type Inventory = ApiSuccess<"benchmarks.inventory">;
+type Tasks = Inventory["tasks"];
 const ALL_CASES = "all";
 const modelsQuery = apiQuery("agents.listModels")(undefined);
 
 export function RunBenchmarkForm({
   tasks,
+  automations,
   initialTaskId,
   onStarted,
 }: {
   readonly tasks: Tasks;
+  readonly automations: Inventory["automations"];
   readonly initialTaskId: string | null;
   readonly onStarted: (id: string, taskId: string) => void;
 }) {
@@ -35,6 +39,7 @@ export function RunBenchmarkForm({
   const [mode, setMode] = useState<Mode>("candidates");
   const [caseId, setCaseId] = useState(ALL_CASES);
   const [selectedAgents, setSelectedAgents] = useState<Array<string> | null>(null);
+  const [selectedAutomations, setSelectedAutomations] = useState<Array<string> | null>(null);
   const [modelIds, setModelIds] = useState<Array<string>>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -50,14 +55,24 @@ export function RunBenchmarkForm({
         (agent) => userId !== undefined && agent.status === "active" && canUse(agent, userId),
       )
       .map(({ id, name }) => ({ value: id, label: name })) ?? [];
-  const agentIds =
-    selectedAgents ??
-    (mode === "candidates" &&
-    task?.agentId &&
-    agentOptions.some(({ value }) => value === task.agentId)
-      ? [task.agentId]
-      : []);
-  const planned = caseCount * agentIds.length * modelIds.length;
+  // An automation's benchmark compares automations, starting with its own.
+  const comparesAutomations = task !== undefined && getComparedKind(task, mode) === "automations";
+  const automationOptions = automations.map(({ id, title }) => ({ value: id, label: title }));
+  const automationIds = comparesAutomations
+    ? (selectedAutomations ??
+      (automations.some(({ id }) => id === task?.automationId) && task?.automationId != null
+        ? [task.automationId]
+        : []))
+    : [];
+  const agentIds = comparesAutomations
+    ? []
+    : (selectedAgents ??
+      (mode === "candidates" &&
+      task?.agentId &&
+      agentOptions.some(({ value }) => value === task.agentId)
+        ? [task.agentId]
+        : []));
+  const planned = caseCount * (agentIds.length + automationIds.length) * modelIds.length;
   const modelOptions =
     models.data?.models.flatMap(({ slug, name, efforts }) => [
       { value: slug, label: name },
@@ -66,9 +81,13 @@ export function RunBenchmarkForm({
   const taskOptions = tasks.map(({ id, title }) => ({ value: id, label: title }));
   const caseOptions = [
     { value: ALL_CASES, label: t("All ready cases"), disabled: readyCases.length === 0 },
-    ...(task?.cases ?? []).map(({ id, title, isReady }) => ({
+    ...(task?.cases ?? []).map(({ id, title, isReady, isAwaitingInputs }) => ({
       value: id,
-      label: isReady ? title : t("{0} (reference needed)", title),
+      label: isReady
+        ? title
+        : isAwaitingInputs
+          ? t("{0} (inputs needed)", title)
+          : t("{0} (reference needed)", title),
       disabled: !isReady,
     })),
   ];
@@ -79,10 +98,8 @@ export function RunBenchmarkForm({
 
   const canRun = task !== undefined && planned > 0 && (!needsGrader || task.pinnedGrader !== null);
   const start = async () => {
-    const [agent, ...otherAgents] = agentIds;
     const [model, ...otherModels] = modelIds;
-    if (task === undefined || agent === undefined || model === undefined || !canRun || saving)
-      return;
+    if (task === undefined || model === undefined || !canRun || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -90,7 +107,10 @@ export function RunBenchmarkForm({
         taskId: task.id,
         mode,
         caseIds: mode === "graders" || caseId === ALL_CASES ? null : [caseId],
-        agentIds: [agent, ...otherAgents],
+        agentIds,
+        automationIds: automations
+          .filter(({ id }) => automationIds.includes(id))
+          .map(({ id }) => id),
         models: [model, ...otherModels],
       });
       onStarted(id, task.id);
@@ -118,6 +138,7 @@ export function RunBenchmarkForm({
                 if (id === null) return;
                 setTaskId(id);
                 setSelectedAgents(null);
+                setSelectedAutomations(null);
                 setMode("candidates");
                 setCaseId(ALL_CASES);
               }}
@@ -179,12 +200,31 @@ export function RunBenchmarkForm({
             </Select>
           </Field>
         )}
-        <BenchmarkChoices
-          label={t("Agents")}
-          options={agentOptions}
-          values={agentIds}
-          onChange={setSelectedAgents}
-        />
+        {comparesAutomations ? (
+          <>
+            <BenchmarkChoices
+              label={t("Automations")}
+              options={automationOptions}
+              values={automationIds}
+              onChange={setSelectedAutomations}
+            />
+            {automations
+              .filter(({ id }) => automationIds.includes(id))
+              .map(({ id, title, phases }) => (
+                <div key={id} className="flex flex-col gap-1 text-sm">
+                  <span className="font-medium">{title}</span>
+                  <AutomationPhases phases={phases} />
+                </div>
+              ))}
+          </>
+        ) : (
+          <BenchmarkChoices
+            label={t("Agents")}
+            options={agentOptions}
+            values={agentIds}
+            onChange={setSelectedAgents}
+          />
+        )}
         {agents.error && <ErrorText text={agents.error} />}
         <BenchmarkChoices
           label={t("Models and efforts")}

@@ -69,7 +69,7 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await expect(
     page
       .getByRole("navigation", { name: "Benchmarks" })
-      .getByRole("heading", { name: "Benchmarks" }),
+      .getByRole("heading", { name: "Other benchmarks" }),
   ).toBeVisible();
 
   await expect(page.getByRole("link", { name: "Open automation" })).toHaveCount(0);
@@ -135,8 +135,10 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await expect(page.getByText("Failed", { exact: true })).toBeVisible();
   await expect(page.getByText("2 of 2 attempts recorded")).toBeVisible();
   const comparison = page.getByRole("table", { name: "Benchmark comparison" });
-  const failedCell = comparison.getByRole("button", { name: /Extraction agent.*1 failed/ });
-  await expect(failedCell.getByText("1 failed", { exact: true })).toBeVisible();
+  const failedCell = comparison.getByRole("button", {
+    name: /Revised quote · Extraction agent.*Didn't finish/,
+  });
+  await expect(failedCell.getByText("Didn't finish", { exact: true })).toBeVisible();
   const fits = await failedCell.evaluate((button) => {
     const buttonBounds = button.getBoundingClientRect();
     const contentBounds = button.firstElementChild!.getBoundingClientRect();
@@ -148,8 +150,9 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   await expect(page.getByText("No API key is available for this model.")).toBeVisible();
   await expect(page.getByText(`Requested model: ${model.slug}`, { exact: false })).toBeVisible();
   await expect(page.getByText("No checks were recorded for this attempt.")).toBeVisible();
-  await page.getByRole("tab", { name: "Transcript", exact: true }).click();
+  await page.getByRole("button", { name: "Show chat", exact: true }).click();
   await expect(page.getByText("No transcript was recorded.")).toBeVisible();
+  await page.keyboard.press("Escape");
 
   const originalRunId = new URL(page.url()).searchParams.get("runId");
   await page.getByRole("button", { name: "Retry", exact: true }).click();
@@ -158,11 +161,16 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
   );
   await expect(page.getByText("2 of 2 attempts recorded")).toBeVisible();
   await expect(
-    comparison.getByRole("columnheader", { name: model.slug, exact: true }),
+    comparison.getByRole("columnheader", { name: new RegExp(`Extraction agent.*${model.slug}`) }),
   ).toBeVisible();
-  await expect(comparison.getByRole("rowheader", { name: "Initial agent" })).toBeVisible();
+  await expect(
+    comparison.getByRole("columnheader", { name: new RegExp(`Initial agent.*${model.slug}`) }),
+  ).toBeVisible();
+  await expect(comparison.getByRole("rowheader", { name: "Revised quote" })).toBeVisible();
   await failedCell.click();
-  await expect(page.getByRole("button", { name: /Revised quote.*Failed/ })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: `Revised quote · Extraction agent · ${model.slug}` }),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "Benchmarks", exact: true }).click();
   await expect(

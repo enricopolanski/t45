@@ -26,8 +26,10 @@ import { describeFailure } from "../../lib/failures";
 import { api, type ApiInput, type ApiSuccess } from "../../rpc/api";
 import { apiQuery, useApiQuery } from "../../state/rpc";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { collectionListQuery } from "../collections/collectionQueries";
 import { RecordDialog } from "../collections/Records";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
 import { Input } from "../ui/input";
@@ -35,12 +37,25 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { FieldInputs } from "../work/StepFields";
 import { RUN_STATUSES } from "../work/StepPage";
+import { STEP_STATE_LABELS } from "../work/workLogic";
 import { BenchmarkPage, benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
 
 type History = ApiSuccess<"benchmarks.inventory">["historicalRuns"];
 type RecordedCollections = ApiSuccess<"benchmarks.caseSource">["collections"];
 type ExpectedOutput = ApiInput<"benchmarks.updateCase">["outputs"][number];
+type ExpectedOutcome = SavedCase["outcomes"][number];
+type OutcomeRow = {
+  readonly id: number;
+  readonly kind: ExpectedOutcome["_tag"];
+  readonly status: Extract<ExpectedOutcome, { _tag: "stepStatus" }>["expected"];
+  readonly name: string;
+  readonly text: string;
+  /** An outcome this form shows but doesn't edit, kept as saved. */
+  readonly saved?: ExpectedOutcome;
+};
+type EditableOutcomeKind = "stepStatus" | "stepComments" | "toolNotUsed";
 type SavedCase = ApiSuccess<"benchmarks.getCase">;
+type HandoffRow = { readonly title: string; readonly phase: string; readonly answer: string };
 type ValueType = "text" | "number" | "boolean" | "null" | "json";
 type OutputRow = {
   readonly id: number;
@@ -111,6 +126,49 @@ function expectedValue(
   }
 }
 
+const newOutcome = (id: number, kind: OutcomeRow["kind"]): OutcomeRow => ({
+  id,
+  kind,
+  status: "blocked",
+  name: "",
+  text: "",
+});
+
+function savedOutcome(outcome: ExpectedOutcome, index: number): OutcomeRow {
+  const row = newOutcome(-1 - index, outcome._tag);
+  switch (outcome._tag) {
+    case "stepStatus":
+      return { ...row, status: outcome.expected };
+    case "stepComments":
+      return { ...row, text: outcome.contains ?? "" };
+    case "toolNotUsed":
+      return { ...row, name: outcome.name, text: outcome.inputContains ?? "" };
+    default:
+      return { ...row, saved: outcome };
+  }
+}
+
+function expectedOutcome(row: OutcomeRow): ExpectedOutcome | undefined {
+  const text = row.text.trim();
+  switch (row.kind) {
+    case "recordCount":
+    case "answerValue":
+      return row.saved;
+    case "stepStatus":
+      return { _tag: row.kind, expected: row.status };
+    case "stepComments":
+      return { _tag: row.kind, ...(text === "" ? {} : { contains: text }) };
+    case "toolNotUsed":
+      return row.name.trim() === ""
+        ? undefined
+        : {
+            _tag: row.kind,
+            name: row.name.trim(),
+            ...(text === "" ? {} : { inputContains: text }),
+          };
+  }
+}
+
 async function uploadCaseFile(file: File) {
   const mimeType = file.type || "application/octet-stream";
   const type = isAttachmentImageMimeType(mimeType) ? "image" : "file";
@@ -134,7 +192,19 @@ export function BenchmarkCaseEditor({
   const inventory = useApiQuery(benchmarkInventory);
   const savedCase = useApiQuery(caseId === undefined ? null : caseDraft({ taskId, caseId }));
   const task = inventory.data?.tasks.find(({ id }) => id === taskId);
-  const target = inventory.data?.agents.find(({ id }) => id === task?.agentId);
+  const automation = inventory.data?.automations.find(({ id }) => id === task?.automationId);
+  const targetAgentIds =
+    automation?.phases.map(({ agentId }) => agentId) ??
+    inventory.data?.agents.flatMap(({ id }) => (id === task?.agentId ? [id] : [])) ??
+    [];
+  const history = (inventory.data?.historicalRuns ?? []).filter(
+    (run) =>
+      run.canUseAsCase &&
+      // An automation's case starts from a run of its first phase on a workflow step.
+      (automation === undefined
+        ? targetAgentIds.includes(run.agentId)
+        : run.firstPhaseAutomationId === automation.id),
+  );
   if (caseId !== undefined)
     return (
       <BenchmarkPage title={t("Edit case")} taskId={taskId}>
@@ -147,7 +217,8 @@ export function BenchmarkCaseEditor({
             key={`${taskId}:${caseId}`}
             taskId={taskId}
             editedCase={{ id: caseId, draft: savedCase.data }}
-            history={[]}
+            history={history}
+            isRecordedOnly={automation !== undefined}
             onSaved={() => {
               savedCase.refresh();
               inventory.refresh();
@@ -162,7 +233,7 @@ export function BenchmarkCaseEditor({
         <ErrorText text={inventory.error} />
       ) : inventory.data === null ? (
         <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
-      ) : task === undefined || target === undefined ? (
+      ) : task === undefined || targetAgentIds.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           {t("Choose an available agent in benchmark settings.")}
         </p>
@@ -170,9 +241,8 @@ export function BenchmarkCaseEditor({
         <CaseForm
           key={taskId}
           taskId={taskId}
-          history={inventory.data.historicalRuns.filter(
-            (run) => run.agentId === target.id && run.canUseAsCase,
-          )}
+          history={history}
+          isRecordedOnly={automation !== undefined}
           onSaved={inventory.refresh}
         />
       )}
@@ -184,11 +254,17 @@ function CaseForm({
   taskId,
   editedCase,
   history,
+  isRecordedOnly = false,
   onSaved,
 }: {
   readonly taskId: string;
   readonly editedCase?: { readonly id: string; readonly draft: SavedCase };
   readonly history: History;
+  /**
+   * An automation runs only on a step a recorded run worked on, with its phases' real prompts, so
+   * its case has no previous phase answer and checks no response fields.
+   */
+  readonly isRecordedOnly?: boolean;
   readonly onSaved: () => void;
 }) {
   const t = useTranslation();
@@ -196,7 +272,7 @@ function CaseForm({
   const draft = editedCase?.draft;
   const rowId = useRef(1);
   const [origin, setOrigin] = useState<"adHoc" | "history">(
-    draft?.isRecorded ? "history" : "adHoc",
+    draft?.isRecorded || isRecordedOnly ? "history" : "adHoc",
   );
   const [selectedRun, setSelectedRun] = useState<History[number]["chatId"] | null>(null);
   const savedInput = useApiQuery(
@@ -212,27 +288,55 @@ function CaseForm({
   const [input, setInput] = useState(draft?.input ?? "");
   const [files, setFiles] = useState<ReadonlyArray<File>>([]);
   const [keptFiles, setKeptFiles] = useState(() => draft?.files.map((_, index) => index) ?? []);
+  const [pagesFile, setPagesFile] = useState<File | null>(null);
+  const [shouldKeepPages, setShouldKeepPages] = useState(true);
   const [description, setDescription] = useState(draft?.resultDescription ?? "");
   const [editedRows, setEditedRows] = useState<ReadonlyArray<OutputRow> | null>(
     () =>
       draft?.outputs.map((output, index) => savedOutput(output, index, draft.stepValues)) ?? null,
   );
+  const [outcomeRows, setOutcomeRows] = useState<ReadonlyArray<OutcomeRow>>(
+    () => draft?.outcomes.map(savedOutcome) ?? [],
+  );
+  const [wholeCollectionIds, setWholeCollectionIds] = useState<ReadonlyArray<string>>(
+    () => draft?.wholeCollectionIds ?? [],
+  );
+  const allCollections = useApiQuery(collectionListQuery);
+  const [editedHandoff, setEditedHandoff] = useState<HandoffRow | null>(null);
   const [recordEdits, setRecordEdits] = useState<ReadonlyArray<CollectionRecordView>>([]);
   const [editingRecord, setEditingRecord] = useState<CollectionRecordView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const reference = draft ?? savedInput.data;
+  // A case drawn from a flow path can take a recorded run until it has one.
+  const canBindRun = draft?.flowEnding !== undefined && !draft.isRecorded;
+  const reference = (canBindRun ? savedInput.data : null) ?? draft ?? savedInput.data;
+  // A case drawn from a flow path expects its ending once a run gives it a step.
+  const expectsEnding =
+    draft?.flowEnding !== undefined && selectedRun !== null && savedInput.data?.hasStep === true;
   const editingCollection = reference?.collections.find(
     ({ collection }) => collection.id === editingRecord?.collectionId,
   )?.collection;
   const stepFields = reference?.stepFields ?? [];
+  const hasStep = reference?.hasStep ?? false;
+  const handoffRow = editedHandoff ?? {
+    title: reference?.handoff?.title ?? "",
+    phase: String(reference?.handoff?.phase ?? 1),
+    answer: reference?.handoff?.answer ?? "",
+  };
+  const updateHandoff = (patch: Partial<HandoffRow>) =>
+    setEditedHandoff({ ...handoffRow, ...patch });
   const stepValues = reference?.stepValues ?? {};
   const recordedRows = stepFields.flatMap((field, index) =>
     readStepOutput(field, stepValues) === undefined
       ? []
       : [{ ...newOutput(-1 - index, "step"), fieldId: field.id, stepValues }],
   );
-  const rows = editedRows ?? (recordedRows.length > 0 ? recordedRows : [newOutput(0, "answer")]);
+  const newOutputSource = isRecordedOnly || stepFields.length > 0 ? "step" : "answer";
+  const rows =
+    editedRows ??
+    (recordedRows.length > 0 || expectsEnding
+      ? recordedRows
+      : [newOutput(0, isRecordedOnly ? "step" : "answer")]);
   const isLoadingRun = origin === "history" && selectedRun !== null && savedInput.data === null;
   const outputs = rows.map((row) => {
     const field =
@@ -258,15 +362,26 @@ function CaseForm({
       ...(records.length === 0 ? {} : { records }),
     };
   });
+  const outcomes = outcomeRows.map(expectedOutcome);
+  const phase = Number(handoffRow.phase);
+  const handoff =
+    handoffRow.answer.trim() === ""
+      ? null
+      : handoffRow.title.trim() === "" || !Number.isInteger(phase) || phase < 1
+        ? undefined
+        : { title: handoffRow.title.trim(), phase, answer: handoffRow.answer.trim() };
   const inputsReady =
     origin === "adHoc"
       ? input.trim() !== "" || files.length > 0 || keptFiles.length > 0
-      : draft !== undefined || (selectedRun !== null && savedInput.data !== null);
+      : draft?.isRecorded === true || (selectedRun !== null && savedInput.data !== null);
   const ready =
     !busy &&
     inputsReady &&
     title.trim() !== "" &&
     (draft !== undefined || description.trim() !== "") &&
+    (outputs.length + outcomes.length > 0 || expectsEnding) &&
+    handoff !== undefined &&
+    outcomes.every((outcome) => outcome !== undefined) &&
     outputs.every(
       ({ fieldId, expected, source }) =>
         fieldId !== "" &&
@@ -282,12 +397,16 @@ function CaseForm({
     const valid = outputs.flatMap(({ expected, ...output }) =>
       expected === undefined ? [] : [{ ...output, expected }],
     );
+    const validOutcomes = outcomes.flatMap((outcome) => (outcome === undefined ? [] : [outcome]));
     setBusy(true);
     setError(null);
     try {
+      const capturedPages = pagesFile === null ? undefined : await uploadCaseFile(pagesFile);
       const common = {
         taskId,
         title: title.trim(),
+        outcomes: validOutcomes,
+        wholeCollectionIds,
       };
       if (editedCase !== undefined) {
         await api("benchmarks.updateCase", {
@@ -296,6 +415,15 @@ function CaseForm({
           revision: editedCase.draft.revision,
           resultDescription: description.trim() || null,
           outputs: valid,
+          handoff: handoff ?? null,
+          ...(capturedPages !== undefined
+            ? { capturedPages }
+            : draft?.capturedPages != null && !shouldKeepPages
+              ? { capturedPages: null }
+              : {}),
+          ...(canBindRun && origin === "history" && selectedRun !== null
+            ? { recordedRun: selectedRun }
+            : {}),
           ...(origin === "adHoc"
             ? {
                 input: {
@@ -307,8 +435,6 @@ function CaseForm({
             : {}),
         });
       } else {
-        const [first, ...others] = valid;
-        if (first === undefined) return;
         const source =
           origin === "history" && selectedRun !== null
             ? { _tag: "history" as const, chatId: selectedRun }
@@ -321,7 +447,9 @@ function CaseForm({
           ...common,
           source,
           resultDescription: description.trim(),
-          outputs: [first, ...others],
+          outputs: valid,
+          ...(handoff == null ? {} : { handoff }),
+          ...(capturedPages === undefined ? {} : { capturedPages }),
         });
       }
       onSaved();
@@ -350,14 +478,19 @@ function CaseForm({
               onChange={(event) => setTitle(event.target.value)}
             />
           </Field>
-          {draft === undefined && (
+          {(draft === undefined || canBindRun) && !isRecordedOnly && (
             <Field label={t("Case source")}>
               <Select
+                items={[
+                  { value: "adHoc", label: t("Ad-hoc case") },
+                  { value: "history", label: t("Recorded run") },
+                ]}
                 value={origin}
                 onValueChange={(value) => {
                   if (value === null || value === origin) return;
                   setOrigin(value);
                   setEditedRows(null);
+                  setEditedHandoff(null);
                   setRecordEdits([]);
                 }}
               >
@@ -373,6 +506,13 @@ function CaseForm({
           )}
           {origin === "adHoc" ? (
             <>
+              {draft?.flowEnding !== undefined && (
+                <p className="text-sm text-muted-foreground">
+                  {t(
+                    "Documents alone give the case no step, so add the outputs to check. A recorded run on the step also checks that it ends as the path does.",
+                  )}
+                </p>
+              )}
               <Field label={t("Case input")}>
                 <Textarea value={input} onChange={(event) => setInput(event.target.value)} />
               </Field>
@@ -406,7 +546,7 @@ function CaseForm({
             </>
           ) : (
             <>
-              {draft === undefined && (
+              {(draft === undefined || canBindRun) && (
                 <Field label={t("Choose a run")}>
                   <Select
                     items={historyOptions}
@@ -415,6 +555,7 @@ function CaseForm({
                       if (value === selectedRun) return;
                       setSelectedRun(value);
                       setEditedRows(null);
+                      setEditedHandoff(null);
                       setRecordEdits([]);
                     }}
                     disabled={history.length === 0}
@@ -443,22 +584,124 @@ function CaseForm({
               {savedInput.error !== null && <ErrorText text={savedInput.error} />}
               {reference !== null && (
                 <div className="space-y-2 text-sm text-muted-foreground">
-                  <details key={selectedRun}>
-                    <summary className="cursor-pointer font-medium">{t("Recorded input")}</summary>
-                    <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">
-                      {reference.input}
-                    </pre>
-                    {reference.files.length > 0 && (
-                      <p className="mt-2">{reference.files.join(", ")}</p>
-                    )}
-                  </details>
-                  {draft === undefined && stepFields.length > 0 && (
+                  {/* A path's case has no recorded input until a run is chosen. */}
+                  {(!canBindRun || savedInput.data !== null) && (
+                    <details key={selectedRun}>
+                      <summary className="cursor-pointer font-medium">
+                        {t("Recorded input")}
+                      </summary>
+                      <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">
+                        {reference.input}
+                      </pre>
+                      {reference.files.length > 0 && (
+                        <p className="mt-2">{reference.files.join(", ")}</p>
+                      )}
+                    </details>
+                  )}
+                  {expectsEnding && (
+                    <p>
+                      {t(
+                        draft?.flowEnding?._tag === "stop"
+                          ? "Saving also checks that the step is blocked with a comment, as its path stops."
+                          : "Saving also checks that the step completes, as its path ends.",
+                      )}
+                    </p>
+                  )}
+                  {(draft === undefined || canBindRun) && hasStep && (
                     <p>
                       {t(
                         "Replays use the recorded input and a copy of the current ticket. Checked step fields start empty.",
                       )}
                     </p>
                   )}
+                </div>
+              )}
+            </>
+          )}
+          <Field
+            label={t("Collections copied whole")}
+            description={t(
+              "The agent can search every record of these collections. Of other collections, a recorded run's case holds only the records its ticket links.",
+            )}
+          >
+            <div className="flex flex-col gap-1">
+              {(allCollections.data ?? []).map(({ id, title: name }) => (
+                <label
+                  key={id}
+                  className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-muted"
+                >
+                  <Checkbox
+                    checked={wholeCollectionIds.includes(id)}
+                    onCheckedChange={(isChecked) =>
+                      setWholeCollectionIds((current) =>
+                        isChecked ? [...current, id] : current.filter((each) => each !== id),
+                      )
+                    }
+                  />
+                  {name}
+                </label>
+              ))}
+            </div>
+          </Field>
+          <Field
+            label={t("Captured pages")}
+            description={t(
+              "A HAR file of the web pages the agent can browse. Its browser serves only these pages, so online research finds the same each time.",
+            )}
+          >
+            {draft?.capturedPages != null && shouldKeepPages && pagesFile === null && (
+              <div className="flex items-center justify-between gap-2 text-sm">
+                <span className="min-w-0 wrap-anywhere">{draft.capturedPages}</span>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={t("Remove captured pages")}
+                  onClick={() => setShouldKeepPages(false)}
+                >
+                  <Trash2Icon aria-hidden />
+                </Button>
+              </div>
+            )}
+            <Input
+              type="file"
+              accept=".har,application/json"
+              onChange={(event) => setPagesFile(event.target.files?.[0] ?? null)}
+            />
+          </Field>
+          {!isRecordedOnly && (
+            <>
+              <Field
+                label={t("Previous phase answer")}
+                description={t(
+                  "Appended to the input as an automation hands it to its next phase. Leave it empty for a first phase.",
+                )}
+              >
+                <Textarea
+                  value={handoffRow.answer}
+                  onChange={(event) => updateHandoff({ answer: event.target.value })}
+                />
+              </Field>
+              {handoffRow.answer.trim() !== "" && (
+                <div className="grid gap-3 sm:grid-cols-[minmax(0,3fr)_minmax(0,1fr)]">
+                  <Field label={t("Automation title")}>
+                    <Input
+                      required
+                      maxLength={200}
+                      value={handoffRow.title}
+                      onChange={(event) => updateHandoff({ title: event.target.value })}
+                    />
+                  </Field>
+                  <Field label={t("Answering phase")}>
+                    <Input
+                      required
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={handoffRow.phase}
+                      onChange={(event) => updateHandoff({ phase: event.target.value })}
+                    />
+                  </Field>
                 </div>
               )}
             </>
@@ -487,17 +730,14 @@ function CaseForm({
               <OutputEditor
                 key={row.id}
                 row={row}
+                canCheckResponse={!isRecordedOnly}
                 stepFields={stepFields}
                 stepValues={stepValues}
                 collections={reference?.collections ?? []}
                 recordEdits={recordEdits}
                 onEditRecord={setEditingRecord}
                 onChange={(patch) => updateRow(row.id, patch)}
-                onRemove={
-                  rows.length === 1
-                    ? undefined
-                    : () => setEditedRows(rows.filter(({ id }) => id !== row.id))
-                }
+                onRemove={() => setEditedRows(rows.filter(({ id }) => id !== row.id))}
               />
             ))}
             <Button
@@ -506,11 +746,43 @@ function CaseForm({
               className="self-start"
               onClick={() => {
                 const id = rowId.current++;
-                setEditedRows([...rows, newOutput(id, stepFields.length > 0 ? "step" : "answer")]);
+                setEditedRows([...rows, newOutput(id, newOutputSource)]);
               }}
             >
               <PlusIcon aria-hidden />
               {t("Add output field")}
+            </Button>
+          </div>
+          <div className="flex flex-col gap-3">
+            <h3 className="text-sm font-medium">{t("Expected outcome")}</h3>
+            {outcomeRows.map((row) => (
+              <OutcomeEditor
+                key={row.id}
+                row={row}
+                hasStep={hasStep}
+                onChange={(patch) =>
+                  setOutcomeRows((current) =>
+                    current.map((each) => (each.id === row.id ? { ...each, ...patch } : each)),
+                  )
+                }
+                onRemove={() =>
+                  setOutcomeRows((current) => current.filter(({ id }) => id !== row.id))
+                }
+              />
+            ))}
+            <Button
+              size="sm"
+              variant="outline"
+              className="self-start"
+              onClick={() =>
+                setOutcomeRows((current) => [
+                  ...current,
+                  newOutcome(rowId.current++, hasStep ? "stepStatus" : "toolNotUsed"),
+                ])
+              }
+            >
+              <PlusIcon aria-hidden />
+              {t("Add expected outcome")}
             </Button>
           </div>
         </Fieldset>
@@ -601,6 +873,7 @@ function addLinkedRecords(
 
 function OutputEditor({
   row,
+  canCheckResponse,
   stepFields,
   stepValues,
   collections,
@@ -610,6 +883,7 @@ function OutputEditor({
   onRemove,
 }: {
   readonly row: OutputRow;
+  readonly canCheckResponse: boolean;
   readonly stepFields: ReadonlyArray<WorkflowField>;
   readonly stepValues: FieldValues;
   readonly collections: RecordedCollections;
@@ -630,7 +904,7 @@ function OutputEditor({
   ] satisfies ReadonlyArray<{ value: ValueType; label: string }>;
   return (
     <div className="relative grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
-      {stepFields.length > 0 && (
+      {stepFields.length > 0 && canCheckResponse && (
         <Field label={t("Check result in")}>
           <Select<OutputRow["source"]>
             value={row.source}
@@ -776,6 +1050,139 @@ function OutputEditor({
           <Trash2Icon aria-hidden />
         </Button>
       )}
+    </div>
+  );
+}
+
+function OutcomeEditor({
+  row,
+  hasStep,
+  onChange,
+  onRemove,
+}: {
+  readonly row: OutcomeRow;
+  readonly hasStep: boolean;
+  readonly onChange: (patch: Partial<OutcomeRow>) => void;
+  readonly onRemove: () => void;
+}) {
+  const t = useTranslation();
+  const kinds = (
+    [
+      { value: "stepStatus", label: t("Step status") },
+      { value: "stepComments", label: t("Step comment") },
+      { value: "toolNotUsed", label: t("Tool not called") },
+    ] satisfies ReadonlyArray<{ value: EditableOutcomeKind; label: string }>
+  ).filter(({ value }) => hasStep || value === "toolNotUsed");
+  if (row.saved !== undefined)
+    return (
+      <div className="grid gap-3 rounded-lg border p-3">
+        <Field label={t("Outcome")}>
+          <code className="text-xs break-all">{JSON.stringify(row.saved)}</code>
+        </Field>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={t("Remove expected outcome")}
+          onClick={onRemove}
+          className="justify-self-start"
+        >
+          <Trash2Icon aria-hidden />
+        </Button>
+      </div>
+    );
+  const statuses = (["working", "blocked", "completed"] as const).map((value) => ({
+    value,
+    label: t(STEP_STATE_LABELS[value]),
+  }));
+  return (
+    <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]">
+      <Field label={t("Outcome")}>
+        <Select<EditableOutcomeKind>
+          items={kinds}
+          value={row.kind as EditableOutcomeKind}
+          onValueChange={(kind) => {
+            if (kind !== null) onChange({ kind });
+          }}
+        >
+          <SelectTrigger size="sm" className="min-w-0">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectPopup>
+            {kinds.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                {label}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      </Field>
+      {row.kind === "stepStatus" && (
+        <Field label={t("Expected value")}>
+          <Select<OutcomeRow["status"]>
+            items={statuses}
+            value={row.status}
+            onValueChange={(status) => {
+              if (status !== null) onChange({ status });
+            }}
+          >
+            <SelectTrigger size="sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup>
+              {statuses.map(({ value, label }) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </Field>
+      )}
+      {row.kind === "stepComments" && (
+        <Field label={t("Comment contains (optional)")}>
+          <Input
+            size="sm"
+            maxLength={150}
+            value={row.text}
+            onChange={(event) => onChange({ text: event.target.value })}
+          />
+        </Field>
+      )}
+      {row.kind === "toolNotUsed" && (
+        <>
+          <Field
+            label={t("Tool name")}
+            description={t(
+              "The Web browser runs through the shell: enter shell, then browser-open.",
+            )}
+          >
+            <Input
+              size="sm"
+              required
+              maxLength={100}
+              value={row.name}
+              onChange={(event) => onChange({ name: event.target.value })}
+            />
+          </Field>
+          <Field label={t("Call input contains (optional)")} className="sm:col-start-2">
+            <Input
+              size="sm"
+              maxLength={100}
+              value={row.text}
+              onChange={(event) => onChange({ text: event.target.value })}
+            />
+          </Field>
+        </>
+      )}
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        aria-label={t("Remove expected outcome")}
+        onClick={onRemove}
+        className="col-span-full justify-self-start"
+      >
+        <Trash2Icon aria-hidden />
+      </Button>
     </div>
   );
 }

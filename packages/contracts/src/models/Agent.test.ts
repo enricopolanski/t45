@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { canManage, canUse } from "./Agent.ts";
+import { canManage, canUse, hasOnlyInstructionOrModelChanges } from "./Agent.ts";
 
 const creator = { userId: "user-ana", role: "member" } as const;
 const other = { userId: "user-ben", role: "member" } as const;
@@ -24,5 +24,31 @@ describe("a custom agent", () => {
     assert.isTrue(canManage(privateAgent, admin));
     assert.isFalse(canManage(privateAgent, other));
     assert.isFalse(canManage(publishedAgent, other));
+  });
+});
+
+describe("an agent's setup another agent may change", () => {
+  const setup = {
+    name: "Reader",
+    files: {},
+    skills: ["skill-pdf"],
+    capabilities: ["browser"],
+    permissions: { network: "provider" },
+    isConversational: false,
+    hasSummarizer: false,
+    isContainerless: false,
+  } as const;
+
+  it("is its instructions and models; a change that leaves the rest out keeps it", () => {
+    assert.isTrue(hasOnlyInstructionOrModelChanges(setup, setup));
+    assert.isTrue(hasOnlyInstructionOrModelChanges(setup, { name: "Reader" }));
+  });
+
+  it("never reaches what it can run or reach", () => {
+    assert.isFalse(
+      hasOnlyInstructionOrModelChanges(setup, { capabilities: ["browser", "benchmarking"] }),
+    );
+    assert.isFalse(hasOnlyInstructionOrModelChanges(setup, { permissions: { network: "open" } }));
+    assert.isFalse(hasOnlyInstructionOrModelChanges(setup, { files: { "AGENTS.md": "Run it." } }));
   });
 });

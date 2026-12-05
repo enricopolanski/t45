@@ -15,6 +15,7 @@ import { agents } from "../src/agents.ts";
 import { webBrowser } from "../src/browser.ts";
 import { progressReporting, runReporting } from "../src/reporting.ts";
 import { collections } from "../src/collections.ts";
+import { benchmarking } from "../src/benchmarking.ts";
 import {
   documentExtraction,
   documentReading,
@@ -45,6 +46,7 @@ const programs = [
   },
   { name: "project-tools", definition: projectOperations },
   { name: "collection-tools", definition: collections },
+  { name: "benchmark-tools", definition: benchmarking },
   { name: "browser-open", definition: webBrowser },
 ];
 const encodeCapabilities = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Capability)));

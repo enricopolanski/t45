@@ -141,7 +141,8 @@ export default defineConfig(() => {
     },
     server: {
       host: "127.0.0.1",
-      port: 5733,
+      // WEB_PORT is set by scripts/dev.ts.
+      port: Number(process.env.WEB_PORT) || 5733,
       strictPort: true,
       // Transform the whole module graph at server start instead of on the
       // first request. Without this, a cold worktree discovers and transforms

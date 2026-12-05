@@ -4,6 +4,9 @@ import {
   Authorization as AuthorizationMiddleware,
   CurrentActor,
 } from "@t45/contracts/auth/Authorization";
+import { benchmarking } from "@t45/capabilities/benchmarking";
+import type { ChatId } from "@t45/contracts/models/Chat";
+import { canManageUsers } from "@t45/contracts/models/User";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,8 +18,36 @@ import * as Headers from "effect/http/Headers";
 import { RpcSchema } from "effect/rpc";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
+import { ChatRepository } from "../chats/ChatRepository.ts";
+import { UserRepository } from "../org/UserRepository.ts";
 import { UserService } from "../org/UserService.ts";
 import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
+
+/**
+ * What a benchmarking agent reaches besides workflows, as an admin does in settings: benchmarks
+ * and the agents and automations they improve, but nothing that deletes, archives or changes a role.
+ * Only an agent with the benchmarking capability reaches them, while an active admin chats with it.
+ */
+const BENCHMARKING_OPERATIONS = new Set([
+  "benchmarks.create",
+  "benchmarks.update",
+  "benchmarks.caseSource",
+  "benchmarks.addCase",
+  "benchmarks.addFlowCases",
+  "benchmarks.getCase",
+  "benchmarks.updateCase",
+  "benchmarks.inventory",
+  "benchmarks.listRuns",
+  "benchmarks.transcript",
+  "benchmarks.start",
+  "benchmarks.resume",
+  "benchmarks.setRubric",
+  "agents.list",
+  "agents.get",
+  "agents.update",
+  "automations.list",
+  "automations.update",
+]);
 
 /** What an execution token reaches; each operation checks what the agent may do with it. */
 const isAgentOperation = (tag: string) =>
@@ -34,6 +65,19 @@ export const Authorization = {
     Effect.gen(function* () {
       const sessions = yield* UserService;
       const bearerActor = yield* makeBearerActor;
+      const agents = yield* AgentRepository;
+      const origins = (yield* ChatRepository).origins;
+      const users = yield* UserRepository;
+      /** Whether the chat's agent may benchmark: it has the capability and an admin chats with it. */
+      const canBenchmark = (agentId: string, chatId: ChatId) =>
+        Effect.gen(function* () {
+          const agent = yield* agents.get(agentId);
+          if (agent === null || !agent.capabilities.includes(benchmarking.id)) return false;
+          const origin = yield* origins.get(chatId);
+          if (origin?.kind !== "conversation") return false;
+          const owner = yield* users.get(origin.ownerUserId);
+          return owner !== null && canManageUsers(owner);
+        });
       const authenticate = (headers: Headers.Headers) =>
         Effect.gen(function* () {
           // TODO: Why is this defaulted to an empty string?
@@ -54,8 +98,16 @@ export const Authorization = {
           return bearerActor(headers.authorization).pipe(
             Effect.filterOrFail(Predicate.isNotNull, () => denied),
             Effect.filterOrFail(
-              (actor) => !("chatId" in actor) || isAgentOperation(rpc._tag),
+              (actor) =>
+                !("chatId" in actor) ||
+                isAgentOperation(rpc._tag) ||
+                BENCHMARKING_OPERATIONS.has(rpc._tag),
               () => denied,
+            ),
+            Effect.tap((actor) =>
+              "chatId" in actor && BENCHMARKING_OPERATIONS.has(rpc._tag)
+                ? Effect.filterOrFail(canBenchmark(actor.id, actor.chatId), Boolean, () => denied)
+                : Effect.void,
             ),
             Effect.flatMap((actor) => Effect.provideService(effect, CurrentActor, actor)),
           );

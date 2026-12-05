@@ -15,25 +15,41 @@ import { useApiQuery } from "../state/rpc";
 
 export const Route = createFileRoute("/settings/automations/benchmarks")({
   validateSearch: (search: Record<string, unknown>) => {
-    const { view, taskId, runId, caseId } = search;
+    const { view, taskId, runId, caseId, case: attemptCase, variant, model } = search;
     return {
       ...(view === "new" || view === "edit" || view === "case" || view === "run" ? { view } : {}),
       ...(typeof taskId === "string" ? { taskId } : {}),
       ...(typeof runId === "string" ? { runId } : {}),
       ...(typeof caseId === "string" ? { caseId } : {}),
+      // The attempt a run's results show: its case, variant and model.
+      ...(typeof attemptCase === "string" &&
+      typeof variant === "string" &&
+      typeof model === "string"
+        ? { case: attemptCase, variant, model }
+        : {}),
     };
   },
   component: BenchmarksRoute,
 });
 
 function BenchmarksRoute() {
-  const { view, taskId, runId, caseId } = Route.useSearch();
+  const { view, taskId, runId, caseId, ...search } = Route.useSearch();
   if (view === "new") return <BenchmarkEditor />;
   if (view === "edit" && taskId !== undefined) return <BenchmarkEditor taskId={taskId} />;
   if (view === "case" && taskId !== undefined)
     return <BenchmarkCaseEditor taskId={taskId} caseId={caseId} />;
   if (view === "run") return <RunBenchmarkPage taskId={taskId} />;
-  return <BenchmarksSettings taskId={taskId ?? null} runId={runId ?? null} />;
+  return (
+    <BenchmarksSettings
+      taskId={taskId ?? null}
+      runId={runId ?? null}
+      selection={
+        search.case === undefined || search.variant === undefined || search.model === undefined
+          ? null
+          : { caseId: search.case, candidateId: search.variant, model: search.model }
+      }
+    />
+  );
 }
 
 function RunBenchmarkPage({ taskId }: { readonly taskId: string | undefined }) {
@@ -54,6 +70,7 @@ function RunBenchmarkPage({ taskId }: { readonly taskId: string | undefined }) {
       ) : (
         <RunBenchmarkForm
           tasks={tasks}
+          automations={inventory.data?.automations ?? []}
           initialTaskId={taskId ?? null}
           onStarted={(runId, taskId) =>
             void navigate({ to: benchmarksPath, search: { taskId, runId } })

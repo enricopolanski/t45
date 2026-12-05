@@ -1,3 +1,4 @@
+import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
@@ -88,6 +89,30 @@ export const canManage = (
   agent: Pick<Agent, "creatorUserId">,
   member: { readonly userId: string; readonly role: Role },
 ) => member.role === "admin" || agent.creatorUserId === member.userId;
+
+/** What of an agent's setup only people change: what it can reach and run, and how it runs. */
+const PEOPLE_ONLY_SETUP = [
+  "name",
+  "files",
+  "skills",
+  "capabilities",
+  "permissions",
+  "isConversational",
+  "hasSummarizer",
+  "isContainerless",
+] as const;
+
+/**
+ * Whether a change to an agent's setup keeps all but its instructions and models, as an agent
+ * changing another agent may; a key the change leaves out stays as saved.
+ */
+export const hasOnlyInstructionOrModelChanges = (
+  saved: Pick<Agent, (typeof PEOPLE_ONLY_SETUP)[number]>,
+  change: Partial<Pick<Agent, (typeof PEOPLE_ONLY_SETUP)[number]>>,
+) =>
+  PEOPLE_ONLY_SETUP.every(
+    (key) => change[key] === undefined || Equal.equals(change[key], saved[key]),
+  );
 
 export const canChatWithMembers = (agent: Pick<Agent, "status" | "isConversational">) =>
   agent.status === "active" && agent.isConversational;

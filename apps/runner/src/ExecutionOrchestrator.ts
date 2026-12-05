@@ -85,8 +85,16 @@ export const connectOverHttp = Effect.fnUntraced(function* (
               : `${name} (${status.status})`,
         ];
       });
+    // A connected server's tools join OpenCode's tool registry only after a 100 ms debounce, with no
+    // signal for it, so the servers must already have been connected one poll earlier.
+    let wereConnected = false;
     yield* client.mcp.list().pipe(
-      Effect.filterOrFail((listed) => unconnected(listed).length === 0),
+      Effect.filterOrFail((listed) => {
+        const areConnected = unconnected(listed).length === 0;
+        const isSettled = areConnected && wereConnected;
+        wereConnected = areConnected;
+        return isSettled;
+      }),
       Effect.retry(Schedule.spaced("500 millis")),
       Effect.timeout("1 minute"),
       Effect.catchTags({

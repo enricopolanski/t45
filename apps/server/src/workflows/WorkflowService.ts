@@ -1,4 +1,9 @@
-import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
+import {
+  type Automation,
+  AutomationId,
+  formatHandoff,
+  type Handoff,
+} from "@t45/contracts/models/Automation";
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { AccessDenied, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { ChatService } from "../chats/ChatService.ts";
@@ -199,17 +204,6 @@ const decodeAnswer = Schema.decodeUnknownOption(
     }),
   ),
 );
-
-/** A phase's final answer, as the next phase of its automation reads it. */
-interface Handoff {
-  readonly title: string;
-  readonly phase: number;
-  readonly answer: string;
-}
-const handoffText = (handoff: Handoff | undefined) =>
-  handoff === undefined
-    ? ""
-    : `Phase ${handoff.phase} of the automation "${handoff.title}" ran on this step just before you, and answered:\n\n${handoff.answer}`;
 
 /** A person's comment that mentioned the automation, which its run answers. */
 interface Request {
@@ -679,7 +673,7 @@ const make = Effect.gen(function* () {
           "Use step_get_fields to read the input and output values you need. The list below identifies the input and output fields available to you. Use step_propose_value for reviewed fields and step_set_field for other fields.",
           encodeCompactJson(listAutomationFields(work, step)),
           FOR_PEOPLE,
-          handoffText(handoff),
+          handoff === undefined ? "" : formatHandoff(handoff),
           requestText(request),
         ]
           .filter(Boolean)
@@ -703,7 +697,7 @@ const make = Effect.gen(function* () {
         formatAutomationContext(brief),
         `Your automation: ${automation.prompt}. Other people and automations may work on this step at the same time. Do not wait for their work or unrelated fields and sub-steps to be complete.`,
         FOR_PEOPLE,
-        handoffText(handoff),
+        handoff === undefined ? "" : formatHandoff(handoff),
         requestText(request),
       ]
         .filter(Boolean)

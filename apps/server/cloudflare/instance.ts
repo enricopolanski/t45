@@ -135,13 +135,13 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
     const services = yield* Layer.buildWithScope(
       Instance.Dependencies.pipe(
         Layer.provideMerge(Sqlite.layer(state.storage)),
+        Layer.provideMerge(restarts(state)),
         Layer.provide(
           Layer.mergeAll(
             builtInsSource(state, env, builtIns),
             Files.chatDisks(env.FILES, name),
             Files.blobs(env.ATTACHMENTS),
             layerHandler((request) => own.handler!(request)),
-            restarts(state),
             wakeups(state),
           ),
         ),
