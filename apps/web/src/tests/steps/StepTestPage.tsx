@@ -25,7 +25,15 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { CaseInputs } from "./CaseInputs";
-import { type CaseDraft, countChanges, EMPTY_DRAFT, saveCase } from "./caseDraft";
+import {
+  type CaseDraft,
+  type CaseProject,
+  countChanges,
+  EMPTY_DRAFT,
+  listCaseProjects,
+  saveCase,
+} from "./caseDraft";
+import type { StepView } from "@t45/contracts/resources/Workflows";
 
 /** A run copies a live ticket's inputs as they were; a test is inputs we fixed and named. */
 type Case = { readonly name: string; readonly stepId: string; readonly isTest: boolean };
@@ -38,16 +46,27 @@ const toCase = (title: string, stepId: string): Case =>
     ? { name: title.replace(TEST_TITLE, ""), stepId, isTest: true }
     : { name: title.replace(/^TEST /, ""), stepId, isTest: false };
 
-/** The open tickets of the step's project that have reached the same step, as cases. */
+/**
+ * The open tickets that have reached the same step, as cases: of the step's project and of every
+ * project the viewer starts tickets in, where saved cases go.
+ */
 const listCases = async (stepId: string): Promise<ReadonlyArray<Case>> => {
   const { ticket, step } = await api("workflows.getStep", { stepId });
-  const { tickets } = await api("workflows.listTickets", { projectId: ticket.projectId });
-  return tickets.flatMap((entry) =>
-    entry.status.type === "cancelled"
-      ? []
-      : entry.steps
-          .filter(({ stepDefinitionId }) => stepDefinitionId === step.stepDefinitionId)
-          .map(({ id }) => toCase(entry.title, id)),
+  const projects = new Set([
+    ticket.projectId,
+    ...(await api("workflows.listStartableProjects", undefined)).map(({ id }) => id),
+  ]);
+  const lists = await Promise.all(
+    [...projects].map((projectId) => api("workflows.listTickets", { projectId })),
+  );
+  return lists.flatMap(({ tickets }) =>
+    tickets.flatMap((entry) =>
+      entry.status.type === "cancelled"
+        ? []
+        : entry.steps
+            .filter(({ stepDefinitionId }) => stepDefinitionId === step.stepDefinitionId)
+            .map(({ id }) => toCase(entry.title, id)),
+    ),
   );
 };
 
@@ -174,16 +193,20 @@ function CaseView({
           {isNaming ? (
             <NameDialog
               initial={testName}
+              view={view}
               onClose={() => setIsNaming(false)}
-              onSave={(name) => {
+              onSave={(name, project) => {
                 setIsNaming(false);
                 setIsSaving(true);
                 setSaveError(null);
-                saveCase(view, draft, `${TEST_TITLE}${name}`).then(onSaved, (error: unknown) => {
-                  setIsSaving(false);
-                  console.error("Saving the test case failed", error);
-                  setSaveError(describeFailure(error));
-                });
+                saveCase(view, draft, `${TEST_TITLE}${name}`, project).then(
+                  onSaved,
+                  (error: unknown) => {
+                    setIsSaving(false);
+                    console.error("Saving the test case failed", error);
+                    setSaveError(describeFailure(error));
+                  },
+                );
               }}
             />
           ) : null}
@@ -193,40 +216,77 @@ function CaseView({
   );
 }
 
-/** Asks the new test's name. */
+/** Asks the new test's name, and the project it goes to when more than one can take it. */
 function NameDialog({
   initial,
+  view,
   onClose,
   onSave,
 }: {
   readonly initial: string;
+  readonly view: StepView;
   readonly onClose: () => void;
-  readonly onSave: (name: string) => void;
+  readonly onSave: (name: string, project: CaseProject) => void;
 }) {
   const [name, setName] = useState(initial);
+  const [projects, setProjects] = useState<ReadonlyArray<CaseProject> | null>(null);
+  const [projectId, setProjectId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  useEffect(() => {
+    listCaseProjects(view).then(setProjects, (error: unknown) =>
+      setLoadError(describeFailure(error)),
+    );
+  }, [view]);
+  const project = projects?.find(({ id }) => id === projectId) ?? projects?.[0];
   return (
     <Dialog open onOpenChange={(isOpen) => (isOpen ? undefined : onClose())}>
       <DialogPopup className="sm:max-w-md">
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            if (name.trim() !== "") onSave(name.trim());
+            if (name.trim() !== "" && project !== undefined) onSave(name.trim(), project);
           }}
         >
           <DialogHeader>
             <DialogTitle>Save test case</DialogTitle>
           </DialogHeader>
           <DialogPanel>
-            <Input
-              aria-label="Test name"
-              autoFocus
-              placeholder="e.g. Without the second record"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
+            <div className="flex flex-col gap-3">
+              <Input
+                aria-label="Test name"
+                autoFocus
+                placeholder="e.g. Without the second record"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+              />
+              {loadError !== null ? (
+                <ErrorText text={loadError} />
+              ) : projects !== null && projects.length === 0 ? (
+                <ErrorText text="No project you can start tickets in takes these inputs." />
+              ) : projects !== null && projects.length > 1 ? (
+                <Select
+                  value={project?.id ?? null}
+                  onValueChange={(id) => {
+                    if (typeof id === "string") setProjectId(id);
+                  }}
+                  items={projects.map(({ id, name: label }) => ({ value: id, label }))}
+                >
+                  <SelectTrigger aria-label="Project">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {projects.map(({ id, name: label }) => (
+                      <SelectItem key={id} value={id}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              ) : null}
+            </div>
           </DialogPanel>
           <DialogFooter>
-            <Button type="submit" disabled={name.trim() === ""}>
+            <Button type="submit" disabled={name.trim() === "" || project === undefined}>
               Save
             </Button>
           </DialogFooter>

@@ -2,7 +2,7 @@ import type { FieldValues } from "@t45/contracts/models/Field";
 import { FieldValue, type StepView } from "@t45/contracts/resources/Workflows";
 import { Schema } from "effect";
 
-import { api } from "../../rpc/api";
+import { api, type ApiSuccess } from "../../rpc/api";
 
 /** The case's input records as changed on the page, not yet saved: by record key. */
 export type CaseDraft = {
@@ -35,24 +35,38 @@ const withoutFiles = (collection: Collection, values: FieldValues): FieldValues 
   );
 };
 
+export type CaseProject = ApiSuccess<"workflows.listStartableProjects">[number];
+
 /**
- * Saves the case's inputs, with the draft applied, as a new case: a new ticket of the same project
- * taken to the same step. The records the step completes one by one always get copies, so cases
- * never share them; other records only when edited. Each step on the way gets the inputs it holds,
- * candidates as associations. What the step itself holds, such as typed values and results, stays
- * behind. Everything is read from the step's own view: an open ticket shows only the step it's in.
- * Resolves to the new case's step.
+ * The projects a case of `view` can be saved to: those the viewer starts tickets in whose first
+ * step needs no input the step doesn't read, such as files only the original ticket holds. The
+ * step's own project comes first.
+ */
+export const listCaseProjects = async (view: StepView) =>
+  (await api("workflows.listStartableProjects", undefined))
+    .filter(({ providedInputs }) =>
+      providedInputs.every(
+        ({ field, isRequired }) => !isRequired || view.inputs.some(({ key }) => key === field.id),
+      ),
+    )
+    .toSorted((left, right) =>
+      left.id === view.ticket.projectId ? -1 : right.id === view.ticket.projectId ? 1 : 0,
+    );
+
+/**
+ * Saves the case's inputs, with the draft applied, as a new case: a new ticket of `project` taken
+ * to the same step, which its workflow must have. The records the step completes one by one always
+ * get copies, so cases never share them; other records only when edited. Each step on the way gets
+ * the inputs it holds, candidates as associations. What the step itself holds, such as typed values
+ * and results, stays behind. Everything is read from the step's own view: an open ticket shows only
+ * the step it's in. Resolves to the new case's step.
  */
 export const saveCase = async (
   view: StepView,
   draft: CaseDraft,
   title: string,
+  project: CaseProject,
 ): Promise<string> => {
-  // The first step needs the inputs it's given as the ticket starts; checked before copying.
-  const project = (await api("workflows.listStartableProjects", undefined)).find(
-    ({ id }) => id === view.ticket.projectId,
-  );
-  if (project === undefined) throw new Error(`You can't start tickets of ${view.projectName}.`);
   const id = Math.random().toString(36).slice(2, 8);
   const items = view.calculatedReview?.items;
   // Old key → the new case's key.
@@ -93,7 +107,7 @@ export const saveCase = async (
     }),
   );
   let { stepId } = await api("workflows.startTicket", {
-    projectId: view.ticket.projectId,
+    projectId: project.id,
     title,
     values,
   });
