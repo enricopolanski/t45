@@ -35,6 +35,8 @@ export type CalculationForm = typeof CalculationForm.Type;
 const Metric = Schema.Struct({
   id: TrimmedNonEmptyString,
   label: LocalizedText,
+  /** How the figure is worked out, shown on hovering its column's header. */
+  formula: Schema.optionalKey(LocalizedText),
   value: Schema.NullOr(Schema.Finite),
   decimals: FieldDecimals,
   unit: Schema.String,
@@ -95,6 +97,8 @@ const Section = Schema.Struct({
         Schema.Struct({
           label: LocalizedText,
           atZero: Schema.Finite,
+          /** Taken off the figure at every percentage, such as a cost the figure doesn't scale. */
+          offset: Schema.optionalKey(Schema.Finite),
           unit: Schema.String,
           decimals: FieldDecimals,
           fieldId: Schema.optionalKey(FieldPathSegment),

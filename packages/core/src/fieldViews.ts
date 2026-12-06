@@ -46,6 +46,9 @@ export const buildFieldViews = (
       ...(field.type === "number" && field.decimals !== undefined
         ? { decimals: field.decimals }
         : {}),
+      ...(field.type === "number" && field.decimalsBelowOne !== undefined
+        ? { decimalsBelowOne: field.decimalsBelowOne }
+        : {}),
       ...(field.type === "number" && field.unit !== undefined ? { unit: field.unit } : {}),
       ...(field.type === "select" && field.tones !== undefined ? { tones: field.tones } : {}),
       ...(field.type === "select" && field.isMultiple === true ? { isMultiple: true } : {}),

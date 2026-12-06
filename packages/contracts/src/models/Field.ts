@@ -111,6 +111,8 @@ const NumberField = Schema.Struct({
   type: Schema.Literal("number"),
   defaultValue: DefaultValue,
   decimals: Schema.optionalKey(FieldDecimals),
+  /** Decimals for values below 1 other than 0, such as 3 for small prices shown with 2 otherwise. */
+  decimalsBelowOne: Schema.optionalKey(FieldDecimals),
   unit: Schema.optionalKey(FieldUnit),
 });
 

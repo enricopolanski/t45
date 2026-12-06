@@ -56,13 +56,12 @@ const listEntryResults = (
       ]);
   return new Map(
     [...byGroup].map(([fieldId, linked]): [string, EntryResults] => {
-      const metrics = [
-        ...new Map(linked.flatMap(({ row }) => row.metrics.map((m) => [m.id, m.label]))),
-      ];
+      const metrics = [...new Map(linked.flatMap(({ row }) => row.metrics.map((m) => [m.id, m])))];
       return [
         fieldId,
         {
-          headers: metrics.map(([, label]) => label),
+          headers: metrics.map(([, { label }]) => label),
+          formulas: metrics.map(([, { formula }]) => formula),
           isPending,
           byEntry: new Map(
             linked.map(({ entryId, row }) => [
@@ -134,11 +133,18 @@ function Meter({
   const figureAt = (percentage: number) =>
     figure === undefined
       ? 0
-      : Number((figure.atZero * (1 - percentage / 100)).toFixed(figure.decimals));
+      : Number(
+          (figure.atZero * (1 - percentage / 100) - (figure.offset ?? 0)).toFixed(figure.decimals),
+        );
   const fixed = [
     ...(marks ?? []),
     ...(figure !== undefined && typeof original === "number" && figure.atZero > 0
-      ? [{ label: t("Original: {0}", amount(original)), at: 100 * (1 - original / figure.atZero) }]
+      ? [
+          {
+            label: t("Original: {0}", amount(original)),
+            at: 100 * (1 - (original + (figure.offset ?? 0)) / figure.atZero),
+          },
+        ]
       : []),
   ].filter((mark) => mark.at >= 0 && mark.at <= 100);
   const enter = () => {
@@ -213,7 +219,7 @@ function FiguresAtBands({ meter }: { readonly meter: NonNullable<CalculationSect
         <span className="text-xs/4 font-medium">{label}</span>
         <output className="control-frame h-8.5 items-center gap-2 px-3 text-sm tabular-nums sm:h-7.5">
           <span className="text-muted-foreground">{figure.unit}</span>
-          {format.format(figure.atZero * (1 - bands[index]! / 100))}
+          {format.format(figure.atZero * (1 - bands[index]! / 100) - (figure.offset ?? 0))}
         </output>
       </div>
       {formula === undefined ? null : (
