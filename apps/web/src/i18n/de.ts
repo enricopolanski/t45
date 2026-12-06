@@ -106,6 +106,7 @@ export const de = {
   "People complete these records on the step": "Datensätze werden in diesem Schritt ergänzt",
   "Fields people fill in": "Felder zum Ausfüllen",
   "{0} is optional": "{0} ist optional",
+  "{0} can't be changed": "{0} ist nicht änderbar",
   "Item sections": "Ticketbereiche",
   "To review": "Zu prüfen",
   "1 item waiting for your review": "1 Eintrag wartet auf deine Prüfung",
@@ -1384,6 +1385,10 @@ export const de = {
   "Restore {0}": "{0} wiederherstellen",
   "Why it fits · Fit {0}%": "Was dafür spricht · {0} % Übereinstimmung",
   "changed which candidates are compared": "hat geändert, welche Kandidaten verglichen werden",
+  German: "Deutsch",
+  Italian: "Italienisch",
+  "Label in {0}": "Beschriftung auf {0}",
+  "Description in {0}": "Beschreibung auf {0}",
 } as const;
 
 export type Message = keyof typeof de;

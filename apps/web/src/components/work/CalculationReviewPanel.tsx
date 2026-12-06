@@ -1,11 +1,12 @@
 import type {
-  CalculationCard,
+  CalculationCard as StoredCalculationCard,
   CalculationEdits,
-  CalculationForm,
-  CalculationSection,
-  CalculationTable,
+  CalculationForm as StoredCalculationForm,
+  CalculationSection as StoredCalculationSection,
+  CalculationTable as StoredCalculationTable,
 } from "@t45/contracts/models/CalculationReview";
-import type { StepView } from "@t45/contracts/resources/Workflows";
+import type { Localized } from "@t45/contracts/models/Localization";
+import type { StepView as StoredStepView } from "@t45/contracts/resources/Workflows";
 import { useState, type FormEvent } from "react";
 import { useLocale, useTranslation } from "~/i18n/locale";
 
@@ -22,6 +23,13 @@ import { CalculationItems, formatMetric } from "./CalculationItems";
 import { CardFold } from "./CardFold";
 import { useCandidates } from "./ItemCandidates";
 import { formatStepResultValue } from "./formatStepResultValue";
+
+// As the page shows them: each text in the viewer's language.
+type CalculationCard = Localized<StoredCalculationCard>;
+type CalculationForm = Localized<StoredCalculationForm>;
+type CalculationSection = Localized<StoredCalculationSection>;
+type CalculationTable = Localized<StoredCalculationTable>;
+type StepView = Localized<StoredStepView>;
 
 function LineText({ text, link }: CalculationCard["lines"][number]) {
   return link && /^https?:\/\/\S+$/iu.test(link) ? (
@@ -297,7 +305,14 @@ export function CalculationReviewPanel({
     return (
       <>
         {section.forms.map((form) => (
-          <div key={JSON.stringify([form.rowId, form.editors.map(({ id }) => id)])}>
+          // A row may have several forms, even without editors, told apart by their labels.
+          <div
+            key={JSON.stringify([
+              form.rowId,
+              form.label ?? form.actionLabel,
+              form.editors.map(({ id }) => id),
+            ])}
+          >
             {renderForm(form)}
           </div>
         ))}

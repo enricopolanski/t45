@@ -382,6 +382,7 @@ const asHeld = (field: Field): Field =>
           ? "_"
           : [
                 "description",
+                "translations",
                 "defaultValue",
                 "isDetailOnly",
                 "isMarkdown",
@@ -399,7 +400,7 @@ const asHeld = (field: Field): Field =>
 
 /**
  * Once a collection has records, its fields only grow: every field it had stays as it was, save
- * its name, description, default, display settings and a top-level select's options, and its
+ * its name, description, translations, default, display settings and a top-level select's options, and its
  * primary key stays the same.
  * Fields and options can go only while no record holds them: see `removedFields` and
  * `removedOptions`.

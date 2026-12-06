@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { FieldDecimals, FieldPathSegment } from "./Field.ts";
+import { LocalizedText } from "./Localization.ts";
 import { StepResultValue } from "./StepResultHistory.ts";
 import { TrimmedNonEmptyString } from "./primitives.ts";
 
@@ -10,7 +11,7 @@ export type CalculationEdits = typeof CalculationEdits.Type;
 
 const Editor = Schema.Struct({
   id: TrimmedNonEmptyString,
-  label: Schema.String,
+  label: LocalizedText,
   value: EditValue,
   sourceValue: EditValue,
 });
@@ -25,15 +26,15 @@ const NumberEditor = Schema.Struct({
 });
 export const CalculationForm = Schema.Struct({
   rowId: FieldPathSegment,
-  label: Schema.optionalKey(Schema.String),
-  actionLabel: Schema.optionalKey(Schema.String),
+  label: Schema.optionalKey(LocalizedText),
+  actionLabel: Schema.optionalKey(LocalizedText),
   editors: Schema.Array(Schema.Union([TextEditor, NumberEditor])),
 });
 export type CalculationForm = typeof CalculationForm.Type;
 
 const Metric = Schema.Struct({
   id: TrimmedNonEmptyString,
-  label: Schema.String,
+  label: LocalizedText,
   value: Schema.NullOr(Schema.Finite),
   decimals: FieldDecimals,
   unit: Schema.String,
@@ -45,21 +46,21 @@ const Metric = Schema.Struct({
   isBelowTarget: Schema.optionalKey(Schema.Boolean),
 });
 const Line = Schema.Struct({
-  text: Schema.String,
+  text: LocalizedText,
   link: Schema.optionalKey(Schema.String),
   /** The candidate a table row's line names: the row gets the candidate's details and removal. */
   recordKey: Schema.optionalKey(Schema.String),
 });
 const Card = Schema.Struct({
-  label: Schema.String,
+  label: LocalizedText,
   value: Schema.optionalKey(StepResultValue),
   lines: Schema.Array(Line),
-  details: Schema.optionalKey(Schema.Struct({ label: Schema.String, lines: Schema.Array(Line) })),
+  details: Schema.optionalKey(Schema.Struct({ label: LocalizedText, lines: Schema.Array(Line) })),
 });
 export type CalculationCard = typeof Card.Type;
 const Table = Schema.Struct({
-  label: Schema.String,
-  columns: Schema.Array(Schema.String),
+  label: LocalizedText,
+  columns: Schema.Array(LocalizedText),
   /** One line per column; a line's link opens its cell's text. */
   rows: Schema.Array(Schema.Array(Line)),
 });
@@ -67,7 +68,7 @@ export type CalculationTable = typeof Table.Type;
 
 const Section = Schema.Struct({
   key: TrimmedNonEmptyString,
-  label: Schema.String,
+  label: LocalizedText,
   forms: Schema.Array(CalculationForm),
   cards: Schema.Array(Card),
   tables: Schema.optionalKey(Schema.Array(Table)),
@@ -77,13 +78,13 @@ const Section = Schema.Struct({
    */
   meter: Schema.optionalKey(
     Schema.Struct({
-      label: Schema.String,
+      label: LocalizedText,
       value: Schema.NullOr(Schema.Finite),
       /** Where the bar turns from red to yellow, and from yellow to green; halfway without them. */
       bands: Schema.optionalKey(Schema.Tuple([Schema.Finite, Schema.Finite])),
       /** Fixed points on the bar, each at its percentage. */
       marks: Schema.optionalKey(
-        Schema.Array(Schema.Struct({ label: Schema.String, at: Schema.Finite })),
+        Schema.Array(Schema.Struct({ label: LocalizedText, at: Schema.Finite })),
       ),
       /**
        * The figure a percentage stands for, falling in line from `atZero` at 0 to nothing at 100,
@@ -92,11 +93,20 @@ const Section = Schema.Struct({
        */
       figure: Schema.optionalKey(
         Schema.Struct({
-          label: Schema.String,
+          label: LocalizedText,
           atZero: Schema.Finite,
           unit: Schema.String,
           decimals: FieldDecimals,
           fieldId: Schema.optionalKey(FieldPathSegment),
+          /**
+           * The figure at each band, in the bands' order, shown fixed under the record's fields: its
+           * name, and how it comes about beside it.
+           */
+          atBands: Schema.optionalKey(
+            Schema.Array(
+              Schema.Struct({ label: LocalizedText, formula: Schema.optionalKey(LocalizedText) }),
+            ),
+          ),
         }),
       ),
     }),
@@ -104,8 +114,8 @@ const Section = Schema.Struct({
   rows: Schema.Array(
     Schema.Struct({
       id: FieldPathSegment,
-      label: Schema.String,
-      note: Schema.String,
+      label: LocalizedText,
+      note: LocalizedText,
       metrics: Schema.Array(Metric),
       form: CalculationForm,
       isVisible: Schema.Boolean,
@@ -113,20 +123,20 @@ const Section = Schema.Struct({
       entry: Schema.optionalKey(Schema.Struct({ fieldId: FieldPathSegment, id: FieldPathSegment })),
     }),
   ),
-  additionalRowsLabel: Schema.optionalKey(Schema.String),
-  emptyRowsLabel: Schema.optionalKey(Schema.String),
+  additionalRowsLabel: Schema.optionalKey(LocalizedText),
+  emptyRowsLabel: Schema.optionalKey(LocalizedText),
 });
 export type CalculationSection = typeof Section.Type;
 
 export const CalculationReview = Schema.Struct({
   /** Points for the whole calculation that don't hold up approval. */
   notices: Schema.optionalKey(
-    Schema.Array(Schema.Struct({ label: Schema.String, lines: Schema.Array(Schema.String) })),
+    Schema.Array(Schema.Struct({ label: LocalizedText, lines: Schema.Array(LocalizedText) })),
   ),
   sections: Schema.Array(Section),
   canApprove: Schema.Boolean,
-  approvalLabel: Schema.optionalKey(Schema.String),
-  blockingReason: Schema.optionalKey(Schema.String),
+  approvalLabel: Schema.optionalKey(LocalizedText),
+  blockingReason: Schema.optionalKey(LocalizedText),
 });
 export type CalculationReview = typeof CalculationReview.Type;
 

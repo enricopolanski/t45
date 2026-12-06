@@ -37,6 +37,17 @@ export const withItemEdits = (
   return defaults.length === 0 ? values : { ...values, ...Object.fromEntries(defaults) };
 };
 
+/** What people entered for a record, without the fields they can't change. */
+export const withoutReadOnlyEdits = (
+  config: CalculatorItems,
+  edits: FieldValues | undefined,
+): FieldValues | undefined =>
+  edits === undefined || !config.readOnly?.length
+    ? edits
+    : Object.fromEntries(
+        Object.entries(edits).filter(([key]) => !config.readOnly!.includes(topLevel(key))),
+      );
+
 /**
  * The labels of the values a record still lacks: each field that isn't optional, a repeatable
  * group needing a row and each row's fields that aren't optional.

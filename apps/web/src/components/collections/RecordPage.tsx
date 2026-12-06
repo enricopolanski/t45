@@ -1,4 +1,4 @@
-import { useTranslation } from "~/i18n/locale";
+import { useLocalizedView, useTranslation } from "~/i18n/locale";
 import { canEditRecords, type Collection } from "@t45/contracts/models/Collection";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { CollectionRecordView } from "@t45/contracts/resources/Collections";
@@ -46,11 +46,12 @@ export function RecordPage({
   const collectionRoute = isInSettings
     ? "/settings/collections/$collectionId"
     : "/collections/$collectionId";
-  const [loaded, setLoaded] = useState<{
+  const [stored, setLoaded] = useState<{
     readonly collection: Collection;
     readonly record: CollectionRecordView | null;
     readonly extensions: ApiSuccess<"collections.getRecordExtensions">;
   } | null>(null);
+  const loaded = useLocalizedView(stored);
   const [error, setError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
 

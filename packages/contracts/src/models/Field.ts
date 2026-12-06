@@ -23,6 +23,21 @@ export type RecordTableColumns = typeof RecordTableColumns.Type;
 
 export const hasDistinctIds = (ids: ReadonlyArray<string>) => new Set(ids).size === ids.length;
 
+/** A field's label and description in one language. */
+const FieldText = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  description: Schema.optionalKey(Schema.String),
+});
+type FieldText = typeof FieldText.Type;
+
+export const FieldTranslations = Schema.Struct({
+  de: Schema.optionalKey(FieldText),
+  it: Schema.optionalKey(FieldText),
+}).annotate({
+  description:
+    "The label and description in German and Italian; the field's own label and description are in English.",
+});
+
 const FieldBase = {
   id: FieldPathSegment.annotate({
     description: "Identifier unique among sibling fields; used in dotted field paths.",
@@ -31,6 +46,7 @@ const FieldBase = {
   description: Schema.optionalKey(
     Schema.String.annotate({ description: "Guidance shown below the field label." }),
   ),
+  translations: Schema.optionalKey(FieldTranslations),
   isDetailOnly: Schema.optionalKey(
     Schema.Boolean.annotate({
       description:

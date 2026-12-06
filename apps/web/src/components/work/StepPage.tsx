@@ -1,4 +1,4 @@
-import { useTranslation } from "~/i18n/locale";
+import { useLocalizedView, useTranslation } from "~/i18n/locale";
 import type { AutomationId } from "@t45/contracts/models/Automation";
 import { AutomationSkipReason, openProposals } from "@t45/contracts/models/Workflow";
 import { StringId } from "@t45/contracts/models/primitives";
@@ -92,7 +92,8 @@ const isAutomationSkipReason = Schema.is(AutomationSkipReason);
 export function StepPage({ stepId }: { readonly stepId: string }) {
   const t = useTranslation();
   const stepView = isStepId(stepId) ? stepViews({ stepId }) : null;
-  const { data: view, error: loadError, refresh } = useApiQuery(stepView);
+  const { data: loadedView, error: loadError, refresh } = useApiQuery(stepView);
+  const view = useLocalizedView(loadedView);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Set once Mark done is tried; from then on, what's missing shows and clears as it's filled.
