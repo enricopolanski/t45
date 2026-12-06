@@ -1,5 +1,6 @@
+import { localizeView } from "@t45/contracts/models/Localization";
 import { type Locale } from "@t45/contracts/models/User";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 
 import { de, type Message } from "./de";
 import { it } from "./it";
@@ -81,3 +82,9 @@ export function translateChoices<Key extends string>(
     Object.entries<Message>(choices).map(([key, message]) => [key, t(message)]),
   ) as Readonly<Record<Key, string>>;
 }
+
+/** `value` in the viewer's language: its texts, and its fields where they have translations. */
+export const useLocalizedView = <A>(value: A) => {
+  const locale = useLocale();
+  return useMemo(() => localizeView(value, locale), [value, locale]);
+};

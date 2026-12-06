@@ -16,6 +16,7 @@ import { StepResultVersion } from "../models/StepResultHistory.ts";
 import {
   ComparisonFields,
   Field,
+  FieldTranslations,
   FieldDecimals,
   FieldPathSegment,
   FieldTones,
@@ -177,6 +178,7 @@ export class FieldView extends Schema.Opaque<FieldView>()(
     key: TrimmedNonEmptyString,
     label: TrimmedNonEmptyString,
     description: Schema.String,
+    translations: Schema.optionalKey(FieldTranslations),
     type: Schema.Union(Field.members.map((member) => member.fields.type)),
     /** A select field's choices, else empty. */
     options: Schema.Array(Schema.String),

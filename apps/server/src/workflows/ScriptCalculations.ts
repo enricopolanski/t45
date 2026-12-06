@@ -3,7 +3,11 @@ import * as NodeCrypto from "node:crypto";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import { canUse } from "@t45/contracts/models/Agent";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
-import { itemStatus, withItemEdits } from "@t45/contracts/models/CalculationItems";
+import {
+  itemStatus,
+  withItemEdits,
+  withoutReadOnlyEdits,
+} from "@t45/contracts/models/CalculationItems";
 import { recordKeys } from "@t45/contracts/models/Field";
 import {
   applyScriptResultValues,
@@ -197,7 +201,8 @@ export const makeScriptCalculations = Effect.gen(function* () {
           (!binding.review ||
             !binding.items.fields.every((id) =>
               binding.inputs[binding.items!.input]?.records?.fields.includes(id),
-            ))) ||
+            ) ||
+            !(binding.items.readOnly ?? []).every((id) => binding.items!.fields.includes(id)))) ||
         !(yield* canReadRecordInputs(workflow.creatorUserId, steps, binding)) ||
         Object.keys(binding.inputs).length !== inputs.length ||
         !inputs.every(
@@ -328,7 +333,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
                           values: withItemEdits(
                             itemFields,
                             row.values,
-                            calculation?.items?.[row.key],
+                            withoutReadOnlyEdits(binding.items!, calculation?.items?.[row.key]),
                           ),
                         },
                       ]
@@ -709,7 +714,12 @@ export const makeScriptCalculations = Effect.gen(function* () {
     const definitions = config.fields.flatMap((id) =>
       collection.fields.filter((definition) => definition.id === id),
     );
-    const edits = step.calculation?.items ?? {};
+    const edits = Object.fromEntries(
+      Object.entries(step.calculation?.items ?? {}).map(([key, entered]) => [
+        key,
+        withoutReadOnlyEdits(config, entered) ?? {},
+      ]),
+    );
     const excludedItems = step.calculation?.excludedItems ?? {};
     const candidateInputs = readCandidateInputs(ticket, version.steps, destination, step);
     return {

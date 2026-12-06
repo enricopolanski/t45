@@ -681,9 +681,15 @@ export function FormGrid({
 }) {
   return (
     <div className={cn(FORM_GRIDS[form.spacing], className)}>
-      {form.fields.map(({ view, span }) => (
-        <FieldEditor key={view.key} {...props} field={view} span={span} />
-      ))}
+      {form.fields.map(({ view, span }) =>
+        view.isReadOnly ? (
+          <fieldset key={view.key} disabled className="contents">
+            <FieldEditor {...props} field={view} span={span} />
+          </fieldset>
+        ) : (
+          <FieldEditor key={view.key} {...props} field={view} span={span} />
+        ),
+      )}
       {children}
     </div>
   );

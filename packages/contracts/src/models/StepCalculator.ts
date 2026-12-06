@@ -50,6 +50,8 @@ export const CalculatorItems = Schema.Struct({
   fields: Schema.UniqueArray(FieldPathSegment),
   /** Paths, `field` or `group.field`, a record is complete without. */
   optional: Schema.optionalKey(Schema.UniqueArray(TrimmedNonEmptyString)),
+  /** Of `fields`, those people see but can't change: the record's own value always counts. */
+  readOnly: Schema.optionalKey(Schema.UniqueArray(FieldPathSegment)),
 });
 export type CalculatorItems = typeof CalculatorItems.Type;
 

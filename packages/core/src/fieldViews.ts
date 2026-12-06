@@ -39,6 +39,7 @@ export const buildFieldViews = (
       key: path,
       label: field.label,
       description: field.description ?? "",
+      ...(field.translations === undefined ? {} : { translations: field.translations }),
       type: field.type,
       options: field.type === "select" ? field.options : [],
       value: field.type === "group" ? null : (value ?? null),
