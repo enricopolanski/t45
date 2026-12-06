@@ -23,7 +23,7 @@ export function CaseInputs({
   const [editing, setEditing] = useState<{ field: Field; key: string } | null>(null);
   const editedRecord = editing?.field.records.find(({ key }) => key === editing.key);
   return (
-    <CardFold title="Inputs">
+    <CardFold title="Inputs" defaultOpen={false}>
       {fields.map((field) => {
         if (field.collection === null) return null;
         const records = field.records
