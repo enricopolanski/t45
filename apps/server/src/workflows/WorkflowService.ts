@@ -2428,6 +2428,7 @@ const make = Effect.gen(function* () {
     const values = input.values ?? {};
     if (
       definition === undefined ||
+      items.view.readOnly?.includes(input.fieldId) ||
       !Object.keys(values).every(
         (key) => key === input.fieldId || key.startsWith(`${input.fieldId}.`),
       ) ||

@@ -95,6 +95,26 @@ describe("records", () => {
 });
 
 describe("field changes after records exist", () => {
+  it("let a group gain fields but not change or lose the ones it had", () => {
+    const withFields = (inner: ReadonlyArray<unknown>) => ({
+      ...listings,
+      fields: decodeFields(
+        encodeFields(fields).map((field) =>
+          field.id === "f_packs" ? { ...field, fields: inner } : field,
+        ),
+      ),
+    });
+    const rolls = { id: "f_rolls", label: "Rolls", type: "number" };
+    const weight = { id: "f_weight", label: "Weight", type: "number" };
+    assert.isNull(fieldsChangeRefusal(listings, withFields([rolls, weight])));
+    assert.isNull(fieldsChangeRefusal(listings, withFields([weight, rolls])));
+    assert.strictEqual(
+      fieldsChangeRefusal(listings, withFields([{ ...rolls, type: "text" }, weight])),
+      "fields_locked",
+    );
+    assert.strictEqual(fieldsChangeRefusal(listings, withFields([weight])), "fields_locked");
+  });
+
   it("allows Markdown display to change without changing a text field's stored values or type", () => {
     const after = {
       ...listings,

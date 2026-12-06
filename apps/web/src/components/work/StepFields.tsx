@@ -279,6 +279,8 @@ export type EntryResult = {
 /** Values worked out for a group's entries: the columns' headers, and each entry's cells by its id. */
 export type EntryResults = {
   readonly headers: ReadonlyArray<string>;
+  /** How each column's values are worked out, by column, shown on hovering its header. */
+  readonly formulas?: ReadonlyArray<string | undefined>;
   readonly byEntry: ReadonlyMap<string, ReadonlyArray<EntryResult>>;
   /** While they are being worked out again, their cells wait and can't be typed into. */
   readonly isPending: boolean;
@@ -346,19 +348,23 @@ function Unit({ field, className }: { readonly field: FieldView; readonly classN
  * decimals but not its unit. Leaving the input unchanged saves nothing, so a shown rounding never
  * replaces the value.
  */
-const storedText = (field: FieldView) =>
-  field.value === null
-    ? ""
-    : field.type === "date"
-      ? String(field.value).slice(0, 10)
-      : field.type === "number" && typeof field.value === "number"
-        ? // A number input takes a decimal point; the browser shows it in the viewer's language.
-          // padded to the field's decimals, never rounding away digits the value holds.
-          field.decimals === undefined ||
-          Number(field.value.toFixed(field.decimals)) !== field.value
-          ? String(field.value)
-          : field.value.toFixed(field.decimals)
-        : String(field.value);
+/** The decimals a number shows: more below 1, save 0, when its field asks for them. */
+const decimalsOf = (field: FieldView, value: number) =>
+  value !== 0 && Math.abs(value) < 1 && field.decimalsBelowOne !== undefined
+    ? field.decimalsBelowOne
+    : field.decimals;
+
+const storedText = (field: FieldView) => {
+  if (field.value === null) return "";
+  if (field.type === "date") return String(field.value).slice(0, 10);
+  if (field.type !== "number" || typeof field.value !== "number") return String(field.value);
+  // A number input takes a decimal point; the browser shows it in the viewer's language,
+  // padded to the field's decimals, never rounding away digits the value holds.
+  const decimals = decimalsOf(field, field.value);
+  return decimals === undefined || Number(field.value.toFixed(decimals)) !== field.value
+    ? String(field.value)
+    : field.value.toFixed(decimals);
+};
 
 /** What the field saves from what was typed into it: nothing, a number, or the text. */
 const typedValue = (field: FieldView, typed: string): StepFieldValue =>
@@ -681,9 +687,15 @@ export function FormGrid({
 }) {
   return (
     <div className={cn(FORM_GRIDS[form.spacing], className)}>
-      {form.fields.map(({ view, span }) => (
-        <FieldEditor key={view.key} {...props} field={view} span={span} />
-      ))}
+      {form.fields.map(({ view, span }) =>
+        view.isReadOnly ? (
+          <fieldset key={view.key} disabled className="contents">
+            <FieldEditor {...props} field={view} span={span} />
+          </fieldset>
+        ) : (
+          <FieldEditor key={view.key} {...props} field={view} span={span} />
+        ),
+      )}
       {children}
     </div>
   );
@@ -1249,9 +1261,22 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
                 )}
               </th>
             ))}
-            {results?.headers.map((header) => (
+            {results?.headers.map((header, at) => (
               <th key={`result-${header}`} scope="col" className={cn(headerCell, "text-right")}>
-                {header}
+                {results.formulas?.[at] === undefined ? (
+                  header
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span className="cursor-help underline decoration-dotted underline-offset-2" />
+                      }
+                    >
+                      {header}
+                    </TooltipTrigger>
+                    <TooltipPopup>{results.formulas[at]}</TooltipPopup>
+                  </Tooltip>
+                )}
               </th>
             ))}
             {hasDetails ? (

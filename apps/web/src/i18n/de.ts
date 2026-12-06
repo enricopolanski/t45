@@ -122,6 +122,7 @@ export const de = {
   "People complete these records on the step": "Datensätze werden in diesem Schritt ergänzt",
   "Fields people fill in": "Felder zum Ausfüllen",
   "{0} is optional": "{0} ist optional",
+  "{0} can't be changed": "{0} ist nicht änderbar",
   "Item sections": "Ticketbereiche",
   "To review": "Zu prüfen",
   "1 item waiting for your review": "1 Eintrag wartet auf deine Prüfung",
@@ -1577,6 +1578,10 @@ export const de = {
   "Best: {0} · {1}": "Am besten: {0} · {1}",
   "A benchmark compares like with like: an agent's compares agents on its cases, an automation's compares automations on its cases' step. Chained and parallel automations can't be benchmarked yet: an attempt starts one automation.":
     "Ein Benchmark vergleicht Gleiches mit Gleichem: der eines Agenten vergleicht Agenten mit seinen Fällen, der einer Automatisierung vergleicht Automatisierungen im Schritt seiner Fälle. Verkettete und parallele Automatisierungen lassen sich noch nicht benchmarken: Ein Versuch startet eine Automatisierung.",
+  German: "Deutsch",
+  Italian: "Italienisch",
+  "Label in {0}": "Beschriftung auf {0}",
+  "Description in {0}": "Beschreibung auf {0}",
 } as const;
 
 export type Message = keyof typeof de;

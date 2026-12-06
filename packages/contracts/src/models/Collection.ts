@@ -15,6 +15,7 @@ import {
   isSecretField,
   Layout,
   fieldValueProblem,
+  GroupField,
   LayoutFieldId,
   RecordTableColumns as CollectionColumnOrder,
   valuesProblem,
@@ -382,11 +383,13 @@ const asHeld = (field: Field): Field =>
           ? "_"
           : [
                 "description",
+                "translations",
                 "defaultValue",
                 "isDetailOnly",
                 "isMarkdown",
                 "displayLinkOn",
                 "decimals",
+                "decimalsBelowOne",
                 "unit",
                 "tones",
                 "layout",
@@ -397,10 +400,19 @@ const asHeld = (field: Field): Field =>
     ),
   );
 
+/** `kept` without the fields a group gained since `field`: new fields hold no values yet. */
+const withoutAddedFields = (field: Field, kept: Field): Field =>
+  field.type === "group" && kept.type === "group"
+    ? GroupField.make({
+        ...kept,
+        fields: kept.fields.filter((inner) => field.fields.some(({ id }) => id === inner.id)),
+      })
+    : kept;
+
 /**
- * Once a collection has records, its fields only grow: every field it had stays as it was, save
- * its name, description, default, display settings and a top-level select's options, and its
- * primary key stays the same.
+ * Once a collection has records, its fields only grow, groups included: every field it had stays as
+ * it was, save its name, description, translations, default, display settings and a top-level
+ * select's options, and its primary key stays the same.
  * Fields and options can go only while no record holds them: see `removedFields` and
  * `removedOptions`.
  */
@@ -418,7 +430,7 @@ export const fieldsChangeRefusal = (
           asHeld(
             kept.type === "select" && field.type === "select"
               ? { ...kept, options: field.options }
-              : kept,
+              : withoutAddedFields(field, kept),
           ),
         );
   })

@@ -124,6 +124,7 @@ export const it = {
   "People complete these records on the step": "I record vengono completati in questo passaggio",
   "Fields people fill in": "Campi da compilare",
   "{0} is optional": "{0} è facoltativo",
+  "{0} can't be changed": "{0} non è modificabile",
   "Item sections": "Sezioni del ticket",
   "To review": "Da rivedere",
   "1 item waiting for your review": "1 elemento in attesa della tua revisione",
@@ -1578,4 +1579,8 @@ export const it = {
   "Best: {0} · {1}": "Migliore: {0} · {1}",
   "A benchmark compares like with like: an agent's compares agents on its cases, an automation's compares automations on its cases' step. Chained and parallel automations can't be benchmarked yet: an attempt starts one automation.":
     "Un benchmark confronta elementi omogenei: quello di un agente confronta agenti sui suoi casi, quello di un'automazione confronta automazioni sul passaggio dei suoi casi. Le automazioni concatenate e parallele non si possono ancora sottoporre a benchmark: un tentativo avvia una sola automazione.",
+  German: "Tedesco",
+  Italian: "Italiano",
+  "Label in {0}": "Etichetta in {0}",
+  "Description in {0}": "Descrizione in {0}",
 } satisfies Record<Message, string>;

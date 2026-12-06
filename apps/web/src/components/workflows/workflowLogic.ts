@@ -196,6 +196,7 @@ export function retypeField(field: DraftField, type: FieldType): DraftField {
     id: field.id,
     label: field.label,
     ...(field.description === undefined ? {} : { description: field.description }),
+    ...(field.translations === undefined ? {} : { translations: field.translations }),
     ...(field.isDetailOnly === undefined ? {} : { isDetailOnly: field.isDetailOnly }),
   };
   if (type === "select")

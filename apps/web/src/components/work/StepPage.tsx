@@ -1,4 +1,4 @@
-import { useTranslation } from "~/i18n/locale";
+import { useLocalizedView, useTranslation } from "~/i18n/locale";
 import type { AutomationId } from "@t45/contracts/models/Automation";
 import { AutomationSkipReason, openProposals } from "@t45/contracts/models/Workflow";
 import { StringId } from "@t45/contracts/models/primitives";
@@ -89,10 +89,24 @@ const isAutomationSkipReason = Schema.is(AutomationSkipReason);
  * earlier steps filled in, and the open step with its fields, sub-steps, comments, and the
  * actions open to the viewer. Keyed by step, so moving to another step starts fresh.
  */
-export function StepPage({ stepId }: { readonly stepId: string }) {
+export function StepPage({
+  stepId,
+  stepper,
+  inputs,
+  status,
+}: {
+  readonly stepId: string;
+  /** Shown in place of the item's steps, such as a test page's case picker. */
+  readonly stepper?: ReactNode;
+  /** Shown in place of the inputs card, such as a test page's editable case inputs. */
+  readonly inputs?: (fields: StepView["inputs"]) => ReactNode;
+  /** Shown in place of the step's status, such as a test page's case actions. */
+  readonly status?: (view: StepView) => ReactNode;
+}) {
   const t = useTranslation();
   const stepView = isStepId(stepId) ? stepViews({ stepId }) : null;
-  const { data: view, error: loadError, refresh } = useApiQuery(stepView);
+  const { data: loadedView, error: loadError, refresh } = useApiQuery(stepView);
+  const view = useLocalizedView(loadedView);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Set once Mark done is tried; from then on, what's missing shows and clears as it's filled.
@@ -293,7 +307,9 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
         <MissingRecap missing={missing} unfinished={unfinished} unconfirmed={unconfirmed} />
       ) : null}
       <ItemDescription description={view.ticket.description} />
-      {view.definition.providedInputs.length > 0 && actions.canEditFields ? (
+      {inputs !== undefined ? (
+        inputs(view.inputs)
+      ) : view.definition.providedInputs.length > 0 && actions.canEditFields ? (
         // The first step's inputs are its own values, changed here while it's open.
         <CardFold title={t("Inputs")}>
           <FieldInputs
@@ -435,7 +451,7 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
                 }
               />
             ) : null}
-            <StepStepper view={view} rootId={rootId} />
+            {stepper ?? <StepStepper view={view} rootId={rootId} />}
             {view.completedStep === "legacy" ? (
               <p className="rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
                 {t(
@@ -471,7 +487,9 @@ export function StepPage({ stepId }: { readonly stepId: string }) {
           />
         </div>
         <div className="flex flex-col gap-3">
-          <StepStatus view={view} actions={actions} busy={busy} act={act} onMarkDone={markDone} />
+          {status?.(view) ?? (
+            <StepStatus view={view} actions={actions} busy={busy} act={act} onMarkDone={markDone} />
+          )}
           {hasInstructions ? (
             <Tabs defaultValue="overview">
               <TabsList>

@@ -1,4 +1,4 @@
-import { useTranslation } from "~/i18n/locale";
+import { useLocalizedView, useTranslation } from "~/i18n/locale";
 import { ACCESS_TOKENS, canEditRecords, type Collection } from "@t45/contracts/models/Collection";
 import { defaultValues } from "@t45/contracts/models/Field";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
@@ -40,7 +40,8 @@ export function CollectionPage({
   const viewer = useSession();
   const isAdmin = viewer?.role === "admin";
   const navigate = useNavigate();
-  const [collection, setCollection] = useState<Collection | null>(null);
+  const [loadedCollection, setCollection] = useState<Collection | null>(null);
+  const collection = useLocalizedView(loadedCollection);
   const { text, filters, found, filterChoices, refresh, ...search } = useRecordSearch(
     collection,
     page,

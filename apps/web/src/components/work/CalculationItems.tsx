@@ -1,11 +1,12 @@
 import { itemStatus, type ItemStatus, withItemEdits } from "@t45/contracts/models/CalculationItems";
-import type { CalculationSection } from "@t45/contracts/models/CalculationReview";
+import type { CalculationSection as StoredSection } from "@t45/contracts/models/CalculationReview";
 import { type FieldValues, withFieldValue } from "@t45/contracts/models/Field";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
-import type { StepView } from "@t45/contracts/resources/Workflows";
+import type { Localized } from "@t45/contracts/models/Localization";
+import type { StepView as StoredStepView } from "@t45/contracts/resources/Workflows";
 import { buildFieldViews } from "@t45/core/fieldViews";
 import { InfoIcon } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useState } from "react";
 import { useLocale, useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
@@ -19,6 +20,10 @@ import { ErrorText } from "../ui/error-text";
 import { CardFold } from "./CardFold";
 import { ItemCandidates } from "./ItemCandidates";
 import { type EntryResults, FieldInputs, FormGrid, layOutForm } from "./StepFields";
+
+// As the page shows them: each text in the viewer's language.
+type CalculationSection = Localized<StoredSection>;
+type StepView = Localized<StoredStepView>;
 
 /** A calculated figure in the viewer's language with its unit, or a dash when there is none. */
 export const formatMetric = (
@@ -51,13 +56,12 @@ const listEntryResults = (
       ]);
   return new Map(
     [...byGroup].map(([fieldId, linked]): [string, EntryResults] => {
-      const metrics = [
-        ...new Map(linked.flatMap(({ row }) => row.metrics.map((m) => [m.id, m.label]))),
-      ];
+      const metrics = [...new Map(linked.flatMap(({ row }) => row.metrics.map((m) => [m.id, m])))];
       return [
         fieldId,
         {
-          headers: metrics.map(([, label]) => label),
+          headers: metrics.map(([, { label }]) => label),
+          formulas: metrics.map(([, { formula }]) => formula),
           isPending,
           byEntry: new Map(
             linked.map(({ entryId, row }) => [
@@ -129,11 +133,18 @@ function Meter({
   const figureAt = (percentage: number) =>
     figure === undefined
       ? 0
-      : Number((figure.atZero * (1 - percentage / 100)).toFixed(figure.decimals));
+      : Number(
+          (figure.atZero * (1 - percentage / 100) - (figure.offset ?? 0)).toFixed(figure.decimals),
+        );
   const fixed = [
     ...(marks ?? []),
     ...(figure !== undefined && typeof original === "number" && figure.atZero > 0
-      ? [{ label: t("Original: {0}", amount(original)), at: 100 * (1 - original / figure.atZero) }]
+      ? [
+          {
+            label: t("Original: {0}", amount(original)),
+            at: 100 * (1 - (original + (figure.offset ?? 0)) / figure.atZero),
+          },
+        ]
       : []),
   ].filter((mark) => mark.at >= 0 && mark.at <= 100);
   const enter = () => {
@@ -191,6 +202,33 @@ function Meter({
       </div>
     </div>
   );
+}
+
+/** The meter's figure at each band, such as the most a cost may be for the minimum margin. */
+function FiguresAtBands({ meter }: { readonly meter: NonNullable<CalculationSection["meter"]> }) {
+  const locale = useLocale();
+  const { figure, bands } = meter;
+  if (figure?.atBands === undefined || bands === undefined) return null;
+  const format = new Intl.NumberFormat(locale, {
+    minimumFractionDigits: figure.decimals,
+    maximumFractionDigits: figure.decimals,
+  });
+  return figure.atBands.slice(0, bands.length).map(({ label, formula }, index) => (
+    <Fragment key={label}>
+      <div className="flex min-w-0 flex-col gap-1 sm:col-span-3 sm:col-start-1">
+        <span className="text-xs/4 font-medium">{label}</span>
+        <output className="control-frame h-8.5 items-center gap-2 px-3 text-sm tabular-nums sm:h-7.5">
+          <span className="text-muted-foreground">{figure.unit}</span>
+          {format.format(figure.atZero * (1 - bands[index]! / 100) - (figure.offset ?? 0))}
+        </output>
+      </div>
+      {formula === undefined ? null : (
+        <p className="self-end py-1.5 text-sm text-muted-foreground tabular-nums sm:col-span-9">
+          {formula}
+        </p>
+      )}
+    </Fragment>
+  ));
 }
 
 /** Groups and record lists show on their own below; other fields share rows, labels above. */
@@ -394,7 +432,10 @@ function ItemForm({
   const values = saved?.basis === basis ? saved.values : item.values;
   const [error, setError] = useState<string | null>(null);
   const fields = items.definitions;
-  const views = buildFieldViews(fields, values, () => null);
+  // A field people can't change, such as a quoted price, shows greyed out.
+  const views = buildFieldViews(fields, values, () => null).map((view) =>
+    items.readOnly?.includes(view.key) ? { ...view, isReadOnly: true } : view,
+  );
   const run = async (call: () => Promise<unknown>) => {
     setError(null);
     try {
@@ -469,9 +510,14 @@ function ItemForm({
                   <Meter
                     meter={meter}
                     original={item.recordValues[meter.figure?.fieldId ?? ""]}
-                    onEnter={(fieldId, value) => save(fieldId, value)}
+                    onEnter={(fieldId, value) => {
+                      // Dragging over a figure people can't change only shows what another margin needs.
+                      if (views.some((view) => view.key === fieldId && !view.isReadOnly))
+                        save(fieldId, value);
+                    }}
                   />
                 )}
+                {meter === undefined ? null : <FiguresAtBands meter={meter} />}
                 {isPending ? (
                   <p
                     role="status"

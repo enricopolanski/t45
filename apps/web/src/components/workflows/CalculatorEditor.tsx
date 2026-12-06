@@ -134,6 +134,7 @@ export function CalculatorEditor({
                         optional: (items.optional ?? []).filter((path) =>
                           passed.includes(path.split(".", 1)[0]!),
                         ),
+                        readOnly: (items.readOnly ?? []).filter((id) => passed.includes(id)),
                       },
                 ),
               );
@@ -230,6 +231,7 @@ export function CalculatorEditor({
                                 .map((recordField) => {
                                   const isFilled = items.fields.includes(recordField.id);
                                   const optional = items.optional ?? [];
+                                  const readOnly = items.readOnly ?? [];
                                   const children =
                                     recordField.type === "group" ? recordField.fields : [];
                                   const optionalBox = (path: string, label: string) => (
@@ -265,6 +267,9 @@ export function CalculatorEditor({
                                                   checked ||
                                                   path.split(".", 1)[0] !== recordField.id,
                                               ),
+                                              readOnly: readOnly.filter(
+                                                (id) => checked || id !== recordField.id,
+                                              ),
                                             })
                                           }
                                         />
@@ -273,6 +278,26 @@ export function CalculatorEditor({
                                         </span>
                                       </label>
                                       {isFilled && [
+                                        <label
+                                          key={`${recordField.id} read-only`}
+                                          className="flex min-h-7 items-center gap-2 ps-6 text-xs"
+                                        >
+                                          <Checkbox
+                                            checked={readOnly.includes(recordField.id)}
+                                            onCheckedChange={(checked) =>
+                                              setItems({
+                                                ...items,
+                                                readOnly: toggle(readOnly, recordField.id, checked),
+                                              })
+                                            }
+                                          />
+                                          <span className="truncate">
+                                            {t(
+                                              "{0} can't be changed",
+                                              recordField.label || recordField.id,
+                                            )}
+                                          </span>
+                                        </label>,
                                         optionalBox(
                                           recordField.id,
                                           recordField.label || recordField.id,

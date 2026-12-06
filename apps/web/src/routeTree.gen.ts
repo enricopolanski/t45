@@ -29,6 +29,7 @@ import { Route as SettingsProjectsIndexRouteImport } from './routes/settings_.pr
 import { Route as SettingsCollectionsIndexRouteImport } from './routes/settings_.collections.index'
 import { Route as SettingsAgentsIndexRouteImport } from './routes/settings_.agents.index'
 import { Route as SettingsAutomationsIndexRouteImport } from './routes/settings.automations.index'
+import { Route as TestsStepsStepIdRouteImport } from './routes/tests.steps.$stepId'
 import { Route as SettingsWorkflowsNewRouteImport } from './routes/settings_.workflows.new'
 import { Route as SettingsProjectsNewRouteImport } from './routes/settings_.projects.new'
 import { Route as SettingsCollectionsNewRouteImport } from './routes/settings_.collections.new'
@@ -150,6 +151,11 @@ const SettingsAutomationsIndexRoute =
     path: '/automations/',
     getParentRoute: () => SettingsRoute,
   } as any)
+const TestsStepsStepIdRoute = TestsStepsStepIdRouteImport.update({
+  id: '/tests/steps/$stepId',
+  path: '/tests/steps/$stepId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsWorkflowsNewRoute = SettingsWorkflowsNewRouteImport.update({
   id: '/settings_/workflows/new',
   path: '/settings/workflows/new',
@@ -275,6 +281,7 @@ export interface FileRoutesByFullPath {
   '/settings/collections/new': typeof SettingsCollectionsNewRoute
   '/settings/projects/new': typeof SettingsProjectsNewRoute
   '/settings/workflows/new': typeof SettingsWorkflowsNewRoute
+  '/tests/steps/$stepId': typeof TestsStepsStepIdRoute
   '/settings/automations/': typeof SettingsAutomationsIndexRoute
   '/settings/agents/': typeof SettingsAgentsIndexRoute
   '/settings/collections/': typeof SettingsCollectionsIndexRoute
@@ -315,6 +322,7 @@ export interface FileRoutesByTo {
   '/settings/collections/new': typeof SettingsCollectionsNewRoute
   '/settings/projects/new': typeof SettingsProjectsNewRoute
   '/settings/workflows/new': typeof SettingsWorkflowsNewRoute
+  '/tests/steps/$stepId': typeof TestsStepsStepIdRoute
   '/settings/automations': typeof SettingsAutomationsIndexRoute
   '/settings/agents': typeof SettingsAgentsIndexRoute
   '/settings/collections': typeof SettingsCollectionsIndexRoute
@@ -356,6 +364,7 @@ export interface FileRoutesById {
   '/settings_/collections/new': typeof SettingsCollectionsNewRoute
   '/settings_/projects/new': typeof SettingsProjectsNewRoute
   '/settings_/workflows/new': typeof SettingsWorkflowsNewRoute
+  '/tests/steps/$stepId': typeof TestsStepsStepIdRoute
   '/settings/automations/': typeof SettingsAutomationsIndexRoute
   '/settings_/agents/': typeof SettingsAgentsIndexRoute
   '/settings_/collections/': typeof SettingsCollectionsIndexRoute
@@ -398,6 +407,7 @@ export interface FileRouteTypes {
     | '/settings/collections/new'
     | '/settings/projects/new'
     | '/settings/workflows/new'
+    | '/tests/steps/$stepId'
     | '/settings/automations/'
     | '/settings/agents/'
     | '/settings/collections/'
@@ -438,6 +448,7 @@ export interface FileRouteTypes {
     | '/settings/collections/new'
     | '/settings/projects/new'
     | '/settings/workflows/new'
+    | '/tests/steps/$stepId'
     | '/settings/automations'
     | '/settings/agents'
     | '/settings/collections'
@@ -478,6 +489,7 @@ export interface FileRouteTypes {
     | '/settings_/collections/new'
     | '/settings_/projects/new'
     | '/settings_/workflows/new'
+    | '/tests/steps/$stepId'
     | '/settings/automations/'
     | '/settings_/agents/'
     | '/settings_/collections/'
@@ -515,6 +527,7 @@ export interface RootRouteChildren {
   SettingsCollectionsNewRoute: typeof SettingsCollectionsNewRoute
   SettingsProjectsNewRoute: typeof SettingsProjectsNewRoute
   SettingsWorkflowsNewRoute: typeof SettingsWorkflowsNewRoute
+  TestsStepsStepIdRoute: typeof TestsStepsStepIdRoute
   SettingsAgentsIndexRoute: typeof SettingsAgentsIndexRoute
   SettingsCollectionsIndexRoute: typeof SettingsCollectionsIndexRoute
   SettingsProjectsIndexRoute: typeof SettingsProjectsIndexRoute
@@ -671,6 +684,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/settings/automations/'
       preLoaderRoute: typeof SettingsAutomationsIndexRouteImport
       parentRoute: typeof SettingsRoute
+    }
+    '/tests/steps/$stepId': {
+      id: '/tests/steps/$stepId'
+      path: '/tests/steps/$stepId'
+      fullPath: '/tests/steps/$stepId'
+      preLoaderRoute: typeof TestsStepsStepIdRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/settings_/workflows/new': {
       id: '/settings_/workflows/new'
@@ -843,6 +863,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsCollectionsNewRoute: SettingsCollectionsNewRoute,
   SettingsProjectsNewRoute: SettingsProjectsNewRoute,
   SettingsWorkflowsNewRoute: SettingsWorkflowsNewRoute,
+  TestsStepsStepIdRoute: TestsStepsStepIdRoute,
   SettingsAgentsIndexRoute: SettingsAgentsIndexRoute,
   SettingsCollectionsIndexRoute: SettingsCollectionsIndexRoute,
   SettingsProjectsIndexRoute: SettingsProjectsIndexRoute,

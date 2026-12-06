@@ -1,4 +1,4 @@
-import { useTranslation } from "~/i18n/locale";
+import { useLocalizedView, useTranslation } from "~/i18n/locale";
 import type { LegendListRef } from "@legendapp/list/react";
 import { TokenUsage } from "@opencode/schema/token-usage";
 import type { ChatId } from "@t45/contracts/models/Chat";
@@ -54,7 +54,8 @@ const ignore = () => {};
  */
 export function RunPage({ stepId, chatId }: { readonly stepId: string; readonly chatId: ChatId }) {
   const t = useTranslation();
-  const { data: view, error } = useApiQuery(isStepId(stepId) ? stepViews({ stepId }) : null);
+  const { data: loadedView, error } = useApiQuery(isStepId(stepId) ? stepViews({ stepId }) : null);
+  const view = useLocalizedView(loadedView);
   const titles = useApiQuery(stepAutomationList);
   const automation = view?.automations.find(({ runs }) =>
     runs.some((run) => run.chatId === chatId),

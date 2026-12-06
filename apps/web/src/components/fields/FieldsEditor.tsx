@@ -296,6 +296,62 @@ function UnitInput({
   );
 }
 
+const TRANSLATED = [
+  ["de", "German"],
+  ["it", "Italian"],
+] as const satisfies ReadonlyArray<readonly [string, Message]>;
+
+/** The label and description in German and Italian; a language without a label shows English. */
+function TranslationInputs({
+  field,
+  onChange,
+  disabled,
+}: {
+  readonly field: DraftField;
+  readonly onChange: (field: DraftField) => void;
+  readonly disabled: boolean;
+}) {
+  const t = useTranslation();
+  const setText = (
+    locale: (typeof TRANSLATED)[number][0],
+    text: { readonly label: string; readonly description?: string },
+  ) => {
+    const { [locale]: _, ...others } = field.translations ?? {};
+    const translations =
+      text.label === ""
+        ? others
+        : {
+            ...others,
+            [locale]: text.description ? text : { label: text.label },
+          };
+    const { translations: __, ...rest } = field;
+    onChange(Object.keys(translations).length === 0 ? rest : { ...rest, translations });
+  };
+  return TRANSLATED.map(([locale, language]) => {
+    const text = field.translations?.[locale];
+    return (
+      <div key={locale} className="flex flex-wrap items-start gap-2">
+        <Field label={t("Label in {0}", t(language))} size="xs" className="min-w-40 flex-1">
+          <Input
+            value={text?.label ?? ""}
+            onChange={(event) => setText(locale, { ...text, label: event.target.value })}
+            disabled={disabled}
+          />
+        </Field>
+        <Field label={t("Description in {0}", t(language))} size="xs" className="min-w-40 flex-2">
+          <Textarea
+            value={text?.description ?? ""}
+            onChange={(event) =>
+              setText(locale, { label: text?.label ?? "", description: event.target.value })
+            }
+            disabled={disabled || text === undefined}
+          />
+        </Field>
+      </div>
+    );
+  });
+}
+
 const NO_TONE = "";
 
 const TONE_LABELS: Record<string, Message> = {
@@ -852,6 +908,7 @@ function FieldCard({
                 disabled={disabled}
               />
             </Field>
+            <TranslationInputs field={field} onChange={setField} disabled={disabled} />
             <DefaultValueInput field={field} onChange={setField} disabled={disabled} />
             <MarkdownSwitch field={field} onChange={setField} disabled={disabled} />
             {isReviewable ? (

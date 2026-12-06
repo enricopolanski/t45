@@ -39,11 +39,15 @@ export const buildFieldViews = (
       key: path,
       label: field.label,
       description: field.description ?? "",
+      ...(field.translations === undefined ? {} : { translations: field.translations }),
       type: field.type,
       options: field.type === "select" ? field.options : [],
       value: field.type === "group" ? null : (value ?? null),
       ...(field.type === "number" && field.decimals !== undefined
         ? { decimals: field.decimals }
+        : {}),
+      ...(field.type === "number" && field.decimalsBelowOne !== undefined
+        ? { decimalsBelowOne: field.decimalsBelowOne }
         : {}),
       ...(field.type === "number" && field.unit !== undefined ? { unit: field.unit } : {}),
       ...(field.type === "select" && field.tones !== undefined ? { tones: field.tones } : {}),
