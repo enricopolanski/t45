@@ -48,6 +48,11 @@ export const saveCase = async (
   draft: CaseDraft,
   title: string,
 ): Promise<string> => {
+  // The first step needs the inputs it's given as the ticket starts; checked before copying.
+  const project = (await api("workflows.listStartableProjects", undefined)).find(
+    ({ id }) => id === view.ticket.projectId,
+  );
+  if (project === undefined) throw new Error(`You can't start tickets of ${view.projectName}.`);
   const id = Math.random().toString(36).slice(2, 8);
   const items = view.calculatedReview?.items;
   // Old key → the new case's key.
@@ -72,7 +77,26 @@ export const saveCase = async (
       keys.set(record.key, key);
     }
   }
-  let { stepId } = await api("workflows.startTicket", { projectId: view.ticket.projectId, title });
+  // The new case's value of an input: records by their keys in the new case.
+  const valueOf = (field: StepView["inputs"][number]) =>
+    field.collection === null
+      ? field.value
+      : field.records.flatMap(({ key }) => keys.get(key) ?? []);
+  const values = Object.fromEntries(
+    view.inputs.flatMap((field) => {
+      const value = valueOf(field);
+      return project.providedInputs.some((input) => input.field.id === field.key) &&
+        value !== null &&
+        isFieldValue(value)
+        ? [[field.key, value]]
+        : [];
+    }),
+  );
+  let { stepId } = await api("workflows.startTicket", {
+    projectId: view.ticket.projectId,
+    title,
+    values,
+  });
   for (;;) {
     // Looked up while the step is open: a completed step isn't found by its id.
     const step = await api("workflows.getStep", { stepId });
@@ -81,11 +105,8 @@ export const saveCase = async (
       if (!step.fields.some(({ key }) => key === field.key)) continue;
       const candidates = items?.candidateInputs.find(({ fieldKey }) => fieldKey === field.key);
       if (candidates === undefined) {
-        const value =
-          field.collection === null
-            ? field.value
-            : field.records.flatMap(({ key }) => keys.get(key) ?? []);
-        if (value !== null && isFieldValue(value))
+        const value = valueOf(field);
+        if (value !== null && isFieldValue(value) && values[field.key] === undefined)
           await api("workflows.setStepField", { stepId, fieldKey: field.key, value });
         continue;
       }
@@ -101,8 +122,12 @@ export const saveCase = async (
         });
       }
     }
-    const { nextStepId } = await api("workflows.markStepDone", { stepId });
-    if (nextStepId === null) throw new Error(`The new case ended before ${view.definition.name}.`);
-    stepId = nextStepId;
+    await api("workflows.markStepDone", { stepId });
+    // The step it went on to: it's only named back when it's a calculation the actor may do.
+    const next = (await api("workflows.getTicket", { ticketId: step.ticket.id })).steps.find(
+      ({ status }) => status.type === "working",
+    );
+    if (next === undefined) throw new Error(`The new case ended before ${view.definition.name}.`);
+    stepId = next.id;
   }
 };
