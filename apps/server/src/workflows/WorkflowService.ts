@@ -716,11 +716,9 @@ const make = Effect.gen(function* () {
     const loaded = yield* loadAutomationStep(origin).pipe(Effect.option);
     if (Option.isNone(loaded)) return;
     const { work, step } = loaded.value;
-    // A run someone stopped hands nothing on; the assignee hears once its last phase ends.
-    if (actorId === null) {
-      if (yield* startNextPhase(chatId, origin, work, step)) return;
-      yield* startFinishedAutomations(work, step, origin.trigger.automationId);
-    }
+    // A run someone stopped skips its next phases; the assignee hears once its last phase ends.
+    if (actorId === null && (yield* startNextPhase(chatId, origin, work, step))) return;
+    yield* startFinishedAutomations(work, step, origin.trigger.automationId);
     yield* notify({
       kind: "automation_ended",
       to: step.assignee,
@@ -909,8 +907,8 @@ const make = Effect.gen(function* () {
     if (skippedAutomations.length > 0) putStep(work, { ...step, skippedAutomations });
   });
   /**
-   * Once the last of the step's entry automations ends, each one's latest run having ended well,
-   * starts the automations the project runs when they finish.
+   * Once the last of the step's entry automations ends, each one's latest run having completed or
+   * been stopped, starts the automations the project runs when they finish.
    */
   const startFinishedAutomations = Effect.fnUntraced(function* (
     work: Work,
@@ -924,9 +922,10 @@ const make = Effect.gen(function* () {
     if (runs.some((run) => run.status === "running")) return;
     const isEveryEntryDone = definitionOf(work, step)
       .automationIds.filter(isEntry)
-      .every(
-        (id) => runs.findLast((run) => run.trigger.automationId === id)?.status === "completed",
-      );
+      .every((id) => {
+        const status = runs.findLast((run) => run.trigger.automationId === id)?.status;
+        return status === "completed" || status === "stopped";
+      });
     if (!isEveryEntryDone) return;
     const skipped = yield* startTriggeredAutomations(work, step, "entry_automations_finished");
     if (skipped.length === 0) return;
