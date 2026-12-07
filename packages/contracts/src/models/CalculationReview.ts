@@ -24,11 +24,20 @@ const NumberEditor = Schema.Struct({
   decimals: Schema.optionalKey(FieldDecimals),
   isMinExclusive: Schema.optionalKey(Schema.Boolean),
 });
+/** One of a few values, picked beside the table of the section's entries, such as what it's worked out from. */
+const ChoiceEditor = Schema.Struct({
+  ...Editor.fields,
+  type: Schema.Literal("choice"),
+  options: Schema.Array(
+    Schema.Struct({ value: TrimmedNonEmptyString, label: LocalizedText }),
+  ).check(Schema.isMinLength(1)),
+});
+export type CalculationChoice = typeof ChoiceEditor.Type;
 export const CalculationForm = Schema.Struct({
   rowId: FieldPathSegment,
   label: Schema.optionalKey(LocalizedText),
   actionLabel: Schema.optionalKey(LocalizedText),
-  editors: Schema.Array(Schema.Union([TextEditor, NumberEditor])),
+  editors: Schema.Array(Schema.Union([TextEditor, NumberEditor, ChoiceEditor])),
 });
 export type CalculationForm = typeof CalculationForm.Type;
 
@@ -81,7 +90,8 @@ const Section = Schema.Struct({
   meter: Schema.optionalKey(
     Schema.Struct({
       label: LocalizedText,
-      value: Schema.NullOr(Schema.Finite),
+      /** The percentage the bar shows, null before there is one; without it, only the figures show. */
+      value: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
       /** Where the bar turns from red to yellow, and from yellow to green; halfway without them. */
       bands: Schema.optionalKey(Schema.Tuple([Schema.Finite, Schema.Finite])),
       /** Fixed points on the bar, each at its percentage. */
@@ -161,6 +171,7 @@ export const acceptsCalculationEdits = (
       const editor = editors.find((field) => field.id === id);
       if (editor === undefined) return false;
       if (value === null) return true;
+      if (editor.type === "choice") return editor.options.some((option) => option.value === value);
       if (editor.type === "text") return typeof value === "string" && value.trim() !== "";
       if (typeof value !== "number") return false;
       if (

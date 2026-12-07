@@ -278,11 +278,13 @@ export function CalculationReviewPanel({
   }
 
   function renderForm(form: CalculationForm) {
-    if (!editable || !result || form.editors.length === 0) return null;
+    // A choice shows beside the table of the section's entries instead.
+    const editors = form.editors.filter((editor) => editor.type !== "choice");
+    if (!editable || !result || editors.length === 0) return null;
     const inputs = (
       <fieldset disabled={result.isPending}>
         <CalculationInputs
-          form={form}
+          form={{ ...form, editors }}
           stepId={step.id}
           revision={result.revision}
           onChanged={onChanged}
