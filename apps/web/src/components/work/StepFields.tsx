@@ -284,6 +284,8 @@ export type EntryResults = {
   readonly byEntry: ReadonlyMap<string, ReadonlyArray<EntryResult>>;
   /** While they are being worked out again, their cells wait and can't be typed into. */
   readonly isPending: boolean;
+  /** Shown at the right of the group's heading, such as a choice the results follow. */
+  readonly aside?: ReactNode;
 };
 
 /** A repeatable group's entries: rows with an id. */
@@ -1111,6 +1113,7 @@ function EntriesEditor(props: EditorProps) {
           <span className="text-xs text-muted-foreground">
             {entries.length === 1 ? t("1 entry") : t("{0} entries", entries.length)}
           </span>
+          {props.entryResults?.get(field.key)?.aside}
           {/* A group of files only is a list of files: there's no form to switch to. */}
           {isTable && addFiles === undefined && !isTableOnly ? (
             <TabsList size="sm" aria-label={t("Show {0} as", field.label)} className="ml-auto">

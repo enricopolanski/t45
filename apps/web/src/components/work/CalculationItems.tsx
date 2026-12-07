@@ -1,5 +1,8 @@
 import { itemStatus, type ItemStatus, withItemEdits } from "@t45/contracts/models/CalculationItems";
-import type { CalculationSection as StoredSection } from "@t45/contracts/models/CalculationReview";
+import type {
+  CalculationChoice,
+  CalculationSection as StoredSection,
+} from "@t45/contracts/models/CalculationReview";
 import { type FieldValues, withFieldValue } from "@t45/contracts/models/Field";
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { Localized } from "@t45/contracts/models/Localization";
@@ -15,6 +18,7 @@ import { api } from "../../rpc/api";
 import { listImageUrls } from "../collections/RecordDisplay";
 import { formatRecordValue } from "../collections/Records";
 import { Button } from "../ui/button";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { ErrorText } from "../ui/error-text";
 import { CardFold } from "./CardFold";
@@ -45,7 +49,8 @@ const listEntryResults = (
   rows: ReadonlyArray<CalculationSection["rows"][number]>,
   locale: string,
   isPending: boolean,
-  save: (rowId: string, editorId: string, value: number | null) => void,
+  save: (rowId: string, editorId: string, value: number | string | null) => void,
+  aside: ReactNode,
 ) => {
   const byGroup = new Map<string, Array<{ entryId: string; row: (typeof rows)[number] }>>();
   for (const row of rows)
@@ -63,6 +68,7 @@ const listEntryResults = (
           headers: metrics.map(([, { label }]) => label),
           formulas: metrics.map(([, { formula }]) => formula),
           isPending,
+          aside,
           byEntry: new Map(
             linked.map(({ entryId, row }) => [
               entryId,
@@ -112,7 +118,7 @@ function Meter({
   original,
   onEnter,
 }: {
-  readonly meter: NonNullable<CalculationSection["meter"]>;
+  readonly meter: NonNullable<CalculationSection["meter"]> & { readonly value: number | null };
   /** The record's own value of the figure's field, before anything entered on the step. */
   readonly original: unknown;
   readonly onEnter: (fieldId: string, value: number) => void;
@@ -399,6 +405,43 @@ function ItemList({
   );
 }
 
+/** A choice the record's results follow, such as what they're worked out from. */
+function ChoicePicker({
+  choice,
+  isDisabled,
+  onPick,
+}: {
+  readonly choice: Localized<CalculationChoice>;
+  readonly isDisabled: boolean;
+  readonly onPick: (value: string) => void;
+}) {
+  return (
+    <Select
+      value={typeof choice.value === "string" ? choice.value : null}
+      onValueChange={(value) => {
+        if (typeof value === "string" && value !== choice.value) onPick(value);
+      }}
+      items={choice.options}
+    >
+      <SelectTrigger
+        aria-label={choice.label}
+        size="sm"
+        className="ml-auto w-auto"
+        disabled={isDisabled}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectPopup>
+        {choice.options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
+}
+
 /** One record: its fields to fill in, layered over the record, and its results. */
 function ItemForm({
   stepId,
@@ -407,6 +450,7 @@ function ItemForm({
   isEditable,
   results,
   rows,
+  forms,
   meter,
   revision,
   isPending,
@@ -419,6 +463,8 @@ function ItemForm({
   readonly results: ReactNode;
   /** The calculation's rows for this record, whose figures may show in its groups' tables. */
   readonly rows: CalculationSection["rows"];
+  /** The calculation's forms for this record; their choices show beside its groups' tables. */
+  readonly forms: CalculationSection["forms"];
   readonly meter: CalculationSection["meter"];
   readonly revision: string;
   readonly isPending: boolean;
@@ -506,9 +552,9 @@ function ItemForm({
                 onSave={save}
                 onUpload={() => undefined}
               >
-                {meter === undefined ? null : (
+                {meter?.value === undefined ? null : (
                   <Meter
-                    meter={meter}
+                    meter={{ ...meter, value: meter.value }}
                     original={item.recordValues[meter.figure?.fieldId ?? ""]}
                     onEnter={(fieldId, value) => {
                       // Dragging over a figure people can't change only shows what another margin needs.
@@ -545,6 +591,29 @@ function ItemForm({
                         values: { [editorId]: value },
                       }),
                     ),
+                  forms.flatMap(({ rowId, editors }) =>
+                    editors.flatMap((editor) =>
+                      editor.type === "choice"
+                        ? [
+                            <ChoicePicker
+                              key={`${rowId}.${editor.id}`}
+                              choice={editor}
+                              isDisabled={isPending}
+                              onPick={(value) =>
+                                void run(() =>
+                                  api("workflows.setCalculatedStepRow", {
+                                    stepId,
+                                    rowId,
+                                    revision,
+                                    values: { [editor.id]: value },
+                                  }),
+                                )
+                              }
+                            />,
+                          ]
+                        : [],
+                    ),
+                  ),
                 )}
                 onSave={save}
                 onUpload={() => undefined}
@@ -640,6 +709,9 @@ export function CalculationItems({
             rows={result.sections
               .filter((section) => section.key === item.key)
               .flatMap(({ rows }) => rows)}
+            forms={result.sections
+              .filter((section) => section.key === item.key)
+              .flatMap(({ forms }) => forms)}
             meter={result.sections.find((section) => section.key === item.key)?.meter}
             revision={result.revision}
             isPending={result.isPending}
