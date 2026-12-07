@@ -1,6 +1,6 @@
 import { Config as OpenCodeConfig } from "@opencode/schema/config";
 import { ConfigMCP } from "@opencode/schema/config/mcp";
-import { CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
+import { BROWSER_REPLAY_ENV, CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
 import { PROVIDERS, providerOf } from "@t45/contracts/models/Provider";
 import type { ExecutionRequest } from "@t45/contracts/resources/Runner";
 import * as Schema from "effect/Schema";
@@ -116,7 +116,9 @@ Recording what you read into what your task asks for is your task. Any other cha
 export const networkNote = (agent: AgentSetup) => {
   if (agent.permissions.network === "open")
     return `# Internet access\n\nThis computer reaches the internet. Fetch simple pages with webfetch. Don't install a browser: when a page needs one and your capabilities give you none, say so.\n\n${WEB_CONTENT_NOTE}`;
-  if (agent.hosts.length === 0) return NO_INTERNET_NOTE;
+  // A benchmark's replay browser reaches no host, yet browses as the live one does.
+  if (agent.hosts.length === 0 && agent.environment[BROWSER_REPLAY_ENV] === undefined)
+    return NO_INTERNET_NOTE;
   return `# Limited web access\n\nThis computer reaches only the AI model provider and the services your capabilities describe: no webfetch, web search or download of its own.\n\n${WEB_CONTENT_NOTE}`;
 };
 

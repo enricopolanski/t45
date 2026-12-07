@@ -1,4 +1,5 @@
 import type { ToolEnvironment, ToolProgram } from "../tool-host.ts";
+import { benchmarkingTools } from "./benchmarking.ts";
 import { collectionTools } from "./collections.ts";
 import { progressReportingTools, runReportingTools } from "./reporting.ts";
 import { stepCompletionTools } from "./step-completion.ts";
@@ -14,4 +15,5 @@ export const programs: Readonly<Record<string, (environment: ToolEnvironment) =>
   "step-completion-tools": stepCompletionTools,
   "step-tools": stepOperationTools,
   "collection-tools": collectionTools,
+  "benchmark-tools": benchmarkingTools,
 };

@@ -1,5 +1,12 @@
 import { useTranslation } from "~/i18n/locale";
-import type { BenchmarkRun } from "@t45/contracts/models/Benchmark";
+import {
+  type BenchmarkRun,
+  type CheckKind,
+  getCandidates,
+  getColumnAttempts,
+  getColumns,
+  summarize,
+} from "@t45/contracts/models/Benchmark";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
   CalendarIcon,
@@ -10,12 +17,13 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
-import { apiWatch, useApiQuery } from "../../state/rpc";
+import { useApiQuery } from "../../state/rpc";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import {
   AlertDialog,
@@ -29,30 +37,44 @@ import {
 } from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
-import { benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
+import { benchmarkInventory, benchmarkRuns, benchmarksPath } from "./BenchmarkEditor";
+import type { Selection } from "./BenchmarkGrid";
 import { BenchmarkResults, BenchmarkStatus } from "./BenchmarkResults";
+import { BenchmarkStepRollup, getShape, groupByStep, SHAPE_LABELS } from "./BenchmarkSteps";
 
-const runsQuery = apiWatch("benchmarks.watchRuns", { idleTtlMs: 0 })(undefined);
+// Their labels already say what they expect, such as "Step blocked".
+const OUTCOME_KINDS = new Set<CheckKind>([
+  "stepStatus",
+  "stepComments",
+  "toolNotUsed",
+  "recordCount",
+  "answerValue",
+]);
 
 export function BenchmarksSettings({
   taskId,
   runId,
+  selection,
 }: {
   readonly taskId: string | null;
   readonly runId: string | null;
+  readonly selection: Selection | null;
 }) {
   const t = useTranslation();
   const navigate = useNavigate();
   const inventory = useApiQuery(benchmarkInventory);
-  const runs = useApiQuery(runsQuery);
+  const runs = useApiQuery(benchmarkRuns);
   const tasks = inventory.data?.tasks ?? [];
   const task = tasks.find(({ id }) => id === taskId);
-  const target = inventory.data?.agents.find(({ id }) => id === task?.agentId);
+  const target =
+    inventory.data?.agents.find(({ id }) => id === task?.agentId) ??
+    inventory.data?.automations.find(({ id }) => id === task?.automationId);
   const runnableTasks = tasks.filter(
     (candidate) => candidate.samples.length > 0 || candidate.cases.some(({ isReady }) => isReady),
   );
   const canRun = runnableTasks.some((candidate) => taskId === null || candidate.id === taskId);
   const run = runs.data?.find(({ id }) => id === runId);
+  const runTask = tasks.find(({ id }) => id === run?.taskId);
   const visibleRuns = runs.data?.filter((row) => taskId === null || row.taskId === taskId) ?? [];
   const isEmpty = runs.data !== null && runId === null && visibleRuns.length === 0;
   const title = task?.title ?? t("All benchmarks");
@@ -67,18 +89,35 @@ export function BenchmarksSettings({
             <FlaskConicalIcon aria-hidden className="size-4 shrink-0" />
             {t("All benchmarks")}
           </AutomationNavButton>
-          {tasks.length > 0 && (
-            <h2 className="mt-3 px-2 text-xs leading-6 font-medium text-muted-foreground">
-              {t("Benchmarks")}
-            </h2>
-          )}
-          {tasks.map(({ id, title }) => (
-            <AutomationNavButton key={id} isCurrent={id === taskId} onSelect={() => showTask(id)}>
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-info/8 text-info-foreground">
-                <FlaskConicalIcon aria-hidden className="size-3" />
-              </span>
-              <span className="min-w-0 wrap-anywhere">{title}</span>
-            </AutomationNavButton>
+          {groupByStep(tasks).map(({ step, tasks }) => (
+            <Fragment key={step === undefined ? "" : `${step.workflowId} ${step.stepId}`}>
+              <h2 className="mt-3 px-2 text-xs leading-6 font-medium text-muted-foreground">
+                {step === undefined ? (
+                  t("Other benchmarks")
+                ) : (
+                  <>
+                    <span className="text-foreground">{step.stepName}</span> · {step.workflowName}
+                  </>
+                )}
+              </h2>
+              {tasks.map((task) => (
+                <AutomationNavButton
+                  key={task.id}
+                  isCurrent={task.id === taskId}
+                  onSelect={() => showTask(task.id)}
+                >
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-info/8 text-info-foreground">
+                    <FlaskConicalIcon aria-hidden className="size-3" />
+                  </span>
+                  <span className="flex min-w-0 flex-col">
+                    <span className="wrap-anywhere">{task.title}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {t(SHAPE_LABELS[getShape(task)])}
+                    </span>
+                  </span>
+                </AutomationNavButton>
+              ))}
+            </Fragment>
           ))}
         </>
       }
@@ -88,6 +127,28 @@ export function BenchmarksSettings({
         <BenchmarkResults
           key={run.id}
           run={run}
+          caseTitles={
+            new Map(
+              [...(runTask?.cases ?? []), ...(runTask?.samples ?? [])].map(({ id, title }) => [
+                id,
+                title,
+              ]),
+            )
+          }
+          selection={selection}
+          onSelect={(chosen) =>
+            void navigate({
+              to: benchmarksPath,
+              search: {
+                taskId: run.taskId,
+                runId: run.id,
+                ...(chosen === null
+                  ? {}
+                  : { case: chosen.caseId, variant: chosen.candidateId, model: chosen.model }),
+              },
+              replace: true,
+            })
+          }
           onBack={() => showTask(run.taskId)}
           onPinned={inventory.refresh}
           onRetried={(id) =>
@@ -101,13 +162,17 @@ export function BenchmarksSettings({
               <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
               {task && (
                 <p className="text-sm text-muted-foreground">
-                  {task.cases.length === 0
-                    ? `${t("Benchmark cases")} · ${t("None")}`
-                    : t(
-                        "{0} of {1} ready",
-                        task.cases.filter(({ isReady }) => isReady).length,
-                        task.cases.length,
-                      )}
+                  {[
+                    t(SHAPE_LABELS[getShape(task)]),
+                    ...(task.step === undefined ? [] : [task.step.stepName]),
+                    task.cases.length === 0
+                      ? `${t("Benchmark cases")} · ${t("None")}`
+                      : t(
+                          "{0} of {1} ready",
+                          task.cases.filter(({ isReady }) => isReady).length,
+                          task.cases.length,
+                        ),
+                  ].join(" · ")}
                 </p>
               )}
               {task?.pinnedGrader && (
@@ -169,66 +234,7 @@ export function BenchmarksSettings({
               </Button>
             )}
           </header>
-          {task && (
-            <section
-              aria-label={t("Benchmark cases")}
-              className="mb-6 overflow-hidden rounded-xl border bg-card"
-            >
-              <h3 className="bg-muted/40 px-4 py-2.5 text-xs font-medium text-muted-foreground">
-                {t("Benchmark cases")}
-              </h3>
-              {target === undefined && task.cases.length === 0 ? (
-                <p className="border-t px-4 py-3 text-sm text-muted-foreground">
-                  {t("Choose an available agent in benchmark settings.")}
-                </p>
-              ) : task.cases.length === 0 ? (
-                <p className="border-t px-4 py-3 text-sm text-muted-foreground">
-                  {t("Add a case to run this benchmark.")}
-                </p>
-              ) : (
-                task.cases.map((example) => (
-                  <div key={example.id} className="relative border-t px-4 py-3 text-sm">
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      className="absolute top-2.5 end-4"
-                      render={
-                        <Link
-                          to={benchmarksPath}
-                          search={{ view: "case", taskId: task.id, caseId: example.id }}
-                        />
-                      }
-                    >
-                      <PencilIcon aria-hidden />
-                      {t("Edit case")}
-                    </Button>
-                    <details>
-                      <summary className="cursor-pointer pe-24 font-medium">
-                        {example.title}
-                      </summary>
-                      <div className="mt-3 space-y-3">
-                        {example.resultDescription && (
-                          <p className="whitespace-pre-wrap">{example.resultDescription}</p>
-                        )}
-                        {example.checks.length > 0 && (
-                          <dl className="space-y-2">
-                            {example.checks.map(({ id, label, expected }) => (
-                              <div key={id} className="grid gap-1 sm:grid-cols-2">
-                                <dt className="text-muted-foreground">{label}</dt>
-                                <dd className="min-w-0 wrap-anywhere font-mono">
-                                  {JSON.stringify(expected)}
-                                </dd>
-                              </div>
-                            ))}
-                          </dl>
-                        )}
-                      </div>
-                    </details>
-                  </div>
-                ))
-              )}
-            </section>
-          )}
+          {!task && runs.data !== null && <BenchmarkStepRollup tasks={tasks} runs={runs.data} />}
           {runs.error ? (
             <ErrorText text={runs.error} />
           ) : runs.data === null || runId !== null ? (
@@ -252,6 +258,7 @@ export function BenchmarksSettings({
                   <BenchmarkRunRow
                     key={row.id}
                     run={row}
+                    hasTitle={task === undefined}
                     onSelect={() =>
                       void navigate({
                         to: benchmarksPath,
@@ -261,6 +268,81 @@ export function BenchmarksSettings({
                   />
                 ))}
               </ol>
+            </section>
+          )}
+          {task && (
+            <section
+              aria-label={t("Benchmark cases")}
+              className="mt-6 overflow-hidden rounded-xl border bg-card"
+            >
+              <h3 className="bg-muted/40 px-4 py-2.5 text-xs font-medium text-muted-foreground">
+                {t("Benchmark cases")}
+              </h3>
+              {target === undefined && task.cases.length === 0 ? (
+                <p className="border-t px-4 py-3 text-sm text-muted-foreground">
+                  {t("Choose an available agent in benchmark settings.")}
+                </p>
+              ) : task.cases.length === 0 ? (
+                <p className="border-t px-4 py-3 text-sm text-muted-foreground">
+                  {t("Add a case to run this benchmark.")}
+                </p>
+              ) : (
+                task.cases.map((example) => (
+                  <div key={example.id} className="border-t px-4 py-3 text-sm">
+                    <details>
+                      <summary className="cursor-pointer font-medium">
+                        {example.title}
+                        {example.isAwaitingInputs && (
+                          <Badge variant="warning" className="ms-2 align-middle">
+                            {t("Inputs needed")}
+                          </Badge>
+                        )}
+                        {example.handoffPhase !== null && (
+                          <span className="ms-2 text-xs font-normal text-muted-foreground">
+                            {t(
+                              "Phase {0} · after phase {1}",
+                              example.handoffPhase + 1,
+                              example.handoffPhase,
+                            )}
+                          </span>
+                        )}
+                      </summary>
+                      <div className="mt-3 space-y-3">
+                        {example.resultDescription && (
+                          <p className="whitespace-pre-wrap">{example.resultDescription}</p>
+                        )}
+                        {example.checks.length > 0 && (
+                          <dl className="space-y-2">
+                            {example.checks.map(({ id, kind, label, expected }) => (
+                              <div key={id} className="grid gap-1 sm:grid-cols-2">
+                                <dt className="text-muted-foreground">{label}</dt>
+                                {!OUTCOME_KINDS.has(kind) && (
+                                  <dd className="min-w-0 wrap-anywhere font-mono">
+                                    {JSON.stringify(expected)}
+                                  </dd>
+                                )}
+                              </div>
+                            ))}
+                          </dl>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          render={
+                            <Link
+                              to={benchmarksPath}
+                              search={{ view: "case", taskId: task.id, caseId: example.id }}
+                            />
+                          }
+                        >
+                          <PencilIcon aria-hidden />
+                          {t("Edit case")}
+                        </Button>
+                      </div>
+                    </details>
+                  </div>
+                ))
+              )}
             </section>
           )}
         </>
@@ -297,15 +379,16 @@ function DeleteBenchmarkButton({
   return (
     <>
       <Button
-        size="sm"
-        variant="outline"
+        size="icon-sm"
+        variant="ghost"
+        aria-label={t("Delete benchmark")}
+        title={t("Delete benchmark")}
         onClick={() => {
           setError(null);
           setConfirming(true);
         }}
       >
         <Trash2Icon aria-hidden />
-        {t("Delete benchmark")}
       </Button>
       <AlertDialog
         open={confirming}
@@ -339,14 +422,25 @@ function DeleteBenchmarkButton({
   );
 }
 
+/** A run, by its benchmark's title when runs of several benchmarks are listed, else by its date. */
 function BenchmarkRunRow({
   run,
+  hasTitle,
   onSelect,
 }: {
   readonly run: BenchmarkRun;
+  readonly hasTitle: boolean;
   readonly onSelect: () => void;
 }) {
   const t = useTranslation();
+  const columns = getColumns(run);
+  const planned = run.caseCount * columns.length;
+  // The best variant and model shows what the run reached.
+  const bestPassed = Math.max(
+    0,
+    ...columns.map((column) => summarize(getColumnAttempts(run, column)).passed),
+  );
+  const variants = getCandidates(run).length;
   return (
     <li className="border-t">
       <button
@@ -356,22 +450,31 @@ function BenchmarkRunRow({
       >
         <span className="flex min-w-0 grow basis-60 flex-col gap-1">
           <span className="flex min-w-0 flex-wrap items-center gap-2 font-semibold">
-            <span className="min-w-0 wrap-anywhere">{run.taskTitle}</span>
+            <span className="min-w-0 wrap-anywhere">
+              {hasTitle ? run.taskTitle : formatDayAwareTimestamp(run.startedAt)}
+            </span>
             <BenchmarkStatus run={run} />
           </span>
           <span className="text-xs text-muted-foreground">
-            {t(run.mode === "graders" ? "Graders" : "Candidates")} ·{" "}
-            {t(
-              "{0} of {1} attempts recorded",
-              run.attempts.length,
-              run.caseCount * run.agents.length * run.models.length,
-            )}
+            {[
+              t("{0}/{1} cases passed", bestPassed, run.caseCount),
+              ...(run.mode === "graders" ? [t("Graders")] : []),
+              `${variants === 1 ? t("1 variant") : t("{0} variants", variants)} × ${
+                run.models.length === 1 ? t("1 model") : t("{0} models", run.models.length)
+              }`,
+              // Unfinished, its cases passed so far would read as a verdict.
+              ...(run.status !== "completed"
+                ? [t("{0} of {1} attempts recorded", run.attempts.length, planned)]
+                : []),
+            ].join(" · ")}
           </span>
         </span>
-        <span className="flex flex-none items-center gap-2 text-xs text-muted-foreground">
-          <CalendarIcon aria-hidden className="size-3" />
-          {formatDayAwareTimestamp(run.startedAt)}
-        </span>
+        {hasTitle && (
+          <span className="flex flex-none items-center gap-2 text-xs text-muted-foreground">
+            <CalendarIcon aria-hidden className="size-3" />
+            {formatDayAwareTimestamp(run.startedAt)}
+          </span>
+        )}
         <ChevronRightIcon
           aria-hidden
           className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"

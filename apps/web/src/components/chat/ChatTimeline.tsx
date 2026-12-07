@@ -73,7 +73,8 @@ import { WorkflowDraftCard } from "./WorkflowDraftCard";
 import { WorkLogRow } from "./WorkLog";
 
 interface TimelineShared {
-  readonly chatId: ChatId;
+  /** Null for a chat kept as a record, whose messages are whole and whose files are gone. */
+  readonly chatId: ChatId | null;
   readonly sessions: ReadonlyArray<ChatSession>;
   readonly onImageExpand: (gallery: ImageGallery) => void;
   readonly onOpenSession: (sessionId: Session.ID) => void;
@@ -269,6 +270,53 @@ export const ChatTimeline = memo(function ChatTimeline(props: {
   );
 });
 
+const RECORDED: TimelineShared = {
+  chatId: null,
+  sessions: [],
+  onImageExpand: () => {},
+  onOpenSession: () => {},
+};
+
+/**
+ * A chat kept as a record, such as a benchmark attempt's, read as its chat shows it: the shown
+ * messages, whole, with their tool calls' inputs and outputs. It opens at its end, as a chat does;
+ * `focusId` scrolls its message into view and marks it.
+ */
+export function ChatTranscript({
+  messages,
+  focusId,
+}: {
+  readonly messages: ReadonlyArray<ChatMessage>;
+  readonly focusId?: string | undefined;
+}) {
+  const focused = useRef<HTMLDivElement | null>(null);
+  const end = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (focusId === undefined) end.current?.scrollIntoView({ block: "end" });
+    else focused.current?.scrollIntoView({ block: "center" });
+  }, [focusId]);
+  return (
+    <TimelineCtx value={RECORDED}>
+      {messages.map((message) => {
+        const isFocused = message.message.id === focusId;
+        return (
+          <div
+            key={message.message.id}
+            ref={isFocused ? focused : undefined}
+            className={cn(
+              "chat-content-lane overflow-x-clip rounded-lg",
+              isFocused && "ring-2 ring-warning/60 ring-offset-4 ring-offset-background",
+            )}
+          >
+            <ChatMessageRow message={message} />
+          </div>
+        );
+      })}
+      <div ref={end} />
+    </TimelineCtx>
+  );
+}
+
 function TimelineHistoryControl(props: ChatTimelineHistory) {
   const t = useTranslation();
   return (
@@ -319,7 +367,7 @@ function useWholeMessage(message: ChatMessage) {
   const [wanted, setWanted] = useState(false);
   const loadable = message.isTruncated && message.state !== "live";
   const query = useApiQuery(
-    wanted && loadable
+    wanted && loadable && chatId !== null
       ? chats.message({ chatId, sessionId: message.sessionId, messageId: message.message.id })
       : null,
   );
@@ -552,12 +600,14 @@ function UserBubble({
   onExpand?: () => void;
 }) {
   const t = useTranslation();
-  const { onImageExpand } = use(TimelineCtx);
+  const { chatId, onImageExpand } = use(TimelineCtx);
+  // A recorded chat's files are gone, so they show by name only.
+  const isServed = chatId !== null;
   const images = content.attachments.flatMap((attachment) =>
-    attachment.type === "image" ? [attachment] : [],
+    attachment.type === "image" && isServed ? [attachment] : [],
   );
   const files = content.attachments.flatMap((attachment) =>
-    attachment.type === "file" ? [attachment] : [],
+    attachment.type === "file" || !isServed ? [attachment] : [],
   );
   const gallery = images.map((image) => ({ src: attachmentUrl(image), name: image.name }));
   const openImage = (index: number) => onImageExpand({ images: gallery, index });
@@ -584,7 +634,7 @@ function UserBubble({
         <FileChip
           name={attachment.name}
           size={size}
-          href={attachmentUrl(attachment)}
+          {...(isServed ? { href: attachmentUrl(attachment) } : {})}
           tooltip={`${attachment.name}\n${size}`}
         />
       );
@@ -624,19 +674,26 @@ function UserBubble({
         ) : null}
         {unchippedFiles.length > 0 ? (
           <div className="mb-2 flex flex-col gap-1">
-            {unchippedFiles.map((file) => (
-              <a
-                key={file.id}
-                href={attachmentUrl(file)}
-                download={file.name}
-                aria-label={t("Download {0}", file.name)}
-                className="focus-visible:ring-ring/70 flex min-w-0 items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
-              >
-                <FileIcon className="size-4 shrink-0 text-icon-muted" />
-                <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                <DownloadIcon className="size-4 shrink-0" />
-              </a>
-            ))}
+            {unchippedFiles.map((file) =>
+              isServed ? (
+                <a
+                  key={file.id}
+                  href={attachmentUrl(file)}
+                  download={file.name}
+                  aria-label={t("Download {0}", file.name)}
+                  className="focus-visible:ring-ring/70 flex min-w-0 items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                >
+                  <FileIcon className="size-4 shrink-0 text-icon-muted" />
+                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                  <DownloadIcon className="size-4 shrink-0" />
+                </a>
+              ) : (
+                <span key={file.id} className="flex min-w-0 items-center gap-2 py-1 text-sm">
+                  <FileIcon className="size-4 shrink-0 text-icon-muted" />
+                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                </span>
+              ),
+            )}
           </div>
         ) : null}
         <CollapsibleUserMessageBody

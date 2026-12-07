@@ -13,21 +13,19 @@ const pdfImageDirectory = "/work/.t45-document-pages";
  */
 const isReading = process.env.T45_DOCUMENT_MODE === "read";
 const isSaving = process.env.T45_DOCUMENT_MODE === "save";
-/** The only tools an extraction uses: reading categories, then saving once. */
+/** The only tools of its own server an extraction uses: reading categories, then saving once. */
 const EXTRACTION_TOOLS = new Set([
   "extraction_categories",
   "extraction_category_schema",
   "extraction_save_records",
 ]);
 /**
- * What a run that saves keeps besides them, also once it saved: its run's report and progress,
- * and the shell when a browser capability gives it a browser to drive through `playwright-cli`.
+ * Whether the shell stays: a browser capability gives the run a browser to drive through
+ * `playwright-cli`. A benchmark's replay browser (T45_BROWSER_REPLAY) stands in for the live one.
  */
-const RUN_TOOLS = new Set([
-  "run_write_report",
-  "progress_report",
-  ...(process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT === undefined ? [] : ["shell"]),
-]);
+const hasBrowser =
+  process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT !== undefined ||
+  process.env.T45_BROWSER_REPLAY !== undefined;
 /** The working folder's reference files, which every run but a reading one gets in its prompt. */
 const isReferenceFile = (entry) =>
   entry.isFile() &&
@@ -203,14 +201,25 @@ export default {
       ].join("\n\n");
       prompt.files = [...material.map(({ file }) => file), ...references];
     });
+    // The agent's other capabilities' servers, whose tools OpenCode names `<server>_<tool>`.
+    const { mcp } = JSON.parse(await NodeFSP.readFile("opencode.json", "utf8"));
+    const otherServers = Object.keys(mcp?.servers ?? {}).filter((name) => name !== "extraction");
+    const isOtherCapabilityTool = (name) =>
+      otherServers.some((server) => name.startsWith(`${server}_`));
+    // Reading has no tools. Extracting and saving lose OpenCode's own tools and this server's
+    // extra ones, and its saving tools once saved, but keep the other capabilities' tools.
     await ctx.session.hook("context", async ({ tools }) => {
       const isSaved = await NodeFSP.access(".t45-document-pages/saved").then(
         () => true,
         () => false,
       );
       for (const name of Object.keys(tools)) {
-        const isExtracting = !isReading && !isSaved && EXTRACTION_TOOLS.has(name);
-        if (!isExtracting && !(!isReading && RUN_TOOLS.has(name))) delete tools[name];
+        const isKept =
+          !isReading &&
+          (EXTRACTION_TOOLS.has(name)
+            ? !isSaved
+            : isOtherCapabilityTool(name) || (hasBrowser && name === "shell"));
+        if (!isKept) delete tools[name];
       }
     });
   },

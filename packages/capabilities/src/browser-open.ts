@@ -40,6 +40,37 @@ const siteUrl = (value: string) => {
   return url;
 };
 
+/** The configured remote browser, with the site's saved profile selected. */
+const remoteBrowser = (profile: string | undefined) => {
+  const configuredEndpoint = process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT;
+  if (!configuredEndpoint) return null;
+  const endpoint = new URL(configuredEndpoint);
+  if (profile) {
+    endpoint.searchParams.set("profile", profile);
+    // Browserless restores the saved browser identity; locale matching would override its language.
+    endpoint.searchParams.set("proxyLocaleMatch", "false");
+  } else {
+    endpoint.searchParams.delete("profile");
+  }
+  return {
+    name: endpoint.toString(),
+    environment: {
+      PLAYWRIGHT_MCP_CDP_ENDPOINT: endpoint.toString(),
+      // New isolated contexts do not contain the authentication loaded by Browserless.
+      PLAYWRIGHT_MCP_ISOLATED: "false",
+    },
+  };
+};
+
+/**
+ * A benchmark's local browser, which the capability's environment points at captured pages. The
+ * variable is `BROWSER_REPLAY_ENV`, named here so the program doesn't bundle the capability model.
+ */
+const replayBrowser = () => {
+  const har = process.env.T45_BROWSER_REPLAY;
+  return har ? { name: har, environment: {} } : null;
+};
+
 const open = async () => {
   const [target, ...rest] = process.argv.slice(2);
   if (!target || target === "--help" || rest.length > 0) {
@@ -59,31 +90,18 @@ const open = async () => {
     profiles.set(origin, site.profile);
   }
   const profile = profiles.get(url.origin);
-  const configuredEndpoint = process.env.PLAYWRIGHT_MCP_CDP_ENDPOINT;
-  if (!configuredEndpoint) throw new Error("The Web browser capability is not configured.");
-  const endpoint = new URL(configuredEndpoint);
-  if (profile) {
-    endpoint.searchParams.set("profile", profile);
-    // Browserless restores the saved browser identity; locale matching would override its language.
-    endpoint.searchParams.set("proxyLocaleMatch", "false");
-  } else {
-    endpoint.searchParams.delete("profile");
-  }
+  const connection = remoteBrowser(profile) ?? replayBrowser();
+  if (connection === null) throw new Error("The Web browser capability is not configured.");
   // One live browser per profile, or per origin without a saved login. CLI owns its lifecycle.
   const session = `t45-${NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([endpoint.toString(), profile ?? url.origin]))
+    .update(JSON.stringify([connection.name, profile ?? url.origin]))
     .digest("hex")
     .slice(0, 16)}`;
   const run = (args: ReadonlyArray<string>) =>
     execFile("playwright-cli", args, {
       encoding: "utf8",
       maxBuffer: 10 * 1024 * 1024,
-      env: {
-        ...process.env,
-        PLAYWRIGHT_MCP_CDP_ENDPOINT: endpoint.toString(),
-        // New isolated contexts do not contain the authentication loaded by Browserless.
-        PLAYWRIGHT_MCP_ISOLATED: "false",
-      },
+      env: { ...process.env, ...connection.environment },
     });
   const sessions = decodeSessions((await run(["list", "--json"])).stdout);
   const command = sessions.browsers.some((browser) => browser.name === session) ? "goto" : "open";

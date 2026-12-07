@@ -2,7 +2,14 @@ import { assert, describe, it } from "@effect/vitest";
 
 import * as DateTime from "effect/DateTime";
 
-import { canRun, isMissed, nextRunAt } from "./Automation.ts";
+import {
+  canRun,
+  formatHandoff,
+  hasOnlyPromptChanges,
+  isMissed,
+  nextRunAt,
+  splitHandoff,
+} from "./Automation.ts";
 
 const admin = { id: "user-ana", role: "admin" } as const;
 const agent = { status: "active", creatorUserId: "user-ben", isPublished: true } as const;
@@ -18,6 +25,53 @@ describe("running an automation", () => {
     assert.isFalse(canRun(admin, { ...agent, status: "archived" }));
     assert.isFalse(canRun(admin, { ...agent, isPublished: false }));
     assert.isTrue(canRun(admin, { ...agent, isPublished: false, creatorUserId: admin.id }));
+  });
+});
+
+describe("an automation's settings an agent may change", () => {
+  const saved = {
+    title: "Read offers",
+    agentId: "agent-reader",
+    firstPhaseTitle: "Read",
+    nextPhases: [{ title: "Record", agentId: "agent-recorder", prompt: "Record the items." }],
+  };
+
+  it("are its phases' prompts", () => {
+    assert.isTrue(
+      hasOnlyPromptChanges(saved, {
+        ...saved,
+        nextPhases: [{ ...saved.nextPhases[0]!, prompt: "Record every item." }],
+      }),
+    );
+  });
+
+  it("leave its agents, phases and schedule as they are", () => {
+    assert.isFalse(hasOnlyPromptChanges(saved, { ...saved, agentId: "agent-other" }));
+    assert.isFalse(
+      hasOnlyPromptChanges(saved, {
+        ...saved,
+        nextPhases: [{ ...saved.nextPhases[0]!, agentId: "agent-other" }],
+      }),
+    );
+    assert.isFalse(hasOnlyPromptChanges(saved, { ...saved, nextPhases: [] }));
+    assert.isFalse(
+      hasOnlyPromptChanges(saved, {
+        ...saved,
+        schedule: { type: "interval", everyMs: 3_600_000 },
+      }),
+    );
+  });
+});
+
+describe("a later phase's handoff", () => {
+  it("parts from the input it ends, to be replaced", () => {
+    const handoff = { title: "Supplier docs", phase: 1, answer: "Known supplier.\n\nRate: 12%" };
+    const recorded = `Read the offer.\n\n${formatHandoff(handoff)}`;
+    assert.deepStrictEqual(splitHandoff(recorded), { input: "Read the offer.", handoff });
+    assert.deepStrictEqual(splitHandoff("Read the offer."), {
+      input: "Read the offer.",
+      handoff: null,
+    });
   });
 });
 

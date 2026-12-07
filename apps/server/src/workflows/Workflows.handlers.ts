@@ -17,9 +17,9 @@ export const layer = Workflows.middleware(Authorization).toLayer(
   Effect.gen(function* () {
     const workflows = yield* WorkflowService;
     return Workflows.of({
-      "workflows.listWorkflows": () => asViewer(() => workflows.listWorkflows),
+      "workflows.listWorkflows": () => asActor(() => workflows.listWorkflows),
       "workflows.getWorkflow": ({ workflowId }) =>
-        asViewer((id) => workflows.getWorkflow(id, workflowId)),
+        asActor((id) => workflows.getWorkflow(id, workflowId)),
       "workflows.listProjects": () => asViewer(workflows.listProjects),
       "workflows.listBoards": () => asViewer(workflows.listBoards),
       "workflows.listStartableProjects": () => asViewer(workflows.listStartableProjects),

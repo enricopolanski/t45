@@ -146,6 +146,9 @@ export function editsBetween(
         .filter((input) => !old?.inputs.some(isSameInput(input)))
         .map((input) => ({ type: "bind_input" as const, stepId, input })),
       ...calculatorEdits(stepId, old?.calculator, step.calculator),
+      ...(JSON.stringify(old?.flow ?? null) !== JSON.stringify(step.flow ?? null)
+        ? [{ type: "set_step_flow" as const, stepId, flow: step.flow ?? null }]
+        : []),
       ...(old?.automationIds ?? [])
         .filter((automationId) => !step.automationIds.includes(automationId))
         .map((automationId) => ({ type: "detach_automation" as const, stepId, automationId })),

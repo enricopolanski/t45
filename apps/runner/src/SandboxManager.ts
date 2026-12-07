@@ -4,10 +4,11 @@ import { CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
 import { generateId } from "@t45/contracts/models/primitives";
 import { ExecutionFailed, type ExecutionRequest } from "@t45/contracts/resources/Runner";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type * as Scope from "effect/Scope";
+import * as Scope from "effect/Scope";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -305,12 +306,13 @@ const start = Effect.fn("SandboxManager.start")(function* (
 export const layer = Layer.mergeAll(
   Layer.effect(
     Sandboxes,
-    Effect.map(
-      Effect.context<Exclude<Effect.Services<ReturnType<typeof start>>, Scope.Scope>>(),
-      (context) => ({
+    Effect.context<Exclude<Effect.Services<ReturnType<typeof start>>, Scope.Scope>>().pipe(
+      // Not the layer's own scope: each VM and its disk go when their execution ends.
+      Effect.map(Context.omit(Scope.Scope)),
+      Effect.map((context) => ({
         start: (request: ExecutionRequest, agent: Agent) =>
           start(request, agent).pipe(Effect.provideContext(context)),
-      }),
+      })),
     ),
   ),
   Layer.succeed(ScriptSandbox, { run: runScript }),

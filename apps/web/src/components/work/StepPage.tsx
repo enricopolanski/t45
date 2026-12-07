@@ -512,7 +512,7 @@ export function StepPage({
   );
 }
 
-const stepperStatus = {
+export const stepperStatus = {
   completed: {
     label: "Done",
     Icon: CheckIcon,

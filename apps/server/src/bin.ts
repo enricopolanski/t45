@@ -43,13 +43,14 @@ import * as OwnApi from "./runner/OwnApi.ts";
 const InstanceDependencies = Schedules.layerNodeChecks.pipe(
   Layer.provideMerge(Instance.Dependencies),
   Layer.provideMerge(SqlitePersistence.layer),
+  // The benchmarks read whether a run found running at start continues, as chats do.
+  Layer.provideMerge(Restarts.layerNode),
   Layer.provide(
     Layer.mergeAll(
       BlobStore.layer,
       BuiltIns.layerFile,
       ChatDisks.layerDirectory,
       OwnApi.layerLoopback,
-      Restarts.layerNode,
       Schedules.layerWakeupsNode,
     ),
   ),

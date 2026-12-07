@@ -1,15 +1,23 @@
 import { useTranslation } from "~/i18n/locale";
 import {
+  getCandidateId,
+  getCandidates,
+  getColumns,
+  getFailurePoint,
   isComplete,
-  summarize,
   type Attempt,
+  type BenchmarkAutomation,
   type BenchmarkRun,
 } from "@t45/contracts/models/Benchmark";
-import { BenchmarkTranscript } from "@t45/contracts/resources/Benchmarks";
 import * as Arr from "effect/Array";
-import * as Schema from "effect/Schema";
-import { ArrowLeftIcon, CalendarIcon, CircleStopIcon, PinIcon, RotateCwIcon } from "lucide-react";
-import { useState } from "react";
+import {
+  ArrowLeftIcon,
+  CalendarIcon,
+  CircleStopIcon,
+  MessageSquareTextIcon,
+  RotateCwIcon,
+} from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
@@ -19,37 +27,47 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { ErrorText } from "../ui/error-text";
-import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
 import { toastManager } from "../ui/toast";
 import { FoldChevron } from "../work/CardFold";
-import { RUN_STATUSES, RunDetail } from "../work/StepPage";
+import { Fact } from "../work/RunPage";
+import { RUN_STATUSES, RunDetail, stepperStatus } from "../work/StepPage";
 import { BenchmarkChecks } from "./BenchmarkChecks";
+import {
+  BenchmarkGrid,
+  formatCost,
+  formatElapsed,
+  formatMeasurement,
+  getOutcomeTone,
+  OUTCOME_LABELS,
+  type Selection,
+} from "./BenchmarkGrid";
+import { AttemptChat, BenchmarkPhases, type ChatChoice, getPhaseName } from "./BenchmarkPhases";
 
-const transcriptQuery = apiQuery("benchmarks.transcript");
-const decodeTranscript = Schema.decodeOption(BenchmarkTranscript);
-const money = new Intl.NumberFormat(undefined, {
-  style: "currency",
-  currency: "USD",
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 6,
-});
+const caseDraft = apiQuery("benchmarks.getCase");
 
-const metrics = (cost: number, elapsedMs: number) =>
-  `${money.format(cost)} · ${(elapsedMs / 1000).toFixed(2)} s`;
-
+/** A completed run with failed attempts starts again as a new run; an interrupted one resumes. */
 function getRetrySelection(run: BenchmarkRun) {
-  if (run.status === "running" || (run.status === "completed" && run.attempts.every(isComplete)))
-    return null;
+  if (run.status !== "completed" || run.attempts.every(isComplete)) return null;
   const agentIds = run.agents.map(({ id }) => id);
+  const automationIds = run.automations?.map(({ id }) => id) ?? [];
   const caseIds = run.caseIds ?? [...new Set(run.attempts.map(({ caseId }) => caseId))];
   if (
-    !Arr.isArrayNonEmpty(agentIds) ||
+    agentIds.length + automationIds.length === 0 ||
+    // Older runs compared agents and automations together, which a benchmark no longer does.
+    (agentIds.length > 0 && automationIds.length > 0) ||
     !Arr.isReadonlyArrayNonEmpty(run.models) ||
     !Arr.isReadonlyArrayNonEmpty(caseIds) ||
     caseIds.length !== run.caseCount
   )
     return null;
-  return { taskId: run.taskId, mode: run.mode, agentIds, models: run.models, caseIds };
+  return {
+    taskId: run.taskId,
+    mode: run.mode,
+    agentIds,
+    ...(automationIds.length === 0 ? {} : { automationIds }),
+    models: run.models,
+    caseIds,
+  };
 }
 
 export function BenchmarkStatus({ run }: { readonly run: BenchmarkRun }) {
@@ -78,33 +96,48 @@ export function BenchmarkStatus({ run }: { readonly run: BenchmarkRun }) {
 
 export function BenchmarkResults({
   run,
+  caseTitles,
+  selection: chosen,
+  onSelect,
   onBack,
   onPinned,
   onRetried,
 }: {
   readonly run: BenchmarkRun;
+  readonly caseTitles: ReadonlyMap<string, string>;
+  readonly selection: Selection | null;
+  readonly onSelect: (selection: Selection | null) => void;
   readonly onBack: () => void;
   readonly onPinned: () => void;
   readonly onRetried: (id: string) => void;
 }) {
   const t = useTranslation();
-  const [cell, setCell] = useState<{ agentId: string; model: string } | null>(null);
-  const [pinning, setPinning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const retrySelection = getRetrySelection(run);
-  const attempts = run.attempts.filter(
-    ({ agentId, model }) => agentId === cell?.agentId && model === cell.model,
+  const candidates = getCandidates(run);
+  const columns = getColumns(run);
+  const [onlyColumn] = columns;
+  const [onlyAttempt] = run.attempts;
+  // With one case in one column, its attempt is all there is to look at.
+  const selection =
+    chosen ??
+    (run.caseCount === 1 && columns.length === 1 && onlyColumn && onlyAttempt
+      ? { caseId: onlyAttempt.caseId, ...onlyColumn }
+      : null);
+  const attempt = run.attempts.find(
+    (each) =>
+      each.caseId === selection?.caseId &&
+      getCandidateId(each) === selection.candidateId &&
+      each.model === selection.model,
   );
-  const canPin =
-    run.mode === "graders" &&
-    run.status === "completed" &&
-    attempts.length === run.caseCount &&
-    attempts.every(isComplete);
   const retry = async () => {
-    if (retrySelection === null || isRetrying) return;
+    if (isRetrying) return;
     setIsRetrying(true);
     try {
-      onRetried(await api("benchmarks.start", retrySelection));
+      if (run.status === "interrupted") {
+        await api("benchmarks.resume", { runId: run.id });
+        setIsRetrying(false);
+      } else if (retrySelection !== null) onRetried(await api("benchmarks.start", retrySelection));
     } catch (failure) {
       toastManager.add({
         type: "error",
@@ -112,23 +145,6 @@ export function BenchmarkResults({
         description: describeFailure(failure),
       });
       setIsRetrying(false);
-    }
-  };
-  const pin = async () => {
-    if (cell === null || pinning) return;
-    setPinning(true);
-    try {
-      await api("benchmarks.pinGrader", { runId: run.id, ...cell });
-      onPinned();
-      toastManager.add({ type: "success", title: t("Grader pinned") });
-    } catch (failure) {
-      toastManager.add({
-        type: "error",
-        title: t("Could not pin grader"),
-        description: describeFailure(failure),
-      });
-    } finally {
-      setPinning(false);
     }
   };
 
@@ -146,7 +162,7 @@ export function BenchmarkResults({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <h2 className="text-2xl font-semibold tracking-tight">{run.taskTitle}</h2>
           <BenchmarkStatus run={run} />
-          {retrySelection !== null && (
+          {(retrySelection !== null || run.status === "interrupted") && (
             <Button
               size="sm"
               className="ms-auto"
@@ -154,244 +170,289 @@ export function BenchmarkResults({
               onClick={() => void retry()}
             >
               <RotateCwIcon aria-hidden className={isRetrying ? "animate-spin" : undefined} />
-              {t("Retry")}
+              {t(run.status === "interrupted" ? "Resume" : "Retry")}
             </Button>
           )}
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <RunDetail Icon={CalendarIcon}>{formatDayAwareTimestamp(run.startedAt)}</RunDetail>
-          <span>{t(run.mode === "graders" ? "Graders" : "Candidates")}</span>
+          {run.mode === "graders" && <span>{t("Graders")}</span>}
+          {run.models.length === 1 && <span>{run.models[0]}</span>}
           <span>
             {t(
               "{0} of {1} attempts recorded",
               run.attempts.length,
-              run.caseCount * run.agents.length * run.models.length,
+              run.caseCount * candidates.length * run.models.length,
             )}
           </span>
         </div>
       </header>
-      <div className="overflow-x-auto rounded-xl border bg-card">
-        <table
-          aria-label={t("Benchmark comparison")}
-          className="w-full divide-y text-start text-sm"
-        >
-          <thead className="bg-muted/40">
-            <tr>
-              <th
-                scope="col"
-                className="px-4 py-2.5 text-start text-xs font-medium text-muted-foreground"
-              >
-                {t("Agent")}
-              </th>
-              {run.models.map((model) => (
-                <th
-                  scope="col"
-                  key={model}
-                  className="min-w-44 break-words px-4 py-2.5 text-start text-xs font-medium text-muted-foreground"
-                >
-                  {model}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {run.agents.map((agent) => (
-              <tr key={agent.id}>
-                <th scope="row" className="min-w-36 px-4 py-3 text-start font-semibold">
-                  {agent.name}
-                </th>
-                {run.models.map((model) => {
-                  const results = run.attempts.filter(
-                    (attempt) => attempt.agentId === agent.id && attempt.model === model,
-                  );
-                  const score = summarize(results);
-                  const selected = cell?.agentId === agent.id && cell.model === model;
-                  const scoreLabel = t(
-                    "{0} correct / {1} incorrect",
-                    score.correct,
-                    score.incorrect,
-                  );
-                  const caseLabel = t("{0} entirely correct", score.entirelyCorrect);
-                  const failureLabel = t("{0} failed", score.failures);
-                  const measured = metrics(score.cost, score.elapsedMs);
-                  const hasScore =
-                    results.length > score.failures || score.correct + score.incorrect > 0;
-                  return (
-                    <td key={model} className="p-1">
-                      <Button
-                        type="button"
-                        variant={selected ? "secondary" : "ghost"}
-                        className="h-auto min-h-9 w-full justify-start text-start whitespace-normal sm:h-auto"
-                        aria-pressed={selected}
-                        aria-label={[
-                          agent.name,
-                          model,
-                          ...(hasScore ? [scoreLabel, caseLabel] : []),
-                          ...(score.failures > 0 ? [failureLabel] : []),
-                          ...(results.length > 0 ? [measured] : []),
-                        ].join(" · ")}
-                        onClick={() => setCell({ agentId: agent.id, model })}
-                      >
-                        {results.length === 0 ? (
-                          <span className="text-sm text-muted-foreground">–</span>
-                        ) : (
-                          <span className="flex flex-col items-start gap-1 py-2">
-                            {hasScore && (
-                              <>
-                                <span>{scoreLabel}</span>
-                                <span className="text-xs font-normal text-muted-foreground">
-                                  {caseLabel}
-                                </span>
-                              </>
-                            )}
-                            {score.failures > 0 && <Badge variant="error">{failureLabel}</Badge>}
-                            <span className="text-xs font-normal text-muted-foreground tabular-nums">
-                              {measured}
-                            </span>
-                          </span>
-                        )}
-                      </Button>
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {cell !== null && (
-        <section key={`${cell.agentId} ${cell.model}`} className="flex flex-col gap-3">
-          <header className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h3 className="font-semibold">
-                {run.agents.find(({ id }) => id === cell.agentId)?.name}
-              </h3>
-              <p className="text-xs text-muted-foreground wrap-anywhere">{cell.model}</p>
-            </div>
-            {canPin && (
-              <Button size="sm" variant="outline" disabled={pinning} onClick={() => void pin()}>
-                <PinIcon aria-hidden />
-                {t("Pin this grader")}
-              </Button>
-            )}
-          </header>
-          {attempts.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t("No results recorded yet.")}</p>
-          ) : (
-            <div className="divide-y overflow-hidden rounded-xl border bg-card">
-              {attempts.map((attempt) => (
-                <AttemptDetails
-                  key={attempt.caseId}
-                  runId={run.id}
-                  taskId={run.taskId}
-                  attempt={attempt}
-                  defaultOpen={run.caseCount === 1}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+      <BenchmarkGrid
+        run={run}
+        caseTitles={caseTitles}
+        selection={selection}
+        onSelect={onSelect}
+        onPinned={onPinned}
+      />
+      {attempt !== undefined && (
+        <AttemptPanel
+          key={`${attempt.caseId} ${getCandidateId(attempt)} ${attempt.model}`}
+          run={run}
+          attempt={attempt}
+          variant={candidates.find(({ id }) => id === getCandidateId(attempt))?.name}
+          automation={run.automations?.find(({ id }) => id === attempt.automationId)}
+        />
       )}
     </section>
   );
 }
 
-function AttemptDetails({
-  runId,
-  taskId,
+/**
+ * One attempt, failures first: how the step ended and where it went wrong, with that phase's
+ * chat a click away, what it cost, the checks that failed, then the phases, and folded away the
+ * case's inputs and the run's details.
+ */
+function AttemptPanel({
+  run,
   attempt,
-  defaultOpen,
+  variant,
+  automation,
 }: {
-  readonly runId: string;
-  readonly taskId: string;
+  readonly run: BenchmarkRun;
   readonly attempt: Attempt;
-  readonly defaultOpen: boolean;
+  readonly variant: string | undefined;
+  readonly automation: BenchmarkAutomation | undefined;
 }) {
   const t = useTranslation();
   const passing = attempt.checks.filter(({ isCorrect }) => isCorrect).length;
-  const hasFailed = !isComplete(attempt);
+  const { outcome } = attempt;
+  const look = outcome && stepperStatus[outcome.status];
+  const point = getFailurePoint(attempt);
+  const hasPhases = (attempt.phases?.length ?? 0) > 0 || (automation?.phases.length ?? 0) > 0;
+  const [chat, setChat] = useState<ChatChoice | null>(null);
+  const panel = useRef<HTMLElement | null>(null);
+  // A cell opens its attempt under a long grid, so the panel comes into view.
+  useEffect(() => {
+    void panel.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, []);
+  const describeChat = ({ kind, phase }: ChatChoice) =>
+    [
+      attempt.caseTitle,
+      kind === "grader"
+        ? t("Grader")
+        : phase === undefined
+          ? variant
+          : `${phase} ${getPhaseName(automation, phase, t)}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
   return (
-    <Collapsible defaultOpen={defaultOpen}>
-      <CollapsibleTrigger className="group flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-start hover:bg-muted/40">
-        <span className="min-w-0 grow basis-40 text-sm font-semibold wrap-anywhere">
-          {attempt.caseTitle}
+    <section
+      ref={panel}
+      aria-label={t("Attempt")}
+      className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4"
+    >
+      <h3 className="font-semibold wrap-anywhere">
+        {attempt.caseTitle}
+        <span className="text-sm font-normal text-muted-foreground">
+          {[variant, attempt.model]
+            .filter(Boolean)
+            .map((part) => ` · ${part}`)
+            .join("")}
         </span>
-        <span className="text-xs text-muted-foreground">
-          {metrics(attempt.candidate.cost, attempt.candidate.elapsedMs)}
-        </span>
-        <Badge size="sm" variant={hasFailed ? "error" : "secondary"}>
-          {hasFailed
-            ? t("Failed")
-            : t("{0} correct / {1} incorrect", passing, attempt.checks.length - passing)}
-        </Badge>
+      </h3>
+      {/* How the step ended, where it went wrong, and that phase's chat, on one line. */}
+      {((outcome && look) || point !== null || !hasPhases) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          {outcome && look && (
+            <span className={`flex min-w-0 items-start gap-2 ${getOutcomeTone(outcome.status)}`}>
+              <look.Icon aria-hidden className="mt-0.5 size-4 shrink-0" />
+              <span className="min-w-0 wrap-anywhere">
+                <span className="font-medium">{t(OUTCOME_LABELS[outcome.status])}</span>
+                {outcome.reason !== undefined && `: ${outcome.reason}`}
+              </span>
+            </span>
+          )}
+          {point?.at != null && point.phase !== undefined && (
+            <span
+              className={
+                point.at === "failed" ? "text-destructive-foreground" : "text-warning-foreground"
+              }
+            >
+              {t(
+                point.at === "failed" ? "Failed in phase {0}: {1}" : "Ended in phase {0}: {1}",
+                point.phase,
+                getPhaseName(automation, point.phase, t),
+              )}
+            </span>
+          )}
+          {(point !== null || !hasPhases) && (
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => setChat({ kind: "candidate", phase: point?.phase })}
+            >
+              <MessageSquareTextIcon aria-hidden />
+              {/* Unless the line names the phase, the button does. */}
+              {point?.at == null && point?.phase !== undefined
+                ? t("Show chat of phase {0}", point.phase)
+                : t("Show chat")}
+            </Button>
+          )}
+        </div>
+      )}
+      {attempt.candidate.failure !== null && (
+        <AttemptFailure
+          title={t("Candidate failed")}
+          measurement={attempt.candidate}
+          requestedModel={attempt.model}
+        />
+      )}
+      {attempt.grader !== null && attempt.grader.failure !== null && (
+        <AttemptFailure title={t("Grader failed")} measurement={attempt.grader} />
+      )}
+      <div className="flex flex-wrap gap-x-10 gap-y-2 text-sm">
+        <Fact label={t("Cost")}>{formatCost(attempt.candidate.cost)}</Fact>
+        <Fact label={t("Time")}>{formatElapsed(attempt.candidate.elapsedMs)}</Fact>
+        <Fact label={t("Checks")}>
+          {attempt.checks.length === 0 ? "–" : `${passing}/${attempt.checks.length}`}
+        </Fact>
+      </div>
+      {attempt.checks.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {t(
+            isComplete(attempt)
+              ? "No results recorded yet."
+              : "No checks were recorded for this attempt.",
+          )}
+        </p>
+      ) : (
+        <BenchmarkChecks
+          taskId={run.taskId}
+          caseId={attempt.caseId}
+          checks={attempt.checks}
+          outcome={attempt.outcome}
+        />
+      )}
+      {hasPhases && (
+        <BenchmarkPhases
+          attempt={attempt}
+          automation={automation}
+          failurePoint={point}
+          onShowChat={setChat}
+        />
+      )}
+      {run.mode === "candidates" && (
+        <Fold title={t("Inputs")}>
+          <AttemptInputs taskId={run.taskId} attempt={attempt} />
+        </Fold>
+      )}
+      <Fold title={t("Details")}>
+        <div className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
+          <Fact label={t("Requested model")}>{attempt.model}</Fact>
+          <Fact label={t("Reported model")}>
+            {attempt.candidate.model ?? t("No model reported")}
+          </Fact>
+          {attempt.candidate.rootSessionId !== undefined && (
+            <Fact label={t("Runner log reference")}>{attempt.candidate.rootSessionId}</Fact>
+          )}
+          {attempt.grader && (
+            <>
+              <Fact label={t("Grader model")}>
+                {attempt.grader.model ?? t("No model reported")}
+              </Fact>
+              <Fact label={t("Grading cost and time")}>{formatMeasurement(attempt.grader)}</Fact>
+              {attempt.grader.rootSessionId !== undefined && (
+                <Fact label={t("Grader runner log reference")}>{attempt.grader.rootSessionId}</Fact>
+              )}
+            </>
+          )}
+        </div>
+        {attempt.grader && (
+          <Button
+            size="xs"
+            variant="outline"
+            className="self-start"
+            onClick={() => setChat({ kind: "grader" })}
+          >
+            <MessageSquareTextIcon aria-hidden />
+            {t("Grader chat")}
+          </Button>
+        )}
+      </Fold>
+      {chat !== null && (
+        <AttemptChat
+          runId={run.id}
+          attempt={attempt}
+          chat={chat}
+          title={describeChat(chat)}
+          onClose={() => setChat(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+/** A folded section whose content, such as a transcript to load, mounts only once opened. */
+function Fold({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+  return (
+    <Collapsible>
+      <CollapsibleTrigger className="group flex items-center gap-1.5 text-sm font-semibold">
         <FoldChevron />
+        {title}
       </CollapsibleTrigger>
       <CollapsiblePanel>
-        <div className="flex flex-col gap-3 border-t px-4 py-3">
-          {attempt.candidate.failure !== null ? (
-            <AttemptFailure
-              title={t("Candidate failed")}
-              measurement={attempt.candidate}
-              requestedModel={attempt.model}
-            />
-          ) : (
-            attempt.candidate.model && (
-              <p className="text-xs text-muted-foreground wrap-anywhere">
-                {attempt.candidate.model}
-              </p>
-            )
-          )}
-          {attempt.grader &&
-            (attempt.grader.failure !== null ? (
-              <AttemptFailure title={t("Grader failed")} measurement={attempt.grader} />
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                {t("Grading cost and time")} ·{" "}
-                {metrics(attempt.grader.cost, attempt.grader.elapsedMs)}
-              </p>
-            ))}
-          <Tabs defaultValue="checks">
-            <TabsList className="self-start">
-              <TabsTab className="flex-none" value="checks">
-                {t("Checks")}
-              </TabsTab>
-              <TabsTab className="flex-none" value="candidate">
-                {t("Transcript")}
-              </TabsTab>
-              {attempt.grader && (
-                <TabsTab className="flex-none" value="grader">
-                  {t("Grader transcript")}
-                </TabsTab>
-              )}
-            </TabsList>
-            <TabsPanel value="checks">
-              {attempt.resultDescription && (
-                <p className="mb-3 whitespace-pre-wrap text-sm">{attempt.resultDescription}</p>
-              )}
-              {attempt.checks.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  {t(
-                    hasFailed
-                      ? "No checks were recorded for this attempt."
-                      : "No results recorded yet.",
-                  )}
-                </p>
-              ) : (
-                <BenchmarkChecks taskId={taskId} caseId={attempt.caseId} checks={attempt.checks} />
-              )}
-            </TabsPanel>
-            <TabsPanel value="candidate">
-              <Transcript runId={runId} attempt={attempt} kind="candidate" />
-            </TabsPanel>
-            {attempt.grader && (
-              <TabsPanel value="grader">
-                <Transcript runId={runId} attempt={attempt} kind="grader" />
-              </TabsPanel>
-            )}
-          </Tabs>
-        </div>
+        <div className="flex flex-col gap-3 pt-2">{children}</div>
       </CollapsiblePanel>
     </Collapsible>
+  );
+}
+
+/** What the case gave the variant: the same in every column of the case. */
+function AttemptInputs({
+  taskId,
+  attempt,
+}: {
+  readonly taskId: string;
+  readonly attempt: Attempt;
+}) {
+  const t = useTranslation();
+  const { handoff } = attempt;
+  return (
+    <div className="flex flex-col gap-3">
+      {attempt.input === undefined ? (
+        <CurrentInput taskId={taskId} caseId={attempt.caseId} />
+      ) : (
+        <p className="text-sm whitespace-pre-wrap wrap-break-word">{attempt.input}</p>
+      )}
+      {handoff !== undefined && (
+        <div className="flex flex-col gap-1 text-sm">
+          <h4 className="text-xs font-medium text-muted-foreground">
+            {t("Previous phase answer · phase {0} · {1}", handoff.phase, handoff.title)}
+          </h4>
+          <p className="whitespace-pre-wrap wrap-break-word">{handoff.answer}</p>
+        </div>
+      )}
+      {attempt.resultDescription && (
+        <div className="flex flex-col gap-1 text-sm">
+          <h4 className="text-xs font-medium text-muted-foreground">{t("Result description")}</h4>
+          <p className="whitespace-pre-wrap">{attempt.resultDescription}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Attempts recorded before they kept their input show the case's input as it is now. */
+function CurrentInput({ taskId, caseId }: { readonly taskId: string; readonly caseId: string }) {
+  const t = useTranslation();
+  const draft = useApiQuery(caseDraft({ taskId, caseId }));
+  if (draft.error) return <ErrorText text={draft.error} />;
+  return (
+    <div className="flex flex-col gap-1 text-sm">
+      <h4 className="text-xs font-medium text-muted-foreground">{t("Current input")}</h4>
+      <p className="whitespace-pre-wrap wrap-break-word">{draft.data?.input ?? t("Loading…")}</p>
+    </div>
   );
 }
 
@@ -414,88 +475,7 @@ function AttemptFailure({
         {measurement.model === null
           ? t("No model reported")
           : t("Reported model: {0}", measurement.model)}
-        {" · "}
-        {metrics(measurement.cost, measurement.elapsedMs)}
       </p>
-      {measurement.rootSessionId !== undefined && (
-        <p className="text-xs text-muted-foreground wrap-anywhere">
-          {t("Runner log reference: {0}", measurement.rootSessionId)}
-        </p>
-      )}
     </div>
-  );
-}
-
-function Transcript({
-  runId,
-  attempt,
-  kind,
-}: {
-  readonly runId: string;
-  readonly attempt: Attempt;
-  readonly kind: "candidate" | "grader";
-}) {
-  const t = useTranslation();
-  const query = useApiQuery(
-    transcriptQuery({
-      runId,
-      caseId: attempt.caseId,
-      agentId: attempt.agentId,
-      model: attempt.model,
-      kind,
-    }),
-  );
-  const transcript = query.data === null ? null : decodeTranscript(query.data);
-  if (query.error) return <ErrorText text={query.error} />;
-  if (query.isPending) return <p className="text-sm text-muted-foreground">{t("Loading…")}</p>;
-  if (transcript?._tag !== "Some" || transcript.value.length === 0)
-    return <p className="text-sm text-muted-foreground">{t("No transcript was recorded.")}</p>;
-  return (
-    <ol className="max-h-96 divide-y overflow-auto rounded-xl border bg-card text-sm">
-      {transcript.value.map(({ sessionId, message }) => {
-        if (message.type === "user")
-          return (
-            <li
-              className="whitespace-pre-wrap wrap-break-word px-4 py-3"
-              key={sessionId + message.id}
-            >
-              {message.text}
-            </li>
-          );
-        if (message.type !== "assistant") return null;
-        return (
-          <li className="space-y-2 px-4 py-3" key={sessionId + message.id}>
-            {message.content.map((part, index) => {
-              if (part.type === "tool")
-                return (
-                  <div key={part.id} className="rounded-md border">
-                    <Collapsible>
-                      <CollapsibleTrigger className="group flex w-full items-center gap-2 px-3 py-2 text-start text-xs">
-                        <FoldChevron />
-                        <span className="font-medium">{part.name}</span>
-                        <span className="text-muted-foreground">{part.state.status}</span>
-                      </CollapsibleTrigger>
-                      <CollapsiblePanel>
-                        <pre className="overflow-auto border-t px-3 py-2 text-xs whitespace-pre-wrap">
-                          {JSON.stringify(part.state, null, 2)}
-                        </pre>
-                      </CollapsiblePanel>
-                    </Collapsible>
-                  </div>
-                );
-              if (part.type !== "text") return null;
-              // oxlint-disable react/no-array-index-key -- The stored transcript cannot change.
-              return (
-                <p className="whitespace-pre-wrap wrap-break-word" key={`${message.id}-${index}`}>
-                  {part.text}
-                </p>
-              );
-              // oxlint-enable react/no-array-index-key
-            })}
-            {message.error && <ErrorText text={message.error.message} />}
-          </li>
-        );
-      })}
-    </ol>
   );
 }

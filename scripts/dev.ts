@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess } from "effect/process";
 
-const PORTS = { server: 13773, runner: 8790 };
+const PORTS = { server: 13773, runner: 8790, web: 5733 };
 const BIND_HOSTS = ["localhost", "127.0.0.1", "::1", "0.0.0.0", "::"] as const;
 
 class DevConfigurationError extends Schema.TaggedError<DevConfigurationError>()(
@@ -41,6 +41,8 @@ export const runDev = Effect.fnUntraced(function* (
     readonly homeDir?: string | undefined;
     readonly host?: string | undefined;
     readonly port?: number | undefined;
+    readonly runnerPort?: number | undefined;
+    readonly webPort?: number | undefined;
     readonly dryRun?: boolean | undefined;
   },
   launch = { cwd: process.cwd(), env: process.env },
@@ -65,7 +67,11 @@ export const runDev = Effect.fnUntraced(function* (
     Effect.mapError((cause) => new DevConfigurationError({ cause })),
   );
   // Fixed ports: a second dev run on this machine fails on the busy port instead of moving.
-  const ports = { ...PORTS, server: config.port ?? PORTS.server };
+  const ports = {
+    server: config.port ?? PORTS.server,
+    runner: input.runnerPort ?? PORTS.runner,
+    web: input.webPort ?? PORTS.web,
+  };
   const path = yield* Path.Path;
   // Ignore ambient DATA_DIR so a parent application cannot redirect dev into its live data.
   const homeDir = path.resolve(input.homeDir?.trim() || path.join(launch.cwd, ".t45"));
@@ -76,6 +82,7 @@ export const runDev = Effect.fnUntraced(function* (
       baseEnv.BUILT_INS_FILE ?? path.join(launch.cwd, "packages/capabilities/dist/built-ins.json"),
     HOST: config.host,
     PORT: String(ports.server),
+    WEB_PORT: String(ports.web),
     LOG_REQUESTS: baseEnv.LOG_REQUESTS ?? "true",
   };
   if (localRunner) {
@@ -91,7 +98,7 @@ export const runDev = Effect.fnUntraced(function* (
   }
 
   yield* Effect.logInfo(
-    `[dev-runner] serverPort=${ports.server} webPort=5733 runnerUrl=${config.runnerUrl?.origin ?? env.RUNNER_URL} baseDir=${homeDir}`,
+    `[dev-runner] serverPort=${ports.server} webPort=${ports.web} runnerUrl=${config.runnerUrl?.origin ?? env.RUNNER_URL} baseDir=${homeDir}`,
   );
   if (input.dryRun) return 0;
 
@@ -132,6 +139,18 @@ const cli = Command.make("dev", {
   port: Flag.Int("port").pipe(
     Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
     Flag.withDescription("Server port; defaults to 13773."),
+    Flag.optional,
+    Flag.map(Option.getOrUndefined),
+  ),
+  runnerPort: Flag.Int("runner-port").pipe(
+    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+    Flag.withDescription("Local runner port; defaults to 8790."),
+    Flag.optional,
+    Flag.map(Option.getOrUndefined),
+  ),
+  webPort: Flag.Int("web-port").pipe(
+    Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+    Flag.withDescription("Web port; defaults to 5733."),
     Flag.optional,
     Flag.map(Option.getOrUndefined),
   ),

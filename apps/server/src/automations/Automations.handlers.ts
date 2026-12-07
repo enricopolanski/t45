@@ -1,11 +1,13 @@
 import {
   canRun,
+  getPhases,
+  hasOnlyPromptChanges,
   Refused,
   type Automation,
   AutomationId,
   type Phase,
 } from "@t45/contracts/models/Automation";
-import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
+import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Automations } from "@t45/contracts/resources/Automations";
 import * as Crypto from "effect/Crypto";
@@ -151,6 +153,17 @@ export const layer = Automations.middleware(Authorization).toLayer(
           .modify(
             id,
             Effect.fnUntraced(function* (saved) {
+              const actor = yield* CurrentActor;
+              // An agent rewrites the prompts of automations it doesn't run; people change the rest.
+              if (
+                actor.chatId !== undefined &&
+                (getPhases(saved).some(({ agentId }) => agentId === actor.id) ||
+                  !hasOnlyPromptChanges(saved, settings))
+              )
+                return yield* new AccessDenied({
+                  message:
+                    "An agent changes only the prompts of an automation it doesn't run itself.",
+                });
               const agent = yield* requireActiveAgent(settings.agentId);
               const savedAgentIds = new Set((saved.nextPhases ?? []).map(({ agentId }) => agentId));
               const phaseAgents = yield* requirePhases(
