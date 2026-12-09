@@ -53,6 +53,7 @@ export default function ChatView({
   newAgentId,
   newProjectId,
   step,
+  foldsWork,
 }: {
   readonly chatId: ChatId;
   /** A subagent session of the chat to show, read only; null for the chat itself. */
@@ -61,6 +62,8 @@ export default function ChatView({
   readonly newProjectId: string | null;
   /** The ticket step the chat is held on, shown beside it instead of on its own page. */
   readonly step?: { readonly ticketId: string; readonly stepId: string };
+  /** Each turn's thinking and tool calls fold into one line. */
+  readonly foldsWork?: boolean;
 }) {
   const t = useTranslation();
   const readOnly = sessionId !== null;
@@ -395,6 +398,7 @@ export default function ChatView({
                 onContentOverflowChange={setTimelineOverflows}
                 emptyPlaceholder={isEmptyChat || loading ? "blank" : "prompt"}
                 topFadeEnabled={!visibleError}
+                foldsWork={foldsWork === true}
               />
             </div>
 
