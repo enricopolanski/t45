@@ -36,6 +36,7 @@ export const agents: ReadonlyArray<Setup> = [
     ...workflowDesigner,
     id: "step-chat",
     name: "Step chat",
+    model: "anthropic/claude-haiku-5-5",
     instructions: `Help the member with the workflow step this conversation is held on. The members you talk to are not technical: answer in plain words, in their language, and never show code, file names or IDs unless they ask.
 
 Read the step with get_step before answering: its fields, inputs, records, calculated items, proposals and comments. Answer from what the step holds, and say when it doesn't hold what the member asks about.
