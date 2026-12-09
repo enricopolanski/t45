@@ -2,6 +2,7 @@ import type { AttachmentId } from "@t45/contracts/models/Attachment";
 import type { Agent } from "@t45/contracts/models/Agent";
 import { type Chat, type ChatId, type Input, InputId, titleOf } from "@t45/contracts/models/Chat";
 import { InputMetadata } from "@t45/contracts/resources/Chats";
+import type { SessionMessage } from "@opencode/schema/session-message";
 import {
   REPORTING_CAPABILITY_ID,
   RUN_REPORTING_CAPABILITY_ID,
@@ -58,6 +59,31 @@ const messageOf = (chatId: ChatId, { inputId, payload }: Posted) => ({
   text: PromptService.format(payload),
   metadata: encodeInputMetadata({ t45: payload }),
 });
+
+const decodeInputMetadata = Schema.decodeUnknownOption(InputMetadata);
+
+/**
+ * The main conversation as text, oldest first: what the member wrote, as they wrote it, and what
+ * the agent answered.
+ */
+const conversationOf = (
+  transcript: ReadonlyArray<{ readonly sessionId: string; readonly message: SessionMessage.Info }>,
+  rootId: string,
+) =>
+  transcript.flatMap(({ sessionId, message }) => {
+    if (sessionId !== rootId) return [];
+    const text =
+      message.type === "user"
+        ? Option.match(decodeInputMetadata(message.metadata), {
+            onNone: () => message.text,
+            onSome: ({ t45 }) => t45.text,
+          })
+        : message.type === "assistant"
+          ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+          : "";
+    if (text.trim() === "") return [];
+    return [`${message.type === "user" ? "Member" : "You"}: ${text.trim()}`];
+  });
 
 /** The report of an execution the runner dropped, being unreachable or stopping: no fault of the run. */
 export const RUNNER_LOST_REPORT = "Failed: the runner stopped before the run finished.";
@@ -246,6 +272,14 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
           : yield* runKeyFor(agent);
       const origin = yield* repository.origins.get(chat.id);
       const inputs = yield* repository.executionInputs(chat.id);
+      const messages = inputs.map((input) => messageOf(chat.id, input));
+      const disk = yield* disks.read(chat.id);
+      // An empty disk: the runner keeps nothing between executions, so this one starts a new
+      // session whose first message carries the conversation so far.
+      const isFresh = disk !== null && disk.length === 0;
+      const earlier = isFresh
+        ? conversationOf(yield* repository.transcript(chat.id), rootSessionId(chat.id))
+        : [];
       const selected = [...(yield* capabilities.listForAgent(agent.id))];
       // A summarizer reports for the agent, so the agent gets no reporting of its own.
       const supplied = agent.hasSummarizer
@@ -296,11 +330,18 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
         title: titleOf(chat),
         summarizerGoal: agent.hasSummarizer ? yield* summarizerGoalOf(chat, origin) : null,
         allowQuestions: origin?.kind === "conversation",
-        disk: yield* disks.read(chat.id),
+        disk: isFresh ? null : disk,
         files: yield* filesOf(
           inputs.flatMap((input) => input.payload.attachments.map((file) => file.id)),
         ),
-        messages: inputs.map((input) => messageOf(chat.id, input)),
+        messages: messages.map((message, index) =>
+          index === 0 && earlier.length > 0
+            ? {
+                ...message,
+                text: `The conversation so far, which this session doesn't have:\n\n${earlier.join("\n\n")}\n\n---\n\n${message.text}`,
+              }
+            : message,
+        ),
       } satisfies ExecutionRequest;
       return { request, keyName: key.name };
     });
