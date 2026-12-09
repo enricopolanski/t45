@@ -54,6 +54,8 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         Effect.flatMap(caller, (actor) => workflows.getTicket(actor, input)),
       "workflows.startTicket": (input) =>
         Effect.flatMap(caller, (actor) => workflows.startTicket(actor, input)),
+      "workflows.fileSupportRequest": (input) =>
+        asViewer((id) => workflows.fileSupportRequest(id, input)),
       "workflows.cancelTicket": (input) => asViewer((id) => workflows.cancelTicket(id, input)),
       "workflows.getStep": ({ stepId }) =>
         Effect.flatMap(caller, (actor) => workflows.readStep(actor, stepId)),

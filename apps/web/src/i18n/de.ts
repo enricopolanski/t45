@@ -1595,6 +1595,17 @@ export const de = {
   Italian: "Italienisch",
   "Label in {0}": "Beschriftung auf {0}",
   "Description in {0}": "Beschreibung auf {0}",
+  "Ask for support": "Support anfragen",
+  "What's the problem?": "Was ist das Problem?",
+  "Describe what you were doing and what went wrong. You can paste or drop screenshots here.":
+    "Beschreibe, was du gemacht hast und was schiefging. Du kannst hier Screenshots einfügen oder ablegen.",
+  "Support sees this page's address.": "Der Support sieht die Adresse dieser Seite.",
+  "Support sees this page's address and the step as you see it.":
+    "Der Support sieht die Adresse dieser Seite und den Schritt, wie du ihn siehst.",
+  Send: "Senden",
+  "Thanks, your request reached support": "Danke, deine Anfrage ist beim Support angekommen",
+  "Couldn't send your request": "Deine Anfrage konnte nicht gesendet werden",
+  "asked for support": "hat Support angefragt",
 } as const;
 
 export type Message = keyof typeof de;

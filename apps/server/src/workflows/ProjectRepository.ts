@@ -6,6 +6,8 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { SUPPORT_BOARD } from "./SupportBoard.ts";
+
 const Row = Schema.Struct({
   ...Project.fields,
   adminUserIds: Schema.fromJsonString(Project.fields.adminUserIds),
@@ -81,15 +83,27 @@ const make = Effect.gen(function* () {
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
             WHERE project_id = ${projectId} ORDER BY step_id, user_id`.pipe(Effect.orDie),
       /** The definition ids of the workflow's steps `userId` is a member of in the project. */
+      /** Everyone is a member of the support board's step, stored or not. */
       stepIdsOf: (projectId: string, userId: string) =>
         sql<{ readonly stepId: string }>`SELECT step_id AS "stepId" FROM step_members
             WHERE project_id = ${projectId} AND user_id = ${userId}`.pipe(
-          Effect.map((rows) => rows.map((row) => row.stepId)),
+          Effect.map((rows) => [
+            ...new Set([
+              ...rows.map((row) => row.stepId),
+              ...(projectId === SUPPORT_BOARD.projectId ? [SUPPORT_BOARD.stepId] : []),
+            ]),
+          ]),
           Effect.orDie,
         ),
       listForUser: (userId: string) =>
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
-            WHERE user_id = ${userId}`.pipe(Effect.orDie),
+            WHERE user_id = ${userId}`.pipe(
+          Effect.map((rows) => [
+            ...rows.filter((row) => row.projectId !== SUPPORT_BOARD.projectId),
+            { projectId: SUPPORT_BOARD.projectId, stepId: SUPPORT_BOARD.stepId, userId },
+          ]),
+          Effect.orDie,
+        ),
       /** Adding someone who already is a member changes nothing. */
       add: (member: StepMember) =>
         sql`INSERT INTO step_members (project_id, step_id, user_id)
