@@ -22,7 +22,7 @@ import type {
   FieldView,
   StepView,
 } from "@t45/contracts/resources/Workflows";
-import { ChevronDownIcon, LinkIcon, PaperclipIcon, PlusIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, InfoIcon, LinkIcon, PaperclipIcon, PlusIcon, XIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 
 import { attachmentUploadUrl, attachmentUrl, decodeUploadResult } from "../../lib/attachmentUrl";
@@ -273,6 +273,8 @@ export type EntryResult = {
   readonly text: string;
   /** Falls short of what's asked for, so it stands out. */
   readonly isBelowTarget?: boolean;
+  /** What a person should check about the value, which stands out with this note beside it. */
+  readonly review?: string | undefined;
   readonly typed?: { readonly value: string; readonly onSave: (typed: string) => void };
 };
 
@@ -287,6 +289,25 @@ export type EntryResults = {
   /** Shown at the right of the group's heading, such as a choice the results follow. */
   readonly aside?: ReactNode;
 };
+
+/** An icon that tells, on hovering or focusing it, what to check about a value. */
+const ReviewNote = ({ review, className }: { review?: string | undefined; className?: string }) =>
+  review === undefined ? null : (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={review}
+            className={cn("shrink-0 cursor-help text-warning-foreground", className)}
+          />
+        }
+      >
+        <InfoIcon className="size-3.5" />
+      </TooltipTrigger>
+      <TooltipPopup className="max-w-72">{review}</TooltipPopup>
+    </Tooltip>
+  );
 
 /** A repeatable group's entries: rows with an id. */
 export type Entry = { readonly id: string; readonly fields: ReadonlyArray<FieldView> };
@@ -1327,13 +1348,17 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
                     key={`result-${header}`}
                     className={cn(
                       "border-t border-l border-l-border/60 bg-muted/60 px-1.5 py-2 text-right align-top font-semibold tabular-nums",
+                      cell?.review !== undefined && "text-warning-foreground",
                       cell?.isBelowTarget && "text-destructive",
                     )}
                   >
                     {results.isPending ? (
                       <Spinner size="sm" className="ms-auto" />
                     ) : (
-                      (cell?.text ?? "")
+                      <span className="inline-flex items-center gap-1">
+                        <ReviewNote review={cell?.review} />
+                        {cell?.text ?? ""}
+                      </span>
                     )}
                   </td>
                 ) : (
@@ -1341,20 +1366,24 @@ function EntryTable({ entries, remove, ...props }: EntriesProps) {
                     key={`result-${header}`}
                     className="border-t border-l border-l-border/60 p-0 align-top"
                   >
-                    <input
-                      key={cell.typed.value}
-                      type="number"
-                      aria-label={t("{0}, entry {1}", header, at + 1)}
-                      defaultValue={cell.typed.value}
-                      onBlur={saveTyped(cell.typed.value, cell.typed.onSave)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") event.currentTarget.blur();
-                      }}
-                      className={cn(
-                        cellInput,
-                        "h-9 min-w-0 [appearance:textfield] text-right tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
-                      )}
-                    />
+                    <span className="flex items-center">
+                      <ReviewNote review={cell.review} className="ms-1.5" />
+                      <input
+                        key={cell.typed.value}
+                        type="number"
+                        aria-label={t("{0}, entry {1}", header, at + 1)}
+                        defaultValue={cell.typed.value}
+                        onBlur={saveTyped(cell.typed.value, cell.typed.onSave)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") event.currentTarget.blur();
+                        }}
+                        className={cn(
+                          cellInput,
+                          "h-9 min-w-0 [appearance:textfield] text-right tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                          cell.review !== undefined && "text-warning-foreground",
+                        )}
+                      />
+                    </span>
                   </td>
                 );
               })}
