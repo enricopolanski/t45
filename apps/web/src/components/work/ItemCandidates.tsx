@@ -1,6 +1,6 @@
 import { resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import type { StepView } from "@t45/contracts/resources/Workflows";
-import { EyeIcon, Undo2Icon, XIcon } from "lucide-react";
+import { EyeIcon, NotebookPenIcon, Undo2Icon, XIcon } from "lucide-react";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { useTranslation } from "~/i18n/locale";
 
@@ -8,8 +8,16 @@ import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
 import { formatRecordValue } from "../collections/Records";
 import { Button } from "../ui/button";
-import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
+import {
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
+import { Textarea } from "../ui/textarea";
 import { RecordComparison } from "./RecordComparison";
 
 type CandidateInput = NonNullable<
@@ -28,7 +36,7 @@ export const useCandidates = () => useContext(CandidatesContext);
 /**
  * The candidates an earlier step passed on for one record, for the calculation's tables to show
  * in the rows that name them: people remove the ones that don't compare, and the calculation
- * leaves them out for this record.
+ * leaves them out for this record, or note on one what the calculation should pass on.
  */
 export function ItemCandidates({
   view,
@@ -48,6 +56,11 @@ export function ItemCandidates({
     readonly input: CandidateInput;
     readonly candidate: Candidate;
   } | null>(null);
+  const [noting, setNoting] = useState<{
+    readonly recordKey: string;
+    readonly label: string;
+    readonly note: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const entries = (view.calculatedReview?.items?.candidateInputs ?? []).flatMap((input) => {
@@ -62,7 +75,13 @@ export function ItemCandidates({
         const label =
           (record && title && formatRecordValue(title, record.values[title.id], record.files)) ||
           candidate.recordKey;
-        return { input, candidate, label, isRemoved: candidate.removedFrom.includes(itemKey) };
+        return {
+          input,
+          candidate,
+          label,
+          isRemoved: candidate.removedFrom.includes(itemKey),
+          note: candidate.notes[itemKey],
+        };
       });
   });
   const setRemoved = (recordKey: string, isRemoved: boolean) => {
@@ -77,10 +96,28 @@ export function ItemCandidates({
       .then(onChanged, (cause: unknown) => setError(describeFailure(cause)))
       .finally(() => setIsBusy(false));
   };
+  const saveNote = (recordKey: string, note: string) => {
+    setIsBusy(true);
+    setError(null);
+    api("workflows.setCandidateNote", {
+      stepId: view.step.id,
+      recordKey,
+      sourceRecordKey: itemKey,
+      note: note.trim() || null,
+    })
+      .then(
+        () => {
+          setNoting(null);
+          onChanged();
+        },
+        (cause: unknown) => setError(describeFailure(cause)),
+      )
+      .finally(() => setIsBusy(false));
+  };
   const actionsOf = (recordKey: string) => {
     const entry = entries.find(({ candidate }) => candidate.recordKey === recordKey);
     if (entry === undefined) return null;
-    const { input, candidate, label, isRemoved } = entry;
+    const { input, candidate, label, isRemoved, note } = entry;
     return (
       <div className="flex items-center justify-end gap-1">
         <Button
@@ -93,6 +130,22 @@ export function ItemCandidates({
         >
           <EyeIcon />
         </Button>
+        {isEditable || note !== undefined ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={t("Note on {0}", label)}
+            title={note ?? t("Note on {0}", label)}
+            onClick={() => {
+              setError(null);
+              setNoting({ recordKey, label, note: note ?? "" });
+            }}
+          >
+            {/* A noted candidate's icon takes the primary colour, so people see it has a note. */}
+            <NotebookPenIcon className={note === undefined ? undefined : "text-primary"} />
+          </Button>
+        ) : null}
         {isEditable ? (
           <Button
             type="button"
@@ -117,7 +170,52 @@ export function ItemCandidates({
   return (
     <CandidatesContext.Provider value={entries.length === 0 ? null : { actionsOf, removed }}>
       {children}
-      {error && <ErrorText text={error} />}
+      {error && noting === null && <ErrorText text={error} />}
+      <Dialog
+        open={noting !== null}
+        onOpenChange={(isOpen) => !isOpen && !isBusy && setNoting(null)}
+      >
+        <DialogPopup aria-label={t("Note on {0}", noting?.label ?? "")}>
+          <form
+            className="contents"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (noting) saveNote(noting.recordKey, noting.note);
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle className="me-8">{t("Note on {0}", noting?.label ?? "")}</DialogTitle>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="flex flex-col gap-2">
+                <Textarea
+                  aria-label={t("Note on {0}", noting?.label ?? "")}
+                  value={noting?.note ?? ""}
+                  readOnly={!isEditable}
+                  autoFocus
+                  onChange={(event) => noting && setNoting({ ...noting, note: event.target.value })}
+                />
+                {error && <ErrorText text={error} />}
+              </div>
+            </DialogPanel>
+            {isEditable ? (
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isBusy}
+                  onClick={() => setNoting(null)}
+                >
+                  {t("Cancel")}
+                </Button>
+                <Button type="submit" disabled={isBusy}>
+                  {t("Save")}
+                </Button>
+              </DialogFooter>
+            ) : null}
+          </form>
+        </DialogPopup>
+      </Dialog>
       <Dialog open={opened !== null} onOpenChange={(isOpen) => !isOpen && setOpened(null)}>
         <DialogPopup aria-label={t("Details")} className="sm:max-w-7xl">
           <DialogHeader>

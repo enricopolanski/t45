@@ -19,6 +19,7 @@ import {
   readScriptExport,
   readScriptResultValues,
   type StepCalculator,
+  withCandidateNotes,
   withoutRemovedCandidates,
 } from "@t45/contracts/models/StepCalculator";
 import {
@@ -339,7 +340,10 @@ export const makeScriptCalculations = Effect.gen(function* () {
                       ]
                     : [],
                 )
-              : withoutRemovedCandidates(read, calculation?.removedCandidates);
+              : withCandidateNotes(
+                  withoutRemovedCandidates(read, calculation?.removedCandidates),
+                  calculation?.candidateNotes,
+                );
           return {
             name,
             label: field.label,
@@ -628,6 +632,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
   ) => {
     const ownInputs = stepInputFields(steps, ticket, destination);
     const removed = step.calculation?.removedCandidates ?? {};
+    const notes = step.calculation?.candidateNotes ?? {};
     return Object.values(destination.calculator?.inputs ?? {}).flatMap((input) => {
       const found = findStep(steps, input.stepId)?.step;
       const field = getInputField(steps, input);
@@ -669,6 +674,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
               recordKey,
               sourceRecordKeys: associations[recordKey] ?? [],
               removedFrom: removed[recordKey] ?? [],
+              notes: notes[recordKey] ?? {},
               ...(proposal === undefined
                 ? {}
                 : {

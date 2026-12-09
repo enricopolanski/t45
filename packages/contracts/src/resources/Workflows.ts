@@ -283,7 +283,7 @@ const ComparisonSources = Schema.Struct({
 
 /**
  * The candidates an earlier step passed on, unreviewed, in one input of the calculation: each with
- * what its proposer said and the source records people removed it from.
+ * what its proposer said, the source records people removed it from and what they noted on it.
  */
 const CandidateInput = Schema.Struct({
   /** The input that holds the candidates, by its field's key and the step of that field. */
@@ -294,6 +294,8 @@ const CandidateInput = Schema.Struct({
       recordKey: TrimmedNonEmptyString,
       sourceRecordKeys: Schema.Array(TrimmedNonEmptyString),
       removedFrom: Schema.Array(TrimmedNonEmptyString),
+      /** People's note on the candidate, by the source record it is compared with. */
+      notes: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
       proposal: Schema.optionalKey(
         Schema.Struct(Struct.pick(Proposal.fields, ["score", "whyYes", "whyNo", "comparison"])),
       ),
@@ -726,6 +728,16 @@ export const Workflows = RpcGroup.make(
       recordKey: TrimmedNonEmptyString,
       sourceRecordKey: TrimmedNonEmptyString,
       isRemoved: Schema.Boolean,
+    },
+    error: WorkflowErrors,
+  }),
+  /** Notes a candidate for one source record's comparison, or with `note` null clears the note. */
+  Rpc.make("setCandidateNote", {
+    payload: {
+      ...step,
+      recordKey: TrimmedNonEmptyString,
+      sourceRecordKey: TrimmedNonEmptyString,
+      note: Schema.NullOr(TrimmedNonEmptyString),
     },
     error: WorkflowErrors,
   }),
