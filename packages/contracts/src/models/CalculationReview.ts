@@ -55,6 +55,8 @@ const Metric = Schema.Struct({
   editorPer: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
   /** The figure falls short of what the step asks for, such as a margin below the minimum. */
   isBelowTarget: Schema.optionalKey(Schema.Boolean),
+  /** What a person should check about the figure, which stands out with this note beside it. */
+  review: Schema.optionalKey(LocalizedText),
 });
 const Line = Schema.Struct({
   text: LocalizedText,
