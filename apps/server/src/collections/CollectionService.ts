@@ -11,6 +11,7 @@ import {
   hasExtensionCategory,
   linksParentByKey,
   matchesExtensionCategory,
+  pageOf,
   pickRecordFields,
   primaryKeyRefusal,
   recordKeyOf,
@@ -19,6 +20,7 @@ import {
   relinkProblem,
   removedFields,
   removedOptions,
+  showsPage,
 } from "@t45/contracts/models/Collection";
 import {
   fileKeys,
@@ -473,6 +475,32 @@ const make = Effect.gen(function* () {
         totalCount,
         ...(input.filterChoices === undefined ? {} : { filterChoices }),
       };
+    }),
+
+    findRecordsByPage: Effect.fnUntraced(function* (
+      caller: Caller,
+      input: Payload<"findRecordsByPage">,
+    ) {
+      const collection = yield* find(caller, input.collectionId);
+      const field = collection.fields.find((candidate) => candidate.id === input.fieldId);
+      if (field?.type !== "url" && field?.type !== "text")
+        return yield* new Refused({ reason: "invalid_page_field" });
+      const found = yield* records.listByPages(collection.id, field.id, input.urls.map(pageOf));
+      const fieldIds = input.recordFields;
+      return yield* Effect.forEach(input.urls, (url) =>
+        Effect.forEach(
+          found.filter((record) => {
+            const stored = record.values[field.id];
+            return typeof stored === "string" && showsPage(url, stored);
+          }),
+          (record) =>
+            viewOf(
+              fieldIds === undefined
+                ? record
+                : { ...record, values: pickRecordFields(record.values, fieldIds) },
+            ),
+        ).pipe(Effect.map((matches) => ({ url, records: matches }))),
+      );
     }),
 
     listFieldValues: Effect.fnUntraced(function* (

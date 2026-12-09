@@ -1015,6 +1015,17 @@ export const de = {
   "At a time of day": "Zu einer Uhrzeit",
   "On each request to a webhook URL": "Bei jeder Anfrage an eine Webhook-URL",
   "Runs by itself": "Läuft von selbst",
+  "Other agents' runs can start it": "Läufe anderer Agenten können sie starten",
+  "Started by another run": "Von einem anderen Lauf gestartet",
+  "Run queue (optional)": "Warteschlange (optional)",
+  "Automations with the same queue share its limit":
+    "Automationen mit derselben Warteschlange teilen sich ihr Limit",
+  "Runs at once": "Läufe gleichzeitig",
+  "Give the run queue how many runs run at once, 1 or more.":
+    "Geben Sie für die Warteschlange an, wie viele Läufe gleichzeitig laufen, 1 oder mehr.",
+  "Result schema (JSON Schema, optional)": "Ergebnisschema (JSON Schema, optional)",
+  "Make the result schema a JSON Schema object, or leave it empty.":
+    "Geben Sie als Ergebnisschema ein JSON-Schema-Objekt an oder lassen Sie es leer.",
   Every: "Alle",
   "Minutes between runs": "Minuten zwischen den Läufen",
   minutes: "Minuten",

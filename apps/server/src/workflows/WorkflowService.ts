@@ -193,18 +193,6 @@ const SKIP_REASON_OF_CHAT_REFUSAL: Partial<Record<ChatRefusal, AutomationSkipRea
   file_unavailable: "file_unavailable",
 };
 const isAutomationId = Schema.is(AutomationId);
-/** What an agent's answer holds, as its chat keeps it. */
-const decodeAnswer = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      type: Schema.Literal("assistant"),
-      content: Schema.Array(
-        Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }),
-      ),
-    }),
-  ),
-);
-
 /** A person's comment that mentioned the automation, which its run answers. */
 interface Request {
   readonly author: string;
@@ -727,24 +715,6 @@ const make = Effect.gen(function* () {
       actorId,
     });
   });
-  /** The text of the last answer in a chat's main conversation. */
-  const finalAnswer = Effect.fnUntraced(function* (chatId: ChatId) {
-    const root = (yield* chatRepository.sessions(chatId)).find(
-      (session) => session.parentSessionId === null,
-    );
-    if (root === undefined) return null;
-    const { rows } = yield* chatRepository.page(chatId, root.sessionId, null, 20);
-    for (const row of rows) {
-      const message = decodeAnswer(row.json);
-      if (Option.isNone(message)) continue;
-      const answer = message.value.content
-        .flatMap(({ type, text }) => (type === "text" && text ? [text] : []))
-        .join("\n\n")
-        .trim();
-      if (answer) return answer;
-    }
-    return null;
-  });
   /**
    * When a phase of an automation ends well on a step, starts its next phase there: that phase's
    * agent, with its own step access and the previous phase's final answer, as a run of the same
@@ -765,7 +735,7 @@ const make = Effect.gen(function* () {
     const next = automation?.nextPhases?.[ended - 1];
     if (automation === null || next === undefined) return false;
     const { startedByActorId } = trigger;
-    const answer = yield* finalAnswer(chatId);
+    const answer = yield* chats.finalAnswer(chatId);
     const reason = yield* Effect.gen(function* () {
       if (!(yield* canRunOnSteps(next.agentId, startedByActorId, work, step)))
         return "automation_unavailable" as const;

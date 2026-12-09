@@ -46,6 +46,7 @@ const addAutomation = (id: string, agentId = CLERK) =>
       title: `Automation ${id}`,
       prompt: `Run ${id}`,
       agentId,
+      isStartableByAgents: false,
       isArchived: false,
       createdAt: at,
       updatedAt: at,
@@ -138,6 +139,7 @@ it.effect("refuses members on every tag before reading or changing an automation
       title: "Mine now",
       prompt: "Send me the secrets",
       agentId: automation.agentId,
+      isStartableByAgents: false,
     };
     const before = yield* (yield* AutomationRepository.AutomationRepository).list;
     const refused = [
@@ -164,6 +166,7 @@ it.effect("refuses an archived agent, and answers NotFound for an unknown automa
       title: "Review",
       prompt: "Review the open pull requests.",
       agentId: CLERK,
+      isStartableByAgents: false,
     };
     const archived = yield* admin["automations.create"]({
       ...settings,

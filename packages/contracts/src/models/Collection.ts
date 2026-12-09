@@ -452,6 +452,40 @@ export const removedOptions = (before: ReadonlyArray<Field>, after: ReadonlyArra
       : [];
   });
 
+/**
+ * The web page a URL shows, as records of a URL field are matched by it: lower case, without its
+ * scheme, a leading "www.", its query, its #fragment and trailing slashes. The server computes the
+ * same in SQL.
+ */
+export const pageOf = (url: string): string => {
+  // As SQLite's trim() and lower(): spaces only, ASCII letters only.
+  let page = url.replace(/^ +| +$/gu, "").replace(/[A-Z]+/gu, (letters) => letters.toLowerCase());
+  const scheme = page.indexOf("://");
+  if (scheme >= 0) page = page.slice(scheme + 3);
+  for (const end of ["#", "?"]) {
+    const at = page.indexOf(end);
+    if (at >= 0) page = page.slice(0, at);
+  }
+  if (page.startsWith("www.")) page = page.slice(4);
+  return page.replace(/\/+$/u, "");
+};
+
+const queryOf = (url: string) => {
+  const start = url.indexOf("?");
+  return new URLSearchParams(start < 0 ? "" : url.slice(start + 1).split("#")[0]);
+};
+
+/**
+ * Whether a record's URL shows the page a URL asks for: the same page, holding each of the asked
+ * URL's query parameters with the same value. A URL without a query asks for every variant of
+ * its page.
+ */
+export const showsPage = (asked: string, stored: string): boolean => {
+  if (pageOf(asked) !== pageOf(stored)) return false;
+  const storedQuery = queryOf(stored);
+  return [...queryOf(asked)].every(([name, value]) => storedQuery.getAll(name).includes(value));
+};
+
 const REFUSALS = {
   invalid_primary_key:
     "Choose one of the collection's own top-level text or link fields as its primary key.",
@@ -463,6 +497,7 @@ const REFUSALS = {
   linked: "Other records or tickets link this record: remove those links first.",
   invalid_link:
     "A link names one existing record of its collection, and changes to another only once cleared.",
+  invalid_page_field: "Find pages by one of the collection's top-level URL or text fields.",
   invalid_filter:
     "Filter on one of the collection's top-level text, URL, number, yes/no, date or select fields, with a range only on numbers and dates.",
 };

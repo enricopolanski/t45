@@ -94,7 +94,16 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
     {},
     {
       keys: ["id"],
-      fixed: ["title", "agentId", "stepContext", "firstPhaseTitle", "schedule"],
+      fixed: [
+        "title",
+        "agentId",
+        "stepContext",
+        "firstPhaseTitle",
+        "schedule",
+        "isStartableByAgents",
+        "resultSchema",
+        "runQueue",
+      ],
       current: async ({ id }) => {
         const automation = (await listAutomations()).find((candidate) => candidate.id === id);
         return automation ?? refuse("There is no such automation.");

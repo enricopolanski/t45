@@ -11,7 +11,12 @@ export const PhaseNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 /** What started an automation's run. */
 export const Trigger = Schema.Union([
   /** The automation's schedule or webhook, with nobody starting it. */
-  Schema.Struct({ type: Schema.Literals(["schedule", "webhook"]), automationId: AutomationId }),
+  Schema.Struct({
+    type: Schema.Literals(["schedule", "webhook"]),
+    automationId: AutomationId,
+    /** What the webhook's caller called this run, such as the file it is about; agents wait on runs by it. */
+    reference: Schema.optionalKey(Schema.String),
+  }),
   Schema.Struct({
     type: Schema.Literal("manual"),
     automationId: AutomationId,
@@ -29,6 +34,12 @@ export const Trigger = Schema.Union([
     isAutomatic: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
     /** Which of its automation's phases it runs, from 2; absent for the first. */
     phase: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(2))),
+  }),
+  /** Another run's agent started it, and waits for its result. */
+  Schema.Struct({
+    type: Schema.Literal("agent"),
+    automationId: AutomationId,
+    parentChatId: ChatId,
   }),
 ]);
 export type Trigger = typeof Trigger.Type;

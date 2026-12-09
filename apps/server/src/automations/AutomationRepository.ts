@@ -1,4 +1,11 @@
-import { Automation, type AutomationId, Phase, Schedule } from "@t45/contracts/models/Automation";
+import {
+  Automation,
+  type AutomationId,
+  Phase,
+  ResultSchema,
+  RunQueue,
+  Schedule,
+} from "@t45/contracts/models/Automation";
 import { Title } from "@t45/contracts/models/primitives";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -30,13 +37,18 @@ const Row = Schema.Struct({
   nextRunAt: nullable(Schema.DateTimeUtcFromString),
   webhookToken: nullable(Schema.String),
   nextPhases: Schema.optionalKey(Schema.fromJsonString(Schema.Array(Phase))),
+  isStartableByAgents: Schema.BooleanFromBit,
+  resultSchema: nullable(Schema.fromJsonString(ResultSchema)),
+  runQueue: nullable(Schema.fromJsonString(RunQueue)),
   isArchived: Schema.BooleanFromBit,
 });
 const encodeAutomation = Schema.encodeEffect(Row);
 const decodeAutomations = Schema.decodeUnknownEffect(Schema.Array(Row));
 const COLUMNS = `id, title, prompt, step_context AS "stepContext",
   agent_id AS "agentId", first_phase_title AS "firstPhaseTitle", COALESCE(next_phases, '[]') AS "nextPhases", schedule, next_run_at AS "nextRunAt",
-  webhook_token AS "webhookToken", is_archived AS "isArchived",
+  webhook_token AS "webhookToken", is_startable_by_agents AS "isStartableByAgents",
+  result_schema AS "resultSchema", run_queue AS "runQueue",
+  is_archived AS "isArchived",
   created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 const make = Effect.gen(function* () {
@@ -60,15 +72,20 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const row = yield* encodeAutomation(automation);
       yield* sql`INSERT INTO automations (id, title, prompt, step_context, agent_id,
-            first_phase_title, next_phases, schedule, next_run_at, webhook_token, created_at, updated_at)
+            first_phase_title, next_phases, schedule, next_run_at, webhook_token,
+            is_startable_by_agents, result_schema, run_queue, created_at, updated_at)
           VALUES (${row.id}, ${row.title}, ${row.prompt}, ${row.stepContext ?? "included"}, ${row.agentId},
             ${row.firstPhaseTitle}, ${row.nextPhases ?? null}, ${row.schedule}, ${row.nextRunAt},
-            ${row.webhookToken}, ${row.createdAt}, ${row.updatedAt})
+            ${row.webhookToken}, ${row.isStartableByAgents}, ${row.resultSchema}, ${row.runQueue}, ${row.createdAt},
+            ${row.updatedAt})
           ON CONFLICT (id) DO UPDATE SET title = excluded.title, prompt = excluded.prompt,
             step_context = excluded.step_context, agent_id = excluded.agent_id,
             first_phase_title = excluded.first_phase_title, next_phases = excluded.next_phases,
             schedule = excluded.schedule, next_run_at = excluded.next_run_at,
-            webhook_token = excluded.webhook_token, updated_at = excluded.updated_at`;
+            webhook_token = excluded.webhook_token,
+            is_startable_by_agents = excluded.is_startable_by_agents,
+            result_schema = excluded.result_schema, run_queue = excluded.run_queue,
+            updated_at = excluded.updated_at`;
     }).pipe(Effect.orDie);
 
   return {

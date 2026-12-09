@@ -2,17 +2,24 @@ import {
   canRun,
   getPhases,
   hasOnlyPromptChanges,
+  runText,
   Refused,
   type Automation,
   AutomationId,
   type Phase,
 } from "@t45/contracts/models/Automation";
 import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
+import { automationRunning } from "@t45/capabilities/automation-running";
+import type { ChatId } from "@t45/contracts/models/Chat";
+import { RUN_REPORTS } from "@t45/contracts/models/Collection";
+import { type ChatOrigin, runStatusOf } from "@t45/contracts/models/ChatOrigin";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Automations } from "@t45/contracts/resources/Automations";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import { type Agent, canUse } from "@t45/contracts/models/Agent";
@@ -20,12 +27,20 @@ import { canAttachAgent, canWorkSteps } from "@t45/contracts/models/Workflow";
 import * as Struct from "effect/Struct";
 import { AgentRepository } from "../agents/AgentRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { ChatService } from "../chats/ChatService.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
+import { UserRepository } from "../org/UserRepository.ts";
 import { AutomationRepository } from "./AutomationRepository.ts";
 import { Schedules } from "./Schedules.ts";
+
+/**
+ * How long one request waits for an agent-started run: under the 100 s a proxy may give the
+ * server's first byte, since the answer's headers wait for the run. The tool asks again after.
+ */
+const RUN_WAIT = Duration.seconds(90);
 
 export const layer = Automations.middleware(Authorization).toLayer(
   Effect.gen(function* () {
@@ -38,6 +53,8 @@ export const layer = Automations.middleware(Authorization).toLayer(
     const capabilities = yield* CapabilityRepository;
     const workflows = yield* WorkflowRepository;
     const schedules = yield* Schedules;
+    const records = yield* CollectionRecordRepository;
+    const users = yield* UserRepository;
 
     const found = <A>(value: A | null) =>
       value === null ? Effect.fail(new NotFound()) : Effect.succeed(value);
@@ -73,6 +90,99 @@ export const layer = Automations.middleware(Authorization).toLayer(
       return automation;
     });
 
+    /**
+     * The origins of a chat's run and of the runs above it, up to the one no agent started.
+     */
+    const chainOf = (chatId: ChatId) =>
+      Effect.gen(function* () {
+        const chain: Array<ChatOrigin> = [];
+        for (let next: ChatId | null = chatId; next !== null;) {
+          const origin: ChatOrigin | null = yield* chatRepository.origins.get(next);
+          if (origin === null) break;
+          chain.push(origin);
+          next =
+            origin.kind === "automation" && origin.trigger.type === "agent"
+              ? origin.trigger.parentChatId
+              : null;
+        }
+        return chain;
+      });
+
+    /**
+     * The running chat of an agent with the "Run automations" capability, and which automations it
+     * may start: those people let agents start, with an active agent, not already running above it in
+     * its chain of runs (so no chain loops), and, when a conversation started the chain, only those
+     * that conversation's person could run.
+     */
+    const requireAutomationRunner = Effect.gen(function* () {
+      const { id, chatId } = yield* CurrentActor;
+      const agent = yield* agents.get(id);
+      if (
+        chatId === undefined ||
+        agent === null ||
+        !agent.capabilities.includes(automationRunning.id)
+      )
+        return yield* new AccessDenied({
+          message: "Only a running agent with the Run automations capability starts automations.",
+        });
+      const chain = yield* chainOf(chatId);
+      const root = chain.at(-1);
+      const owner = root?.kind === "conversation" ? yield* users.get(root.ownerUserId) : null;
+      const above = new Set(
+        chain.flatMap((origin) =>
+          origin.kind === "automation" ? [origin.trigger.automationId] : [],
+        ),
+      );
+      const canStart = (automation: Automation) =>
+        Effect.map(
+          agents.get(automation.agentId),
+          (automationAgent) =>
+            automation.isStartableByAgents &&
+            !above.has(automation.id) &&
+            (root?.kind === "conversation"
+              ? owner !== null && canRun(owner, automationAgent)
+              : automationAgent?.status === "active"),
+        );
+      return { chatId, canStart };
+    });
+
+    const running = (chatId: ChatId) =>
+      ({ chatId, status: "running", report: null, answer: null, result: null }) as const;
+
+    /**
+     * Waits for an agent-started run to end, or answers it still running after `RUN_WAIT`. Checked
+     * once before any event, as the subscription comes first, so its end can't pass unseen.
+     */
+    const waitForRun = (chatId: ChatId) =>
+      Effect.gen(function* () {
+        const events = yield* changes.subscribe(
+          (change) => change.kind === "chat" || change.kind === "deleted",
+        );
+        const ended = yield* Stream.concat(
+          Stream.succeed(null),
+          events.pipe(Stream.filter((event) => event.kind === "missed" || event.chatId === chatId)),
+        ).pipe(
+          Stream.mapEffect(() => chatRepository.get(chatId)),
+          Stream.filter((chat) => chat?.status !== "running"),
+          Stream.runHead,
+          Effect.timeoutOption(RUN_WAIT),
+        );
+        if (Option.isNone(ended)) return running(chatId);
+        const chat = Option.getOrNull(ended.value);
+        // A deleted run's chat reads as missing.
+        if (chat === null) return yield* new NotFound();
+        const report = (yield* records.get(RUN_REPORTS.collectionId, chatId))?.values[
+          RUN_REPORTS.contentFieldId
+        ];
+        return {
+          chatId,
+          status: runStatusOf(chat.status),
+          report: typeof report === "string" ? report : null,
+          answer: yield* chats.finalAnswer(chatId),
+          result: yield* chatRepository.origins.result(chatId),
+        };
+      }).pipe(Effect.scoped);
+
     const list = Effect.gen(function* () {
       const runs = yield* chatRepository.origins.listAutomated;
       return (yield* automations.list).map((automation) => ({
@@ -85,6 +195,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
             ranBy: "startedByActorId" in trigger ? trigger.startedByActorId : null,
             isAutomatic: trigger.type === "step" && trigger.isAutomatic,
             phase: trigger.type === "step" ? (trigger.phase ?? 1) : 1,
+            parentChatId: trigger.type === "agent" ? trigger.parentChatId : null,
           })),
       }));
     });
@@ -130,6 +241,72 @@ export const layer = Automations.middleware(Authorization).toLayer(
               ...Struct.pick(automation, ["id", "title", "prompt", "agentId", "firstPhaseTitle"]),
               nextPhases: nextPhases.map((phase) => Struct.pick(phase, ["title"])),
             }));
+        }),
+      "automations.listStartable": () =>
+        Effect.gen(function* () {
+          const { canStart } = yield* requireAutomationRunner;
+          return (yield* Effect.filter(yield* automations.list, canStart)).map((automation) =>
+            Struct.pick(automation, ["id", "title", "prompt", "resultSchema"]),
+          );
+        }),
+      "automations.runForAgent": ({ automationId, input }) =>
+        Effect.gen(function* () {
+          const { chatId: parentChatId, canStart } = yield* requireAutomationRunner;
+          const automation = yield* automations.get(automationId);
+          if (automation === null || !(yield* canStart(automation))) return yield* new NotFound();
+          const chatId = yield* chats.startAutomation(
+            { type: "agent", automationId, parentChatId },
+            automation.agentId,
+            {
+              title: automation.title,
+              input: { text: runText(automation, input), attachments: [] },
+            },
+          );
+          return yield* waitForRun(chatId);
+        }),
+      "automations.waitForRun": ({ chatId }) =>
+        Effect.gen(function* () {
+          const origin = yield* chatRepository.origins.get(chatId);
+          if (
+            origin?.kind !== "automation" ||
+            origin.trigger.type !== "agent" ||
+            origin.trigger.parentChatId !== (yield* CurrentActor).chatId
+          )
+            return yield* new NotFound();
+          return yield* waitForRun(chatId);
+        }),
+      "automations.waitForReference": ({ reference }) =>
+        Effect.gen(function* () {
+          const { canStart } = yield* requireAutomationRunner;
+          const startable = (
+            found: { readonly chatId: ChatId; readonly automationId: AutomationId } | null,
+          ) =>
+            Effect.gen(function* () {
+              const automation = found === null ? null : yield* automations.get(found.automationId);
+              return automation !== null && (yield* canStart(automation)) ? found : null;
+            });
+          const found = yield* startable(
+            yield* chatRepository.origins.latestByReference(reference),
+          );
+          // A run deleted meanwhile answers as none.
+          if (found !== null)
+            return yield* waitForRun(found.chatId).pipe(
+              Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
+            );
+          // No run has it yet: wait for a run to start with it, and answer that it runs.
+          const started = yield* Effect.gen(function* () {
+            const events = yield* changes.subscribe((change) => change.kind === "chat");
+            return yield* Stream.concat(Stream.succeed(null), events).pipe(
+              Stream.mapEffect(() =>
+                Effect.flatMap(chatRepository.origins.latestByReference(reference), startable),
+              ),
+              Stream.filter((run) => run !== null),
+              Stream.runHead,
+              Effect.timeoutOption(RUN_WAIT),
+            );
+          }).pipe(Effect.scoped);
+          if (Option.isNone(started) || Option.isNone(started.value)) return null;
+          return running(started.value.value.chatId);
         }),
       "automations.create": (settings) =>
         Effect.gen(function* () {

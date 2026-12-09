@@ -78,6 +78,12 @@ export class CollectionRecordRepository extends Context.Service<
       collectionId: string,
       keys: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<CollectionRecord>>;
+    /** The records whose top-level field holds a URL of one of these pages (`pageOf`). */
+    readonly listByPages: (
+      collectionId: string,
+      fieldId: string,
+      pages: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<CollectionRecord>>;
     readonly observeChanges: (
       onChange: (collectionId: string, key: string) => void,
     ) => Effect.Effect<void, never, import("effect/Scope").Scope>;
@@ -571,6 +577,27 @@ export const layer = Layer.effect(
         keys.length === 0
           ? Effect.succeed([])
           : read(sql`collection_id = ${collectionId} AND ${inJsonList(sql, "key", keys)}`),
+      listByPages: (collectionId, fieldId, pages) =>
+        pages.length === 0
+          ? Effect.succeed([])
+          : // pageOf in SQL, a step per materialized table so each value is computed once.
+            read(sql`collection_id = ${collectionId} AND key IN (
+              WITH url AS MATERIALIZED (
+                SELECT key, trim(lower(CAST(${valueOf(fieldId)} AS TEXT))) AS u
+                FROM collection_records
+                WHERE collection_id = ${collectionId} AND ${valueOf(fieldId)} IS NOT NULL),
+              no_scheme AS MATERIALIZED (SELECT key,
+                CASE WHEN instr(u, '://') > 0 THEN substr(u, instr(u, '://') + 3) ELSE u END AS u
+                FROM url),
+              no_fragment AS MATERIALIZED (SELECT key,
+                CASE WHEN instr(u, '#') > 0 THEN substr(u, 1, instr(u, '#') - 1) ELSE u END AS u
+                FROM no_scheme),
+              no_query AS MATERIALIZED (SELECT key,
+                CASE WHEN instr(u, '?') > 0 THEN substr(u, 1, instr(u, '?') - 1) ELSE u END AS u
+                FROM no_fragment)
+              SELECT key FROM no_query
+              WHERE rtrim(CASE WHEN u LIKE 'www.%' THEN substr(u, 5) ELSE u END, '/')
+                IN (SELECT value FROM json_each(${JSON.stringify(pages)})))`),
       observeChanges: (observe) =>
         Effect.acquireRelease(
           Effect.sync(() => {

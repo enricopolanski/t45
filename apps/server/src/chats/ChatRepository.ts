@@ -18,6 +18,7 @@ import { ChatSummary } from "@t45/contracts/resources/Chats";
 import { isSettled } from "@t45/contracts/resources/Runner";
 import type { Agent } from "@t45/contracts/models/Agent";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
+import type { AutomationId } from "@t45/contracts/models/Automation";
 import {
   Chat,
   type ChatId,
@@ -157,10 +158,44 @@ const makeOrigins = Effect.gen(function* () {
       sql<{ readonly found: number }>`SELECT 1 AS found
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
         WHERE o.trigger IS NOT NULL AND c.status = 'running'
-          AND json_extract(o.trigger, '$.type') <> 'step'
+          AND json_extract(o.trigger, '$.type') NOT IN ('step', 'agent')
           AND json_extract(o.trigger, '$.automationId') = ${automationId}
         LIMIT 1`.pipe(
         Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      ),
+    /** The running runs that the chat's agent started. */
+    listRunningChildren: (parentChatId: ChatId) =>
+      sql<{ readonly chatId: ChatId }>`SELECT o.chat_id AS "chatId"
+        FROM chat_origins o JOIN chats c ON c.id = o.chat_id
+        WHERE o.trigger IS NOT NULL AND c.status = 'running'
+          AND json_extract(o.trigger, '$.parentChatId') = ${parentChatId}`.pipe(
+        Effect.map((rows) => rows.map(({ chatId }) => chatId)),
+        Effect.orDie,
+      ),
+    /** The newest run a webhook request started with this reference. */
+    latestByReference: (reference: string) =>
+      sql<{ readonly chatId: ChatId; readonly automationId: AutomationId }>`SELECT
+          o.chat_id AS "chatId", json_extract(o.trigger, '$.automationId') AS "automationId"
+        FROM chat_origins o JOIN chats c ON c.id = o.chat_id
+        WHERE json_extract(o.trigger, '$.reference') = ${reference} AND c.deleted_at IS NULL
+        ORDER BY c.created_at DESC, c.id DESC LIMIT 1`.pipe(
+        Effect.map((rows) => rows[0] ?? null),
+        Effect.orDie,
+      ),
+    /** Keeps the result a run returned, replacing the one it returned before. */
+    saveResult: (chatId: ChatId, result: Schema.Json) =>
+      sql`UPDATE chat_origins SET result = ${JSON.stringify(result)} WHERE chat_id = ${chatId}`.pipe(
+        Effect.asVoid,
+        Effect.orDie,
+      ),
+    /** The result a run returned, if any. */
+    result: (chatId: ChatId) =>
+      sql<{ readonly result: string | null }>`SELECT result FROM chat_origins
+        WHERE chat_id = ${chatId}`.pipe(
+        Effect.map(([row]): Schema.Json | null =>
+          row?.result == null ? null : (JSON.parse(row.result) as Schema.Json),
+        ),
         Effect.orDie,
       ),
     /** Every automation run, on a step or not, newest first. */

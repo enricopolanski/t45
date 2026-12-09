@@ -60,6 +60,11 @@ export const collectionTools = (environment: ToolEnvironment): ToolProgram => {
         "Find records: each word of text appears, ignoring case, in one of fields, or of the fields the collection's layout searches when left out; filters match top-level fields' values exactly (a multiple-choice select: records whose list holds that option), or a number or date field within a {min, max} range, all of them. Records come in key order, up to limit (25 when left out); hasMore says whether more follow from offset + limit; matchCount counts the matching records and totalCount all of them. recordFields keeps each record's values to those fields, such as its title and description, so a broad search stays short; read a record you consider in full with get_record.",
       ),
       rpcTool(
+        "find_pages",
+        "collections.findRecordsByPage",
+        "Find the records of many web pages in one call: for each URL, in order, the records whose URL field (fieldId) shows that page, with recordFields. The scheme, a leading www., trailing slashes and the #fragment don't matter; a URL's query parameters must all be in the record's URL with the same values, so a URL without a query finds every variant of its page. No records: the collection doesn't hold that page.",
+      ),
+      rpcTool(
         "field_values",
         "collections.listFieldValues",
         "List the distinct values the records hold in one top-level field, each with how many records hold it, such as the categories already used, so a new record reuses the same words.",

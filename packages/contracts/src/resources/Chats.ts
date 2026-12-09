@@ -20,6 +20,7 @@ import {
 import { StringId, Title, TrimmedNonEmptyString } from "../models/primitives.ts";
 import { AccessDenied } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
+import { ResultRefused } from "../models/Automation.ts";
 
 /**
  * What T45 keeps in the native user message an input becomes, under its `metadata`: the input as
@@ -143,6 +144,16 @@ export const WriteRunReport = Rpc.make("chats.writeRunReport", {
   error: ChatErrors,
 });
 
+/** A running agent's result for the run that asked for one; checked against its automation's result schema. */
+export const ReturnRunResult = Rpc.make("chats.returnRunResult", {
+  payload: {
+    result: Schema.Json.annotate({
+      description: "Your result, matching the JSON Schema your input gave.",
+    }),
+  },
+  error: Schema.Union([ChatErrors, ResultRefused]),
+});
+
 export const Chats = RpcGroup.make(
   Rpc.make("listTargets", { success: Schema.Array(ChatTarget), error: AccessDenied }),
   /** The page of a session's messages before `before`, its newest page when `before` is absent. */
@@ -215,4 +226,4 @@ export const Chats = RpcGroup.make(
   Rpc.make("stop", { payload: { chatId: ChatId }, error: ChatErrors }),
 )
   .prefix("chats.")
-  .add(ReportProgress, WriteRunReport);
+  .add(ReportProgress, WriteRunReport, ReturnRunResult);

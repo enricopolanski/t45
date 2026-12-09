@@ -57,6 +57,8 @@ const WorkflowRepositories = Layer.mergeAll(
 const storeWithChats = (executionModel?: ExecutionModel) =>
   (executionModel === undefined ? ChatService.layer : ChatService.forModel(executionModel)).pipe(
     Layer.provideMerge(RunnerService.layer),
+    // Chats read their automation's run queue.
+    Layer.provideMerge(AutomationRepository.layer),
     Layer.provideMerge(WorkflowRepositories),
     Layer.provideMerge(Store),
     Layer.provideMerge(OrganizationRepository.layer),
@@ -74,7 +76,6 @@ export const dependencies = (executionModel?: ExecutionModel) =>
     Layer.provideMerge(WorkflowService.layer),
     Layer.provideMerge(Collections),
     Layer.provideMerge(Schedules.layer),
-    Layer.provideMerge(AutomationRepository.layer),
     Layer.provideMerge(BenchmarkRepository.layer),
     Layer.provideMerge(storeWithChats(executionModel)),
   );
