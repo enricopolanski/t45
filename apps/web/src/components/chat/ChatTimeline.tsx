@@ -40,6 +40,7 @@ import { cn } from "~/lib/utils";
 import {
   chats,
   type ChatSessionKey,
+  type NativeAssistantPart,
   type NativeToolPart,
   useChatSessionView,
 } from "../../state/chats";
@@ -78,6 +79,8 @@ interface TimelineShared {
   readonly sessions: ReadonlyArray<ChatSession>;
   readonly onImageExpand: (gallery: ImageGallery) => void;
   readonly onOpenSession: (sessionId: Session.ID) => void;
+  /** Folded, each turn's agent messages by the first one's id: their work shows as one line. */
+  readonly workRuns: ReadonlyMap<string, ReadonlyArray<ChatMessage>> | null;
 }
 
 const TimelineCtx = createContext<TimelineShared>(null!);
@@ -105,6 +108,25 @@ const getItemType = (message: ChatMessage) => message.message.type;
 
 const NO_MESSAGES: ReadonlyArray<ChatMessage> = [];
 
+/** Each turn's agent messages, by the first one's id. */
+function workRunsOf(messages: ReadonlyArray<ChatMessage>) {
+  const runs = new Map<string, Array<ChatMessage>>();
+  let run: Array<ChatMessage> | null = null;
+  for (const message of messages) {
+    if (message.message.type === "user") run = null;
+    if (message.message.type !== "assistant") continue;
+    if (run === null) {
+      run = [];
+      runs.set(message.message.id, run);
+    }
+    run.push(message);
+  }
+  return runs;
+}
+
+const isWorkPart = (part: NativeAssistantPart) =>
+  part.type === "reasoning" ? part.text.trim() !== "" : part.type !== "text";
+
 /**
  * The open session's messages as OpenCode keeps them, oldest first, virtualized. It is the one
  * part of the chat that reads them, so streamed words re-render it alone, and each row is
@@ -128,6 +150,8 @@ export const ChatTimeline = memo(function ChatTimeline(props: {
   readonly onContentOverflowChange: (overflows: boolean) => void;
   readonly emptyPlaceholder: "prompt" | "blank";
   readonly topFadeEnabled: boolean;
+  /** Each turn's thinking and tool calls fold into one line. */
+  readonly foldsWork?: boolean;
 }) {
   const t = useTranslation();
   const { listRef, history, onIsAtEndChange, onContentOverflowChange, composerInset } = props;
@@ -193,14 +217,16 @@ export const ChatTimeline = memo(function ChatTimeline(props: {
     reportOverflow();
   };
 
+  const workRuns = props.foldsWork === true ? workRunsOf(messages) : null;
   const shared = useMemo<TimelineShared>(
     () => ({
       chatId: props.chatId,
       sessions: props.sessions,
       onImageExpand: props.onImageExpand,
       onOpenSession: props.onOpenSession,
+      workRuns,
     }),
-    [props.chatId, props.onImageExpand, props.onOpenSession, props.sessions],
+    [props.chatId, props.onImageExpand, props.onOpenSession, props.sessions, workRuns],
   );
   const header = (
     <>
@@ -275,6 +301,7 @@ const RECORDED: TimelineShared = {
   sessions: [],
   onImageExpand: () => {},
   onOpenSession: () => {},
+  workRuns: null,
 };
 
 /**
@@ -385,6 +412,16 @@ function useWholeMessage(message: ChatMessage) {
 type WholeMessage = ReturnType<typeof useWholeMessage>;
 
 const ChatMessageRow = memo(function ChatMessageRow({ message }: { message: ChatMessage }) {
+  const { workRuns } = use(TimelineCtx);
+  const native = message.message;
+  // Folded, an agent message with only work shows in its turn's line.
+  if (
+    workRuns !== null &&
+    native.type === "assistant" &&
+    !workRuns.has(native.id) &&
+    !native.content.some((part) => part.type === "text")
+  )
+    return null;
   return (
     <div data-message-row className="pb-4">
       <MessageBody message={message} />
@@ -724,9 +761,12 @@ function AssistantMessageRow({ message }: { message: ChatMessage }) {
   const live = message.state === "live";
   const lastTextIndex = native.content.findLastIndex((part) => part.type === "text");
   const copyText = live ? "" : assistantText(native);
+  const run = ctx.workRuns?.get(native.id);
+  const isFolded = ctx.workRuns !== null;
   const parts = (
     <div className="flex min-w-0 flex-col gap-2">
-      {native.content.length === 0 && live ? (
+      {run ? <WorkFold run={run} /> : null}
+      {native.content.length === 0 && live && !isFolded ? (
         <WorkLogRow
           icon={<BrainIcon className="size-3.5 text-icon-muted" aria-hidden />}
           label={t("Thinking…")}
@@ -742,14 +782,9 @@ function AssistantMessageRow({ message }: { message: ChatMessage }) {
             isStreaming={live && index === lastTextIndex}
             onImageExpand={ctx.onImageExpand}
           />
-        ) : part.type === "reasoning" ? (
+        ) : isFolded ? null : (
           // oxlint-disable-next-line react/no-array-index-key -- parts only grow at the end
-          <ReasoningPart key={index} text={part.text} />
-        ) : isWorkflowDraftCall(part) ? (
-          // A workflow drafted in a chat is a card its member can create it from.
-          <WorkflowDraftPart key={part.id} part={part} message={message} whole={whole} />
-        ) : (
-          <ToolRow key={part.id} part={part} message={message} whole={whole} />
+          <WorkPart key={index} part={part} message={message} whole={whole} />
         ),
       )}
     </div>
@@ -759,7 +794,7 @@ function AssistantMessageRow({ message }: { message: ChatMessage }) {
       <MessageAuthorHeading>{t("Agent")}</MessageAuthorHeading>
       {parts}
       {native.error && <ErrorText className="mt-1" text={native.error.message} />}
-      {!live ? (
+      {!live && (!isFolded || copyText !== "") ? (
         <div className="message-actions mt-1.5">
           {copyText ? <CopyButton text={copyText} label={t("Copy message")} /> : null}
           <MessageTime at={native.time.created} />
@@ -769,6 +804,64 @@ function AssistantMessageRow({ message }: { message: ChatMessage }) {
         <LoadWholeButton whole={whole} label={t("Show the whole message")} />
       ) : null}
     </div>
+  );
+}
+
+function WorkPart({
+  part,
+  message,
+  whole,
+}: {
+  part: Exclude<NativeAssistantPart, { type: "text" }>;
+  message: ChatMessage;
+  whole: WholeMessage;
+}) {
+  return part.type === "reasoning" ? (
+    <ReasoningPart text={part.text} />
+  ) : isWorkflowDraftCall(part) ? (
+    // A workflow drafted in a chat is a card its member can create it from.
+    <WorkflowDraftPart part={part} message={message} whole={whole} />
+  ) : (
+    <ToolRow part={part} message={message} whole={whole} />
+  );
+}
+
+/** A turn's thinking and tool calls as one line, which opens them. */
+function WorkFold({ run }: { run: ReadonlyArray<ChatMessage> }) {
+  const t = useTranslation();
+  const steps = run.reduce(
+    (count, { message }) =>
+      count + (message.type === "assistant" ? message.content.filter(isWorkPart).length : 0),
+    0,
+  );
+  const isLive = run.some((message) => message.state === "live");
+  if (steps === 0 && !isLive) return null;
+  return (
+    <WorkLogRow
+      icon={<BrainIcon className="size-3.5 text-icon-muted" aria-hidden />}
+      label={
+        isLive
+          ? t("Working…")
+          : steps === 1
+            ? t("Worked through 1 step")
+            : t("Worked through {0} steps", steps)
+      }
+      details={run.map((message) => (
+        <WorkParts key={message.message.id} message={message} />
+      ))}
+    />
+  );
+}
+
+function WorkParts({ message }: { message: ChatMessage }) {
+  const whole = useWholeMessage(message);
+  const native = whole.message.message;
+  if (native.type !== "assistant") return null;
+  return native.content.map((part, index) =>
+    part.type === "text" || !isWorkPart(part) ? null : (
+      // oxlint-disable-next-line react/no-array-index-key -- parts only grow at the end
+      <WorkPart key={index} part={part} message={message} whole={whole} />
+    ),
   );
 }
 

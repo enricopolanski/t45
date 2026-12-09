@@ -1329,7 +1329,10 @@ export const de = {
   Workflows: "Workflows",
   "Workflows define the process: steps, fields and rules. Create projects from them to assign people and run tickets.":
     "Workflows definieren Schritte, Felder und Regeln. Erstelle daraus Projekte, um Personen zuzuweisen und Tickets zu bearbeiten.",
+  "Show every step": "Jeden Arbeitsschritt zeigen",
   "Working…": "Arbeitet…",
+  "Worked through 1 step": "1 Arbeitsschritt",
+  "Worked through {0} steps": "{0} Arbeitsschritte",
   Wrap: "Zeilenumbruch",
   "Wrap lines": "Zeilen umbrechen",
   "Write a comment (Markdown supported)": "Kommentar schreiben (Markdown wird unterstützt)",

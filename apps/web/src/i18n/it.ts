@@ -1334,7 +1334,10 @@ export const it = {
   Workflows: "Flussi di lavoro",
   "Workflows define the process: steps, fields and rules. Create projects from them to assign people and run tickets.":
     "I flussi definiscono passaggi, campi e regole. Crea progetti a partire da un flusso per assegnare le persone e gestire i ticket.",
+  "Show every step": "Mostra ogni passaggio",
   "Working…": "In elaborazione…",
+  "Worked through 1 step": "1 passaggio di lavoro",
+  "Worked through {0} steps": "{0} passaggi di lavoro",
   Wrap: "A capo",
   "Wrap lines": "Manda a capo",
   "Write a comment (Markdown supported)": "Scrivi un commento (supporta Markdown)",

@@ -1,10 +1,11 @@
 import { useTranslation } from "~/i18n/locale";
 import { type ChatId, titleOf } from "@t45/contracts/models/Chat";
-import { CheckIcon, HistoryIcon, PlusIcon, XIcon } from "lucide-react";
+import { CheckIcon, HistoryIcon, ListTreeIcon, PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { newChatId } from "../../lib/utils";
 import { apiQuery, useApiQuery } from "../../state/rpc";
+import { useIsAdmin } from "../../state/session";
 import ChatView from "../ChatView";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
@@ -30,6 +31,9 @@ export function StepChatPanel({
   // The conversation the member opened here, in place of the latest one.
   const [picked, setPicked] = useState<ChatId | null>(null);
   const [fallbackId] = useState(newChatId);
+  const isAdmin = useIsAdmin();
+  // Members see each turn's work as one line; an admin can open every step.
+  const [showsWork, setShowsWork] = useState(false);
   const assistant = data?.assistants[0] ?? null;
   const chats = data?.chats ?? [];
   const chatId = picked ?? chats[0]?.chatId ?? fallbackId;
@@ -75,6 +79,18 @@ export function StepChatPanel({
             )}
           </MenuPopup>
         </Menu>
+        {isAdmin ? (
+          <Button
+            size="icon-sm"
+            variant={showsWork ? "secondary" : "ghost"}
+            aria-label={t("Show every step")}
+            aria-pressed={showsWork}
+            title={t("Show every step")}
+            onClick={() => setShowsWork(!showsWork)}
+          >
+            <ListTreeIcon />
+          </Button>
+        ) : null}
         <Button
           size="icon-sm"
           variant="ghost"
@@ -100,6 +116,7 @@ export function StepChatPanel({
           newAgentId={assistant.agentId}
           newProjectId={null}
           step={step}
+          foldsWork={!showsWork}
         />
       )}
     </aside>
