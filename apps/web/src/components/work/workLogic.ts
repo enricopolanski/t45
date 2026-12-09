@@ -110,6 +110,7 @@ export type StepAct = (run: () => Promise<unknown>, quiet?: boolean) => Promise<
 const HISTORY_LABELS: Record<string, Message> = {
   "workflows.startTicket": "started the item",
   "workflows.fileSupportRequest": "asked for support",
+  "workflows.editStepScript": "changed a step script",
   "workflows.markStepDone": "marked the step done",
   "workflows.setStepAssignee": "changed the assignee",
   "workflows.blockStep": "blocked the step",

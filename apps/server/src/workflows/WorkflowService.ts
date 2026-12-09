@@ -16,7 +16,7 @@ import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import type { ChatId, Refusal as ChatRefusal } from "@t45/contracts/models/Chat";
 import type { AutomationOrigin } from "@t45/contracts/models/ChatOrigin";
-import { canUse } from "@t45/contracts/models/Agent";
+import { type Agent, canUse } from "@t45/contracts/models/Agent";
 import { canWorkSteps } from "@t45/contracts/models/Workflow";
 import type { Attachment, AttachmentId } from "@t45/contracts/models/Attachment";
 import { type CollectionRecord, pickRecordFields } from "@t45/contracts/models/Collection";
@@ -112,6 +112,8 @@ import type { AssignmentView } from "@t45/contracts/resources/Assignments";
 import {
   applyScriptResultValues,
   getScriptOutputFields,
+  readScriptCalculator,
+  readScriptExport,
   readScriptResultValues,
 } from "@t45/contracts/models/StepCalculator";
 import { buildFieldViews } from "@t45/core/fieldViews";
@@ -500,6 +502,9 @@ const make = Effect.gen(function* () {
       if (loaded.step.id !== stepId) return yield* new NotFound();
       return { ...loaded, isAutomationRun: true };
     }
+    // A conversation held on a step reaches only that step.
+    if (origin !== null && origin.stepId !== null && origin.stepId !== stepId)
+      return yield* new NotFound();
     const loaded = yield* loadStep(stepId);
     if (origin !== null && origin.projectId !== loaded.work.project.id)
       return yield* new NotFound();
@@ -1721,6 +1726,101 @@ const make = Effect.gen(function* () {
   const readStep = Effect.fnUntraced(function* (actorId: string, stepId: string) {
     const { work } = yield* loadStepFor(stepId);
     return yield* getStep(actorId, work.ticket.id, stepId);
+  }, transaction);
+
+  /** The step a request reaches when it comes from a conversation held on that step. */
+  const loadStepChatStep = Effect.fnUntraced(function* (actorId: string, stepId: string) {
+    const origin = yield* chatOrigin;
+    if (origin?.kind !== "conversation" || origin.stepId !== stepId)
+      return yield* new AccessDenied({
+        message: "Only a chat held on the step changes its scripts.",
+      });
+    const { work, step } = yield* loadStepFor(stepId);
+    yield* requireSees(work, step, actorId);
+    return { work, step };
+  });
+  /** The agents holding the step's calculation and file export scripts, with what each does. */
+  const stepScriptAgents = Effect.fnUntraced(function* (work: Work, step: Step) {
+    const calculator = definitionOf(work, step).calculator;
+    const bindings: ReadonlyArray<readonly [string | undefined, "calculation" | "export"]> =
+      calculator === undefined
+        ? []
+        : [
+            [calculator.kind === "script" ? calculator.id : undefined, "calculation"],
+            [
+              calculator.exportAutomationId ??
+                (calculator.kind === "script" ? calculator.id : undefined),
+              "export",
+            ],
+          ];
+    const found = new Map<string, { agent: Agent; uses: Array<"calculation" | "export"> }>();
+    for (const [automationId, use] of bindings) {
+      if (automationId === undefined || !isAutomationId(automationId)) continue;
+      const automation = yield* automations.get(automationId);
+      const agent = automation === null ? null : yield* agents.get(automation.agentId);
+      if (agent === null) continue;
+      const isUsed =
+        use === "calculation"
+          ? readScriptCalculator(agent.files) !== null
+          : readScriptExport(agent.files) !== null;
+      if (!isUsed) continue;
+      const entry = found.get(agent.id) ?? { agent, uses: [] };
+      entry.uses.push(use);
+      found.set(agent.id, entry);
+    }
+    return [...found.values()];
+  });
+  const getStepScripts = Effect.fnUntraced(function* (actorId: string, stepId: string) {
+    const { work, step } = yield* loadStepChatStep(actorId, stepId);
+    return {
+      scripts: (yield* stepScriptAgents(work, step)).map(({ agent, uses }) => ({
+        agentId: agent.id,
+        name: agent.name,
+        uses,
+        files: agent.files,
+      })),
+    };
+  }, transaction);
+  const editStepScript = Effect.fnUntraced(function* (
+    actorId: string,
+    input: Payload<"editStepScript">,
+  ) {
+    const { work, step } = yield* loadStepChatStep(actorId, input.stepId);
+    const held = (yield* stepScriptAgents(work, step)).find(
+      ({ agent }) => agent.id === input.agentId,
+    );
+    const refuse = (detail: string) =>
+      Effect.fail(new WorkflowRefused({ reason: "invalid_script_edit", detail }));
+    if (held === undefined)
+      return yield* refuse("That agent holds none of this step's scripts: get_scripts lists them.");
+    const before = held.agent.files[input.path];
+    if (before === undefined)
+      return yield* refuse(`${input.path} is not one of its files: get_scripts lists them.`);
+    let content = before;
+    for (const [index, { oldText, newText }] of input.edits.entries()) {
+      const count = content.split(oldText).length - 1;
+      if (count !== 1)
+        return yield* refuse(
+          `Edit ${index + 1}: oldText occurs ${count} times in ${input.path}; give text that occurs exactly once.`,
+        );
+      content = content.replace(oldText, () => newText);
+    }
+    const files = { ...held.agent.files, [input.path]: content };
+    if (
+      (held.uses.includes("calculation") && readScriptCalculator(files) === null) ||
+      (held.uses.includes("export") && readScriptExport(files) === null)
+    )
+      return yield* refuse(`After this change ${input.path} no longer describes a valid script.`);
+    yield* agents
+      .save({ ...held.agent, files, updatedAt: yield* DateTime.now })
+      .pipe(Effect.catchTags({ AgentRefused: () => refuse("The agent couldn't be saved.") }));
+    yield* record("workflows.editStepScript", actorId, targetOf(work, step), {
+      agentId: held.agent.id,
+      path: input.path,
+    });
+    // Every ticket calculating with the script reads its result again.
+    yield* scripts.schedule(work.ticket.id, work.version.steps);
+    yield* tickets.publishChange();
   }, transaction);
 
   const readStepFields = Effect.fnUntraced(function* (
@@ -3230,6 +3330,8 @@ const make = Effect.gen(function* () {
     cancelTicket,
     readStep,
     readStepFields,
+    getStepScripts,
+    editStepScript,
     watchStep: (actorId: string, stepId: string) =>
       Stream.unwrap(
         Effect.map(found(tickets.getByStepId(stepId)), (ticket) => {

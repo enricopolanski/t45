@@ -766,6 +766,9 @@ export const it = {
   "New agent": "Nuovo agente",
   "New automation": "Nuova automazione",
   "New chat": "Nuova chat",
+  "Close chat": "Chiudi chat",
+  "Chats on this step": "Chat su questo passaggio",
+  "No chats yet": "Ancora nessuna chat",
   "New collection": "Nuova collezione",
   "New comment": "Nuovo commento",
   "New editor": "Nuovo editor",
@@ -1607,4 +1610,5 @@ export const it = {
   "Thanks, your request reached support": "Grazie, la tua richiesta è arrivata all'assistenza",
   "Couldn't send your request": "Impossibile inviare la richiesta",
   "asked for support": "ha chiesto assistenza",
+  "changed a step script": "ha modificato uno script del passaggio",
 } satisfies Record<Message, string>;

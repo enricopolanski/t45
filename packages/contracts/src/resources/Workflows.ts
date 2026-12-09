@@ -765,6 +765,42 @@ export const Workflows = RpcGroup.make(
     error: WorkflowErrors,
   }),
   Rpc.make("removeAssociatedRecord", { payload: recordAssociation, error: WorkflowErrors }),
+  /**
+   * The script files of the step's calculation and of its file export, by the agent that holds
+   * them. Only a conversation held on the step reads them.
+   */
+  Rpc.make("getStepScripts", {
+    payload: step,
+    success: Schema.Struct({
+      scripts: Schema.Array(
+        Schema.Struct({
+          agentId: StringId,
+          name: Schema.String,
+          uses: Schema.Array(Schema.Literals(["calculation", "export"])),
+          files: Schema.Record(Schema.String, Schema.String),
+        }),
+      ),
+    }),
+    error: WorkflowErrors,
+  }),
+  /**
+   * Changes a script file of the step's calculation or file export: each edit replaces text that
+   * occurs exactly once, in order. Every step and ticket using that script gets the change.
+   */
+  Rpc.make("editStepScript", {
+    payload: {
+      ...step,
+      agentId: StringId,
+      path: TrimmedNonEmptyString,
+      edits: Schema.NonEmptyArray(
+        Schema.Struct({
+          oldText: Schema.String.check(Schema.isMinLength(1)),
+          newText: Schema.String,
+        }),
+      ),
+    },
+    error: WorkflowErrors,
+  }),
   Rpc.make("getStepFields", {
     payload: {
       ...step,
