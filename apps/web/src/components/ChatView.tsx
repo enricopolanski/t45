@@ -52,12 +52,15 @@ export default function ChatView({
   sessionId,
   newAgentId,
   newProjectId,
+  step,
 }: {
   readonly chatId: ChatId;
   /** A subagent session of the chat to show, read only; null for the chat itself. */
   readonly sessionId: Session.ID | null;
   readonly newAgentId: Agent["id"] | null;
   readonly newProjectId: string | null;
+  /** The ticket step the chat is held on, shown beside it instead of on its own page. */
+  readonly step?: { readonly ticketId: string; readonly stepId: string };
 }) {
   const t = useTranslation();
   const readOnly = sessionId !== null;
@@ -83,11 +86,11 @@ export default function ChatView({
   const missing = view.status === "failed" && isNotFound(view.error);
   const isNew = missing && newAgentId !== null;
   useEffect(() => {
-    if (!missing || newAgentId !== null) return;
+    if (!missing || newAgentId !== null || step !== undefined) return;
     forgetChatDrafts(chatId);
     void navigate({ to: "/chats", replace: true });
-  }, [chatId, missing, newAgentId, navigate]);
-  const started = ready !== null && newAgentId !== null;
+  }, [chatId, missing, newAgentId, navigate, step]);
+  const started = ready !== null && newAgentId !== null && step === undefined;
   useEffect(() => {
     if (started)
       void navigate({ to: "/chats/$chatId", params: { chatId }, search: {}, replace: true });
@@ -258,9 +261,11 @@ export default function ChatView({
   const [sendBusy, setSendBusy] = useState(false);
   const [sentIn, setSentIn] = useState<ChatId | null>(null);
   // An empty chat centers its composer; a send docks it. A long chat's first messages are on
-  // earlier pages not loaded yet, so a chat with earlier pages is never empty.
+  // earlier pages not loaded yet, so a chat with earlier pages is never empty. A step's chat keeps
+  // it docked.
   const isEmptyChat =
     !readOnly &&
+    step === undefined &&
     (isNew ||
       (ready !== null &&
         !ready.hasUserMessages &&
@@ -295,6 +300,7 @@ export default function ChatView({
       chatId,
       agentId: isNew ? newAgentId : null,
       projectId: isNew ? newProjectId : null,
+      step: isNew ? step : undefined,
       prompt,
       attachments,
       setBusy: setSendBusy,
@@ -339,9 +345,11 @@ export default function ChatView({
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
-        <PageHeader className="relative">
-          <ChatHeader activeChatId={chatId} activeChatTitle={title} />
-        </PageHeader>
+        {step === undefined ? (
+          <PageHeader className="relative">
+            <ChatHeader activeChatId={chatId} activeChatTitle={title} />
+          </PageHeader>
+        ) : null}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ChatCanvas

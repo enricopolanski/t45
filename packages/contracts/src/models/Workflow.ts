@@ -822,6 +822,7 @@ const REFUSALS = {
   calculation_pending: "The current calculation has no result yet.",
   file_export_failed: "The file couldn't be generated.",
   invalid_calculator_edit: "These changes do not fit a calculation row.",
+  invalid_script_edit: "That script change can't be saved.",
   calculation_not_ready: "The current result is not ready to approve.",
   invalid_calculated_item: "These values do not fit this record's fields on the step.",
   calculated_items_incomplete: "Complete or exclude every record before approving the calculation.",

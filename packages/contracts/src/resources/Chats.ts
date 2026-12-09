@@ -118,6 +118,8 @@ export type ChatHistory = typeof ChatHistory.Type;
 
 const ChatErrors = Schema.Union([Refused, NotFound, AccessDenied]);
 
+const StepChatRef = Schema.Struct({ ticketId: StringId, stepId: StringId });
+
 export const ChatTarget = Schema.Struct({
   agentId: StringId,
   name: Schema.String,
@@ -156,6 +158,18 @@ export const ReturnRunResult = Rpc.make("chats.returnRunResult", {
 
 export const Chats = RpcGroup.make(
   Rpc.make("listTargets", { success: Schema.Array(ChatTarget), error: AccessDenied }),
+  /**
+   * The agents the current user chats with on a ticket step, its conversational members, and
+   * their conversations there, latest first.
+   */
+  Rpc.make("getStepChat", {
+    payload: StepChatRef,
+    success: Schema.Struct({
+      assistants: Schema.Array(Schema.Struct({ agentId: StringId, name: Schema.String })),
+      chats: Schema.Array(Schema.Struct({ chatId: ChatId, title: Schema.NullOr(Schema.String) })),
+    }),
+    error: ChatErrors,
+  }),
   /** The page of a session's messages before `before`, its newest page when `before` is absent. */
   Rpc.make("getHistory", {
     payload: { chatId: ChatId, sessionId: SessionId, before: Schema.optional(SessionMessage.ID) },
@@ -215,6 +229,8 @@ export const Chats = RpcGroup.make(
       chatId: ChatId,
       agentId: Schema.optional(StringId),
       projectId: Schema.optional(StringId),
+      /** Holds a new conversation on a ticket step, whose tools its agent gets. */
+      step: Schema.optional(StepChatRef),
       inputId: InputId,
       text: Schema.String.check(Schema.isMaxLength(MESSAGE_MAX_INPUT_CHARS)),
       attachments: InputPayload.fields.attachments.check(

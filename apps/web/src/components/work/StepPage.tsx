@@ -24,6 +24,7 @@ import {
   FileChartColumnIncreasing,
   LoaderCircleIcon,
   type LucideIcon,
+  MessageCircleIcon,
   MoreHorizontalIcon,
   PauseIcon,
   PlayIcon,
@@ -58,6 +59,7 @@ import { CalculationReviewPanel } from "./CalculationReviewPanel";
 import { OtherStep } from "./ItemSteps";
 import { ItemDescription } from "./ItemDescription";
 import { StepComments } from "./StepConversation";
+import { StepChatPanel, stepChats } from "./StepChatPanel";
 import { ProposalReview } from "./ProposalReview";
 import { RecordEntryReview } from "./RecordEntryReview";
 import { attachStepFile, FieldInputs, type FileEntry, StepFields, uploadFile } from "./StepFields";
@@ -94,8 +96,11 @@ export function StepPage({
   stepper,
   inputs,
   status,
+  chat,
 }: {
   readonly stepId: string;
+  /** Whether the chat with the step's assistant shows beside it, in place of the app's rails. */
+  readonly chat?: { readonly isOpen: boolean; readonly onOpenChange: (isOpen: boolean) => void };
   /** Shown in place of the item's steps, such as a test page's case picker. */
   readonly stepper?: ReactNode;
   /** Shown in place of the inputs card, such as a test page's editable case inputs. */
@@ -106,6 +111,13 @@ export function StepPage({
   const t = useTranslation();
   const stepView = isStepId(stepId) ? stepViews({ stepId }) : null;
   const { data: loadedView, error: loadError, refresh } = useApiQuery(stepView);
+  const stepChat = useApiQuery(
+    chat === undefined || loadedView === null
+      ? null
+      : stepChats({ ticketId: loadedView.ticket.id, stepId: loadedView.step.id }),
+  ).data;
+  const canChat = (stepChat?.assistants.length ?? 0) > 0;
+  const isChatOpen = canChat && chat?.isOpen === true;
   const view = useLocalizedView(loadedView);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -413,30 +425,43 @@ export function StepPage({
       <StepHistory view={view} />
     </>
   );
-  return (
+  const frame = (
     <WorkFrame
       title={view.ticket.title}
       tabTitle={`${view.ticket.title} · ${view.definition.name}`}
       width="full"
       contentClassName="p-6"
     >
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div className={cn("grid gap-6", !isChatOpen && "lg:grid-cols-[minmax(0,1fr)_20rem]")}>
         <div className="flex min-w-0 flex-col gap-5">
           <ItemHeader view={view} />
           <Tabs value={tab} onValueChange={setPickedTab}>
-            <TabsList variant="underline" aria-label={t("Item sections")}>
-              <TabsTab variant="underline" value="progress">
-                {t("Progress")}
-              </TabsTab>
-              <TabsTab variant="underline" value="data" id="data">
-                {t("Data")}
-                {toReview > 0 ? (
-                  <Badge variant="info" size="sm" className="ml-1.5" title={t("To review")}>
-                    {toReview}
-                  </Badge>
-                ) : null}
-              </TabsTab>
-            </TabsList>
+            <div className="flex items-center gap-2">
+              <TabsList variant="underline" aria-label={t("Item sections")}>
+                <TabsTab variant="underline" value="progress">
+                  {t("Progress")}
+                </TabsTab>
+                <TabsTab variant="underline" value="data" id="data">
+                  {t("Data")}
+                  {toReview > 0 ? (
+                    <Badge variant="info" size="sm" className="ml-1.5" title={t("To review")}>
+                      {toReview}
+                    </Badge>
+                  ) : null}
+                </TabsTab>
+              </TabsList>
+              {canChat ? (
+                <Button
+                  size="sm"
+                  variant={isChatOpen ? "secondary" : "ghost"}
+                  aria-pressed={isChatOpen}
+                  onClick={() => chat?.onOpenChange(!isChatOpen)}
+                >
+                  <MessageCircleIcon />
+                  {t("Chat")}
+                </Button>
+              ) : null}
+            </div>
             {tab === "progress" && toReview > 0 ? (
               <StepNotice
                 text={
@@ -486,7 +511,7 @@ export function StepPage({
             }
           />
         </div>
-        <div className="flex flex-col gap-3">
+        <div className={cn("flex flex-col gap-3", isChatOpen && "hidden")}>
           {status?.(view) ?? (
             <StepStatus view={view} actions={actions} busy={busy} act={act} onMarkDone={markDone} />
           )}
@@ -509,6 +534,18 @@ export function StepPage({
         </div>
       </div>
     </WorkFrame>
+  );
+  return isChatOpen ? (
+    <>
+      <StepChatPanel
+        ticketId={view.ticket.id}
+        stepId={view.step.id}
+        onClose={() => chat?.onOpenChange(false)}
+      />
+      {frame}
+    </>
+  ) : (
+    frame
   );
 }
 

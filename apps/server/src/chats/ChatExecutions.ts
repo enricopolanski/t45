@@ -262,7 +262,9 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
         stepId:
           origin?.kind === "automation" && origin.trigger.type === "step"
             ? origin.trigger.stepId
-            : "",
+            : origin?.kind === "conversation"
+              ? (origin.stepId ?? "")
+              : "",
         projectId: origin?.kind === "conversation" ? (origin.projectId ?? "") : "",
       };
       const request = {

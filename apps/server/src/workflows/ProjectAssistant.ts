@@ -46,24 +46,31 @@ export const makeAccess = Effect.gen(function* () {
     );
   });
   /**
-   * Whether `actorId` sees the step of the ticket, as the step's page decides it: through the
-   * project's history access too, once the step is completed.
+   * The project of the ticket step `actorId` sees, as the step's page decides it: through the
+   * project's history access too, once the step is completed. Null when they don't see it.
    */
-  const seesStep = Effect.fnUntraced(function* (actorId: string, ticketId: string, stepId: string) {
+  const projectOfStep = Effect.fnUntraced(function* (
+    actorId: string,
+    ticketId: string,
+    stepId: string,
+  ) {
     const ticket = yield* tickets.get(ticketId);
     const step = ticket === null ? null : stepInTicket(ticket, stepId);
     const version =
       ticket === null ? null : yield* workflows.versions.get(ticket.workflowVersionId);
     const project = ticket === null ? null : yield* projects.get(ticket.projectId);
-    if (ticket === null || step === null || version === null || project === null) return false;
+    if (ticket === null || step === null || version === null || project === null) return null;
     const memberOf =
       (yield* activeActor(actorId)) !== null
         ? yield* projects.members.stepIdsOf(ticket.projectId, actorId)
         : [];
     const access = ticketAccess(new Set(memberOf), version, ticket);
-    return (
-      canSeeStep(access, ticket, step) || canReadStepHistory(access, project, version, ticket, step)
-    );
+    return canSeeStep(access, ticket, step) ||
+      canReadStepHistory(access, project, version, ticket, step)
+      ? project.id
+      : null;
   });
-  return { load, list, seesStep };
+  const seesStep = (actorId: string, ticketId: string, stepId: string) =>
+    Effect.map(projectOfStep(actorId, ticketId, stepId), (projectId) => projectId !== null);
+  return { load, list, seesStep, projectOfStep };
 });

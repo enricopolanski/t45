@@ -765,6 +765,9 @@ export const de = {
   "New agent": "Neuer Agent",
   "New automation": "Neue Automatisierung",
   "New chat": "Neuer Chat",
+  "Close chat": "Chat schließen",
+  "Chats on this step": "Chats zu diesem Schritt",
+  "No chats yet": "Noch keine Chats",
   "New collection": "Neue Sammlung",
   "New comment": "Neuer Kommentar",
   "New editor": "Neuer Bearbeiter",
@@ -1606,6 +1609,7 @@ export const de = {
   "Thanks, your request reached support": "Danke, deine Anfrage ist beim Support angekommen",
   "Couldn't send your request": "Deine Anfrage konnte nicht gesendet werden",
   "asked for support": "hat Support angefragt",
+  "changed a step script": "hat ein Schrittskript geändert",
 } as const;
 
 export type Message = keyof typeof de;

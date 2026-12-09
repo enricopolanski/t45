@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { Session } from "@opencode/schema/session";
 import { agents as presets } from "@t45/capabilities/agents";
 import { stepOperations } from "@t45/capabilities/steps";
+import { stepScripts } from "@t45/capabilities/step-scripts";
 import { projectOperations } from "@t45/capabilities/projects";
 import { workflowDrafting } from "@t45/capabilities/workflows";
 import { webBrowser } from "@t45/capabilities/browser";
@@ -54,6 +55,7 @@ export const testChatId = (n: number) =>
 const seedPresets = Effect.gen(function* () {
   yield* (yield* CapabilityRepository.CapabilityRepository).saveAll([
     stepOperations,
+    stepScripts,
     projectOperations,
     workflowDrafting,
     webBrowser,
@@ -189,7 +191,13 @@ export const seedChat = (chat: {
         : yield* (yield* TicketRepository.TicketRepository).getByStepId(chat.stepId);
     yield* origins.insert(
       chat.ownerUserId !== null
-        ? { kind: "conversation", chatId: chat.id, ownerUserId: chat.ownerUserId, projectId: null }
+        ? {
+            kind: "conversation",
+            chatId: chat.id,
+            ownerUserId: chat.ownerUserId,
+            projectId: null,
+            stepId: null,
+          }
         : {
             kind: "automation",
             chatId: chat.id,

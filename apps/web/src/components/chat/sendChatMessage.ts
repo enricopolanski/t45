@@ -21,6 +21,7 @@ export async function sendChatMessage(send: {
   readonly chatId: ChatId;
   readonly agentId: Agent["id"] | null;
   readonly projectId?: string | null;
+  readonly step?: { readonly ticketId: string; readonly stepId: string } | undefined;
   readonly prompt: string;
   readonly attachments: ReadonlyArray<ComposerAttachment>;
   readonly setBusy: (busy: boolean) => void;
@@ -48,6 +49,7 @@ export async function sendChatMessage(send: {
         chatId,
         ...(send.agentId === null ? {} : { agentId: send.agentId }),
         ...(send.projectId == null ? {} : { projectId: send.projectId }),
+        ...(send.step === undefined ? {} : { step: send.step }),
         inputId,
         text: send.prompt.trim(),
         attachments: uploaded,

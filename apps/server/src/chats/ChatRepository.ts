@@ -102,7 +102,8 @@ const makeOrigins = Effect.gen(function* () {
   const select = (where: Statement.Fragment) =>
     sql<{ readonly origin: string }>`SELECT json_object('chatId', chat_id,
       'kind', CASE WHEN owner_user_id IS NULL THEN 'automation' ELSE 'conversation' END,
-      'ownerUserId', owner_user_id, 'projectId', project_id, 'trigger', json(trigger)) AS origin
+      'ownerUserId', owner_user_id, 'projectId', project_id, 'stepId', step_id,
+      'trigger', json(trigger)) AS origin
       FROM chat_origins WHERE ${where}`.pipe(
       Effect.flatMap((rows) => Effect.forEach(rows, (row) => decodeOrigin(row.origin))),
       Effect.orDie,
@@ -117,13 +118,21 @@ const makeOrigins = Effect.gen(function* () {
   return {
     get,
     insert: (origin: ChatOrigin) =>
-      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, trigger)
+      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id, trigger)
       VALUES (${origin.chatId}, ${origin.kind === "conversation" ? origin.ownerUserId : null},
         ${origin.kind === "conversation" ? origin.projectId : null},
+        ${origin.kind === "conversation" ? origin.stepId : null},
         ${origin.kind === "automation" ? encodeTrigger(origin.trigger) : null})`.pipe(
         Effect.asVoid,
         Effect.orDie,
       ),
+    /** The conversations `ownerUserId` holds on a ticket step, latest first. */
+    listOnStep: (ownerUserId: string, stepId: string) =>
+      sql<{ readonly chatId: ChatId; readonly title: string | null }>`SELECT
+          o.chat_id AS "chatId", c.title AS "title" FROM chat_origins o
+          JOIN chats c ON c.id = o.chat_id
+          WHERE o.owner_user_id = ${ownerUserId} AND o.step_id = ${stepId}
+          ORDER BY c.created_at DESC, c.id DESC`.pipe(Effect.orDie),
     /** A step's automation runs, oldest first, with what each used and the report it wrote. */
     listByTrigger: (reference: { readonly ticketId: string; readonly stepId: string }) =>
       sql`SELECT ${runColumns}, ${sql.literal(USAGE)} AS usage,
