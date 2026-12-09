@@ -1,13 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import * as DateTime from "effect/DateTime";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 import {
   canRun,
+  checkResult,
   formatHandoff,
   hasOnlyPromptChanges,
   isMissed,
   nextRunAt,
+  ResultSchema,
+  runText,
   splitHandoff,
 } from "./Automation.ts";
 
@@ -34,6 +39,7 @@ describe("an automation's settings an agent may change", () => {
     agentId: "agent-reader",
     firstPhaseTitle: "Read",
     nextPhases: [{ title: "Record", agentId: "agent-recorder", prompt: "Record the items." }],
+    isStartableByAgents: false,
   };
 
   it("are its phases' prompts", () => {
@@ -54,6 +60,11 @@ describe("an automation's settings an agent may change", () => {
       }),
     );
     assert.isFalse(hasOnlyPromptChanges(saved, { ...saved, nextPhases: [] }));
+    assert.isFalse(hasOnlyPromptChanges(saved, { ...saved, isStartableByAgents: true }));
+    assert.isFalse(hasOnlyPromptChanges(saved, { ...saved, resultSchema: { type: "object" } }));
+    assert.isFalse(
+      hasOnlyPromptChanges(saved, { ...saved, runQueue: { name: "imports", maxRuns: 3 } }),
+    );
     assert.isFalse(
       hasOnlyPromptChanges(saved, {
         ...saved,
@@ -113,5 +124,44 @@ describe("a schedule's next run", () => {
     assert.isFalse(
       isMissed({ type: "interval", everyMs: 60_000 }, due, at("2026-12-01T08:00:00Z")),
     );
+  });
+});
+
+describe("a run's result", () => {
+  const summaries = {
+    type: "object",
+    properties: {
+      summaries: { type: "array", items: { type: "string" } },
+      failed: { type: "integer", minimum: 0 },
+    },
+    required: ["summaries"],
+  };
+
+  it("is kept when it matches its automation's JSON Schema, and refused with why otherwise", () => {
+    assert.isTrue(Result.isSuccess(checkResult(summaries, { summaries: ["notes.md"], failed: 0 })));
+    assert.isTrue(Result.isFailure(checkResult(summaries, { failed: 1 })));
+    assert.isTrue(Result.isFailure(checkResult(summaries, { summaries: "notes.md" })));
+    assert.isTrue(Result.isFailure(checkResult(summaries, { summaries: [], failed: -1 })));
+  });
+
+  it("schema must be one T45 can check against", () => {
+    const isResultSchema = Schema.is(ResultSchema);
+    assert.isTrue(isResultSchema(summaries));
+    assert.isFalse(isResultSchema({ $ref: "https://example.com/elsewhere.json" }));
+  });
+
+  it("is asked for after the run's input, only when its automation declares one", () => {
+    assert.strictEqual(
+      runText({ prompt: "Summarize it." }, "  notes.md "),
+      "Summarize it.\n\nnotes.md",
+    );
+    assert.strictEqual(runText({ prompt: "Summarize it." }, " "), "Summarize it.");
+    const text = runText({ prompt: "Summarize it.", resultSchema: summaries }, "notes.md");
+    assert.isTrue(
+      text.startsWith(
+        "Summarize it.\n\nnotes.md\n\nWhen your work is done, call run_return_result",
+      ),
+    );
+    assert.include(text, '"required": [');
   });
 });

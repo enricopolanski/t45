@@ -8,11 +8,13 @@ import {
   Collection,
   fieldsChangeRefusal,
   filtersProblem,
+  pageOf,
   recordKeyOf,
   recordProblem,
   relinkProblem,
   removedFields,
   removedOptions,
+  showsPage,
 } from "./Collection.ts";
 import { Fields } from "./Field.ts";
 
@@ -345,5 +347,23 @@ describe("selects", () => {
       field.type === "select" ? { ...field, isMultiple: false } : field,
     );
     assert.strictEqual(fieldsChangeRefusal(tapes, { ...tapes, fields: single }), "fields_locked");
+  });
+});
+
+describe("a record's web page", () => {
+  it("is the same page whatever its scheme, www., trailing slash or fragment", () => {
+    assert.strictEqual(
+      pageOf("https://www.Example.com/Docs-Page/?a=1#top"),
+      "example.com/docs-page",
+    );
+    assert.isTrue(showsPage("http://example.com/docs-page", "https://www.example.com/Docs-Page/"));
+    assert.isFalse(showsPage("https://example.com/docs", "https://example.com/docs-page"));
+  });
+
+  it("shows the variant a URL asks for among its other parameters", () => {
+    const stored = "https://www.contorion.de/p/bit-c1?$ps=1&length_mm=152&simple_sku=100005x1";
+    assert.isTrue(showsPage("https://www.contorion.de/p/bit-c1?simple_sku=100005x1", stored));
+    assert.isTrue(showsPage("https://www.contorion.de/p/bit-c1", stored));
+    assert.isFalse(showsPage("https://www.contorion.de/p/bit-c1?simple_sku=100006x1", stored));
   });
 });

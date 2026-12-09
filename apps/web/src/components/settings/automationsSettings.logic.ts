@@ -1,5 +1,11 @@
 import type { Agent } from "@t45/contracts/models/Agent";
-import { type Phase, Schedule, type StepContext } from "@t45/contracts/models/Automation";
+import {
+  type Phase,
+  ResultSchema,
+  type RunQueue,
+  Schedule,
+  type StepContext,
+} from "@t45/contracts/models/Automation";
 import * as Schema from "effect/Schema";
 
 import type { ApiInput } from "../../rpc/api";
@@ -14,6 +20,12 @@ export interface DraftState {
   /** The phases after the first, each with its agent, null until one is picked. */
   readonly nextPhases?: ReadonlyArray<DraftPhase>;
   readonly when: WhenDraft;
+  readonly isStartableByAgents?: boolean;
+  /** The JSON Schema of each run's result, as the form's JSON text; empty for none. */
+  readonly resultSchemaText?: string;
+  /** The run queue's name, empty for none, and how many of its runs run at once, as typed. */
+  readonly runQueueName?: string;
+  readonly runQueueMaxRuns?: string;
 }
 
 /** How the automation runs by itself, as the form edits it. */
@@ -57,6 +69,7 @@ const scheduleOf = (when: WhenDraft): unknown =>
         : { type: "webhook" };
 
 const isSchedule = Schema.is(Schedule);
+const decodeResultSchema = Schema.decodeUnknownOption(Schema.fromJsonString(ResultSchema));
 
 export interface DraftPhase {
   readonly title?: string;
@@ -68,11 +81,27 @@ export interface DraftPhase {
 /** The form's state of a saved automation. */
 export const draftOf = ({
   schedule,
+  resultSchema,
+  runQueue,
   ...automation
-}: Omit<DraftState, "nextPhases" | "when"> & {
+}: Omit<
+  DraftState,
+  "nextPhases" | "when" | "resultSchemaText" | "runQueueName" | "runQueueMaxRuns"
+> & {
   readonly nextPhases?: ReadonlyArray<Phase>;
   readonly schedule?: Schedule;
-}): DraftState => ({ ...automation, when: whenOf(schedule) });
+  readonly resultSchema?: ResultSchema;
+  readonly runQueue?: RunQueue;
+}): DraftState => ({
+  ...automation,
+  ...(runQueue === undefined
+    ? {}
+    : { runQueueName: runQueue.name, runQueueMaxRuns: String(runQueue.maxRuns) }),
+  when: whenOf(schedule),
+  ...(resultSchema === undefined
+    ? {}
+    : { resultSchemaText: JSON.stringify(resultSchema, null, 2) }),
+});
 
 export const EMPTY_DRAFT: DraftState = { title: "", prompt: "", agentId: null, when: NEVER };
 
@@ -82,7 +111,9 @@ type Problem = {
     readonly description:
       | "Add a title, prompt, and agent."
       | "Give every next phase an agent and a prompt, or remove it."
-      | "Run it every minute or more, or at a time on at least one day.";
+      | "Run it every minute or more, or at a time on at least one day."
+      | "Make the result schema a JSON Schema object, or leave it empty."
+      | "Give the run queue how many runs run at once, 1 or more.";
   };
 };
 
@@ -123,12 +154,35 @@ export function settingsFromDraft(
       },
     };
   }
+  const resultSchemaText = draft.resultSchemaText?.trim() ?? "";
+  const resultSchema = resultSchemaText === "" ? undefined : decodeResultSchema(resultSchemaText);
+  if (resultSchema !== undefined && resultSchema._tag === "None") {
+    return {
+      problem: {
+        title: "Automation is incomplete",
+        description: "Make the result schema a JSON Schema object, or leave it empty.",
+      },
+    };
+  }
+  const runQueueName = draft.runQueueName?.trim() ?? "";
+  const maxRuns = Number(draft.runQueueMaxRuns ?? "");
+  if (runQueueName !== "" && !(Number.isInteger(maxRuns) && maxRuns >= 1)) {
+    return {
+      problem: {
+        title: "Automation is incomplete",
+        description: "Give the run queue how many runs run at once, 1 or more.",
+      },
+    };
+  }
   return {
     settings: {
       ...(schedule === undefined ? {} : { schedule }),
+      ...(runQueueName === "" ? {} : { runQueue: { name: runQueueName, maxRuns } }),
+      ...(resultSchema === undefined ? {} : { resultSchema: resultSchema.value }),
       title,
       prompt,
       agentId: draft.agentId,
+      isStartableByAgents: draft.isStartableByAgents ?? false,
       ...(draft.stepContext === undefined ? {} : { stepContext: draft.stepContext }),
       ...(firstPhaseTitle === "" ? {} : { firstPhaseTitle }),
       nextPhases: nextPhases.flatMap(({ agentId, ...phase }) =>

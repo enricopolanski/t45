@@ -54,6 +54,11 @@ const isAgentOperation = (tag: string) =>
   tag.startsWith("workflows.") ||
   tag === "chats.report" ||
   tag === "chats.writeRunReport" ||
+  tag === "chats.returnRunResult" ||
+  tag === "automations.listStartable" ||
+  tag === "automations.runForAgent" ||
+  tag === "automations.waitForRun" ||
+  tag === "automations.waitForReference" ||
   CollectionOperations.requests.has(tag);
 
 const denied = new AccessDenied({ message: "Only active members can use this server." });

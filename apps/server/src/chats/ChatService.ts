@@ -30,6 +30,7 @@ import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as Rpc from "effect/rpc/Rpc";
@@ -106,6 +107,17 @@ const cut = (value: unknown, key: string | undefined, cutAny: { cut: boolean }):
 };
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+/** What an agent's answer holds, as its chat keeps it. */
+const decodeAnswer = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.Literal("assistant"),
+      content: Schema.Array(
+        Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }),
+      ),
+    }),
+  ),
+);
 const decodeWireMessage = Schema.decodeUnknownEffect(SessionMessage.Info);
 
 const readMessage = (
@@ -225,13 +237,38 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     yield* announce(post.chatId, { inputId: post.inputId, payload: post.input });
   }, transaction);
 
-  /** Recorded as interrupted at once, so a server start doesn't run it again. */
-  const requestStop = Effect.fnUntraced(function* (chatId: ChatId) {
+  /**
+   * Recorded as interrupted at once, so a server start doesn't run it again; the runs its agent
+   * started and still waits for stop with it.
+   */
+  const requestStop: (chatId: ChatId) => Effect.Effect<boolean> = Effect.fnUntraced(function* (
+    chatId: ChatId,
+  ) {
     if (!(yield* repository.setStatus(chatId, "interrupted", yield* nowIso))) return false;
     yield* executions.settleMessages(chatId);
     yield* sql.afterCommit(publish(chatId, "chat").pipe(Effect.andThen(executions.stop(chatId))));
+    for (const child of yield* origins.listRunningChildren(chatId)) yield* requestStop(child);
     return true;
   }, transaction);
+
+  /** The text of the last answer in a chat's main conversation. */
+  const finalAnswer = Effect.fnUntraced(function* (chatId: ChatId) {
+    const root = (yield* repository.sessions(chatId)).find(
+      (session) => session.parentSessionId === null,
+    );
+    if (root === undefined) return null;
+    const { rows } = yield* repository.page(chatId, root.sessionId, null, 20);
+    for (const row of rows) {
+      const message = decodeAnswer(row.json);
+      if (Option.isNone(message)) continue;
+      const answer = message.value.content
+        .flatMap(({ type, text }) => (type === "text" && text ? [text] : []))
+        .join("\n\n")
+        .trim();
+      if (answer) return answer;
+    }
+    return null;
+  });
 
   /** Stops what runs for a deleted chat, then removes its files, disk and copy. */
   const cleanup = (chatId: ChatId) =>
@@ -372,8 +409,33 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     if (yield* requestStop(chatId)) yield* sql.afterCommit(executions.ended(chatId));
   }, transaction);
 
+  /**
+   * An agent's or webhook's run that returned its result before the server restarted, and has no
+   * input waiting, has done its work: it completes instead of starting over and doing it again.
+   */
+  const isDoneAtStart = Effect.fnUntraced(function* (chatId: ChatId) {
+    const origin = yield* origins.get(chatId);
+    return (
+      origin?.kind === "automation" &&
+      (origin.trigger.type === "agent" || origin.trigger.type === "webhook") &&
+      (yield* origins.result(chatId)) !== null &&
+      (yield* repository.pendingInputs(chatId)).length === 0
+    );
+  });
+  const completeAtStart = Effect.fnUntraced(function* (chatId: ChatId) {
+    yield* executions.settleMessages(chatId);
+    if (yield* repository.setStatus(chatId, null, yield* nowIso))
+      yield* sql.afterCommit(
+        publish(chatId, "chat").pipe(Effect.andThen(executions.ended(chatId))),
+      );
+  }, transaction);
+
   for (const chatId of yield* repository.owed)
-    yield* restarts.continuesRunning ? executions.deliver(chatId) : interruptAtStart(chatId);
+    yield* (yield* isDoneAtStart(chatId))
+      ? completeAtStart(chatId)
+      : restarts.continuesRunning
+        ? executions.deliver(chatId)
+        : interruptAtStart(chatId);
 
   const remove = Effect.fnUntraced(function* (chatId: ChatId) {
     yield* repository.markDeleted(chatId, yield* nowIso);
@@ -434,6 +496,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       return chatId;
     }),
     requestStop,
+    finalAnswer,
     onEnd: executions.onEnd,
     authenticateAgent: Effect.fnUntraced(function* (token: string) {
       const chatId = executions.chatForToken(token);

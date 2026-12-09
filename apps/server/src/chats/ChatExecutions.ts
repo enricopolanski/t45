@@ -1,6 +1,6 @@
 import type { AttachmentId } from "@t45/contracts/models/Attachment";
 import type { Agent } from "@t45/contracts/models/Agent";
-import { type Chat, type ChatId, type Input, titleOf } from "@t45/contracts/models/Chat";
+import { type Chat, type ChatId, type Input, InputId, titleOf } from "@t45/contracts/models/Chat";
 import { InputMetadata } from "@t45/contracts/resources/Chats";
 import {
   REPORTING_CAPABILITY_ID,
@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
+import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { apiKeys, refuseKey } from "../agents/ApiKeys.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { SkillRepository } from "../agents/SkillRepository.ts";
@@ -77,6 +78,10 @@ export interface ExecutionModel {
   readonly key: Redacted.Redacted<string>;
 }
 
+const RESULT_REMINDER_ID = InputId.make("result-reminder");
+const RESULT_REMINDER =
+  "You ended your run without calling run_return_result. Call it now, once, with your result as your input asked, then end.";
+
 export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
   const crypto = yield* Crypto.Crypto;
@@ -89,6 +94,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
   const changes = yield* ChatEvents;
   const runner = yield* RunnerService;
   const agents = yield* AgentRepository;
+  const automations = yield* AutomationRepository;
   const collectionRecords = yield* CollectionRecordRepository;
   const skills = yield* SkillRepository;
   const capabilities = yield* CapabilityRepository;
@@ -136,6 +142,24 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
       );
     });
 
+  /**
+   * Whether a run that ends well still owes the result its input asked for (only agents' and
+   * webhooks' runs are told the schema) and was not reminded yet. Benchmark attempts are not.
+   */
+  const owesResult = (chatId: ChatId) =>
+    Effect.gen(function* () {
+      if (executionModel !== undefined) return false;
+      const origin = yield* repository.origins.get(chatId);
+      if (origin?.kind !== "automation") return false;
+      if (origin.trigger.type !== "agent" && origin.trigger.type !== "webhook") return false;
+      const automation = yield* automations.get(origin.trigger.automationId);
+      return (
+        automation?.resultSchema !== undefined &&
+        (yield* repository.origins.result(chatId)) === null &&
+        (yield* repository.input(chatId, RESULT_REMINDER_ID)) === null
+      );
+    });
+
   /** Commits what a finished execution wrote; the chat stays owed while an input is pending. */
   const end = (
     chatId: ChatId,
@@ -153,6 +177,16 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
             yield* disks.save(chatId, disk);
             yield* repository.commit(chatId);
             if ((yield* repository.pendingInputs(chatId)).length > 0) return;
+          }
+          if (status === null && (yield* owesResult(chatId))) {
+            // Asked once more, and only once: models end a run without their result now and then.
+            yield* repository.addInput(chatId, {
+              inputId: RESULT_REMINDER_ID,
+              payload: { text: RESULT_REMINDER, attachments: [] },
+              at: yield* nowIso,
+            });
+            yield* sql.afterCommit(publish(chatId, "inputs"));
+            return;
           }
           yield* repository.setStatus(chatId, status, yield* nowIso);
           yield* onEnd(chatId);
@@ -442,6 +476,63 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
       ),
     );
 
+  /** The runs going in each run queue, and the signal its waiting runs get when one ends. */
+  const queues = new Map<string, { running: number; ended: Deferred.Deferred<void> }>();
+
+  /**
+   * Runs a chat's execution once its automation's run queue has room, reporting that it waits;
+   * each run waits until fewer than its own automation's `maxRuns` runs of the queue run.
+   * its place frees when the execution ends, fails or is stopped. In memory: a server start runs
+   * the owed chats again, so they queue again.
+   */
+  const inRunQueue = <A, E, R>(chat: Chat, execution: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const origin = yield* repository.origins.get(chat.id);
+      const runQueue =
+        origin?.kind === "automation"
+          ? (yield* automations.get(origin.trigger.automationId))?.runQueue
+          : undefined;
+      if (runQueue === undefined) return yield* execution;
+      const queue = queues.get(runQueue.name) ?? {
+        running: 0,
+        ended: Deferred.makeUnsafe<void>(),
+      };
+      queues.set(runQueue.name, queue);
+      const waits = queue.running >= runQueue.maxRuns;
+      if (waits) {
+        const report = {
+          message: `Waiting in the queue "${runQueue.name}", which runs ${runQueue.maxRuns} at a time.`,
+          at: yield* DateTime.now,
+        };
+        if (yield* repository.appendReport(chat.id, report)) yield* publish(chat.id, "chat");
+      }
+      // Only the wait can be interrupted: a place taken is always given back.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          while (queue.running >= runQueue.maxRuns) yield* restore(Deferred.await(queue.ended));
+          queue.running += 1;
+          const started = Effect.gen(function* () {
+            if (!waits) return;
+            const report = {
+              message: "Started: its turn in the queue came.",
+              at: yield* DateTime.now,
+            };
+            if (yield* repository.appendReport(chat.id, report)) yield* publish(chat.id, "chat");
+          });
+          return yield* restore(Effect.andThen(started, execution)).pipe(
+            Effect.ensuring(
+              Effect.suspend(() => {
+                queue.running -= 1;
+                const ended = queue.ended;
+                queue.ended = Deferred.makeUnsafe<void>();
+                return Deferred.succeed(ended, undefined);
+              }),
+            ),
+          );
+        }),
+      );
+    });
+
   /** A stop ends the current execution and clears its transient questions. */
   const own = (chatId: ChatId, owner: Owner) =>
     Effect.gen(function* () {
@@ -449,7 +540,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
       while (true) {
         const chat = yield* owed(chatId);
         if (chat === null) return;
-        const stopped = yield* execute(chat, owner.token, onEnd).pipe(
+        const stopped = yield* inRunQueue(chat, execute(chat, owner.token, onEnd)).pipe(
           Effect.as(false),
           Effect.raceFirst(Deferred.await(owner.stop).pipe(Effect.as(true))),
         );

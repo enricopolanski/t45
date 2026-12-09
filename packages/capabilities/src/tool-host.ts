@@ -3,7 +3,7 @@ import { Authorization } from "@t45/contracts/auth/Authorization";
 import { Agents } from "@t45/contracts/resources/Agents";
 import { Automations } from "@t45/contracts/resources/Automations";
 import { Benchmarks } from "@t45/contracts/resources/Benchmarks";
-import { ReportProgress, WriteRunReport } from "@t45/contracts/resources/Chats";
+import { ReportProgress, ReturnRunResult, WriteRunReport } from "@t45/contracts/resources/Chats";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import { Workflows } from "@t45/contracts/resources/Workflows";
 import * as Effect from "effect/Effect";
@@ -49,7 +49,7 @@ export interface ToolProgram {
 }
 
 const operations = Workflows.omit("workflows.watchStep")
-  .add(ReportProgress, WriteRunReport)
+  .add(ReportProgress, WriteRunReport, ReturnRunResult)
   .merge(CollectionOperations)
   .merge(
     Benchmarks.omit("benchmarks.watchRuns", "benchmarks.delete", "benchmarks.pinGrader"),

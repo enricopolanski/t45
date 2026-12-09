@@ -360,6 +360,11 @@ function AutomationRunRow({
             )}
           </span>
         </p>
+        {run.parentChatId !== null && (
+          <p className="pl-6">
+            <ParentRunLink parentChatId={run.parentChatId} />
+          </p>
+        )}
         {run.status === "running" ? (
           <ProgressReport report={run.latestReport} isRunning />
         ) : (
@@ -563,6 +568,41 @@ function AutomationEditorDialog({
             </Field>
 
             <WhenField when={draft.when} onChange={(when) => patch({ when })} />
+
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={draft.isStartableByAgents ?? false}
+                onCheckedChange={(checked) => patch({ isStartableByAgents: checked })}
+              />
+              {t("Other agents' runs can start it")}
+            </label>
+
+            <div className="grid grid-cols-[1fr_8rem] gap-3">
+              <Field label={t("Run queue (optional)")}>
+                <Input
+                  value={draft.runQueueName ?? ""}
+                  onChange={(event) => patch({ runQueueName: event.target.value })}
+                  placeholder={t("Automations with the same queue share its limit")}
+                />
+              </Field>
+              <Field label={t("Runs at once")}>
+                <Input
+                  type="number"
+                  min={1}
+                  value={draft.runQueueMaxRuns ?? ""}
+                  onChange={(event) => patch({ runQueueMaxRuns: event.target.value })}
+                />
+              </Field>
+            </div>
+
+            <Field label={t("Result schema (JSON Schema, optional)")}>
+              <Textarea
+                value={draft.resultSchemaText ?? ""}
+                onChange={(event) => patch({ resultSchemaText: event.target.value })}
+                placeholder={'{"type": "object", "properties": {…}}'}
+                className="min-h-24"
+              />
+            </Field>
 
             {(draft.nextPhases ?? []).length > 0 && (
               <Field label={t("Name of phase {0}", 1)}>
@@ -829,7 +869,41 @@ export function AutomationRunPage({ chatId }: { readonly chatId: string }) {
             : formatDurationLabel(run.startedAt, run.endedAt)}
         </RunDetail>
       </div>
+      {run.parentChatId !== null && <ParentRunLink parentChatId={run.parentChatId} />}
       <RunHistory chatId={run.chatId} />
     </div>
+  );
+}
+
+/** Links a run that another run's agent started to that run: on its step, in settings, or its chat. */
+function ParentRunLink({ parentChatId }: { readonly parentChatId: string }) {
+  const t = useTranslation();
+  const { data: automations } = useApiQuery(automationList);
+  if (!automations) return null;
+  const parent = automations
+    .flatMap(({ runs }) => runs)
+    .find(({ chatId }) => chatId === parentChatId);
+  const className = "w-fit text-xs text-muted-foreground hover:text-foreground hover:underline";
+  const label = t("Started by another run");
+  return parent === undefined ? (
+    <Link to="/chats/$chatId" params={{ chatId: parentChatId }} className={className}>
+      {label}
+    </Link>
+  ) : parent.stepId === null ? (
+    <Link
+      to="/settings/automations/runs/$chatId"
+      params={{ chatId: parentChatId }}
+      className={className}
+    >
+      {label}
+    </Link>
+  ) : (
+    <Link
+      to="/my-work/$stepId/runs/$chatId"
+      params={{ stepId: parent.stepId, chatId: parentChatId }}
+      className={className}
+    >
+      {label}
+    </Link>
   );
 }

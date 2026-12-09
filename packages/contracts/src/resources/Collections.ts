@@ -130,6 +130,22 @@ export const CollectionOperations = RpcGroup.make(
     }),
     error: CollectionErrors,
   }),
+  /** For each URL, in order, the records whose URL field shows that page (see `showsPage`). */
+  Rpc.make("findRecordsByPage", {
+    payload: {
+      collectionId: StringId,
+      fieldId: FieldPathSegment.annotate({ description: "The top-level URL field to match." }),
+      urls: Schema.Array(TrimmedNonEmptyString).check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(200),
+      ),
+      recordFields: Schema.optionalKey(Schema.Array(FieldPathSegment)),
+    },
+    success: Schema.Array(
+      Schema.Struct({ url: Schema.String, records: Schema.Array(CollectionRecordView) }),
+    ),
+    error: CollectionErrors,
+  }),
   Rpc.make("listFieldValues", {
     payload: {
       collectionId: StringId,

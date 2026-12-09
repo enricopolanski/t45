@@ -1020,6 +1020,17 @@ export const it = {
   "At a time of day": "A un orario",
   "On each request to a webhook URL": "A ogni richiesta a un URL webhook",
   "Runs by itself": "Parte da sola",
+  "Other agents' runs can start it": "Le esecuzioni di altri agenti possono avviarla",
+  "Started by another run": "Avviata da un’altra esecuzione",
+  "Run queue (optional)": "Coda (facoltativa)",
+  "Automations with the same queue share its limit":
+    "Le automazioni con la stessa coda ne condividono il limite",
+  "Runs at once": "Esecuzioni contemporanee",
+  "Give the run queue how many runs run at once, 1 or more.":
+    "Indica per la coda quante esecuzioni girano insieme, 1 o più.",
+  "Result schema (JSON Schema, optional)": "Schema del risultato (JSON Schema, facoltativo)",
+  "Make the result schema a JSON Schema object, or leave it empty.":
+    "Indica come schema del risultato un oggetto JSON Schema, oppure lascialo vuoto.",
   Every: "Ogni",
   "Minutes between runs": "Minuti tra un'esecuzione e l'altra",
   minutes: "minuti",
