@@ -676,6 +676,21 @@ export const Workflows = RpcGroup.make(
     success: Schema.Struct(step),
     error: WorkflowErrors,
   }),
+  /**
+   * Starts a ticket on the built-in support board, which anyone signed in can do: the problem, the
+   * page it was on and, from a step's page, the step as the caller saw it.
+   */
+  Rpc.make("fileSupportRequest", {
+    payload: {
+      problem: TrimmedNonEmptyString,
+      url: TrimmedNonEmptyString,
+      stepId: Schema.optionalKey(StringId),
+      /** Uploaded files the request carries, such as screenshots. */
+      attachmentIds: Schema.optionalKey(Schema.Array(AttachmentId)),
+    },
+    success: Schema.Struct(step),
+    error: WorkflowErrors,
+  }),
   Rpc.make("cancelTicket", {
     payload: { ...ticket, reason: Schema.optionalKey(Schema.String) },
     error: WorkflowErrors,

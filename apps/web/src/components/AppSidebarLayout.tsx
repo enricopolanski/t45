@@ -7,6 +7,7 @@ import { cn } from "../lib/utils";
 import { useIsAdmin } from "../state/session";
 import { AppNavSidebar } from "./sidebar/AppNav";
 import { SettingsSidebarNav } from "./settings/SettingsSidebarNav";
+import { SupportButton } from "./SupportButton";
 import { SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { useTrackMainAppLocation } from "./sidebar/mainAppLocation";
 import { Sidebar, SidebarProvider, SidebarTrigger, useSidebar } from "./ui/sidebar";
@@ -61,6 +62,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
       </Sidebar>
       {children}
       <SidebarControl />
+      <SupportButton />
     </SidebarProvider>
   );
 }

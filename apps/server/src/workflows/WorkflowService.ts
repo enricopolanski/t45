@@ -149,6 +149,7 @@ import {
   resolveTableLayout,
 } from "@t45/contracts/models/Layout";
 import { acceptsCalculationEdits } from "@t45/contracts/models/CalculationReview";
+import { SUPPORT_BOARD, supportRequestTitle, supportSteps } from "./SupportBoard.ts";
 import { makeScriptCalculations, SCRIPT_RESULT_KEY } from "./ScriptCalculations.ts";
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
@@ -1535,6 +1536,17 @@ const make = Effect.gen(function* () {
     const first = version?.steps[0];
     if (refusal !== null || version === null || first === undefined)
       return yield* refuse(refusal ?? "not_adopted");
+    return yield* openTicket("workflows.startTicket", actorId, project, version, first, input);
+  }, transaction);
+
+  const openTicket = Effect.fnUntraced(function* (
+    command: WorkflowRpc["_tag"],
+    actorId: string,
+    project: Project,
+    version: WorkflowVersion,
+    first: StepDefinition,
+    input: Pick<Payload<"startTicket">, "title" | "description" | "values">,
+  ) {
     const values = input.values ?? {};
     const provided = first.providedInputs.map(({ field }) => field);
     const problem = valuesProblem(provided, values);
@@ -1574,11 +1586,111 @@ const make = Effect.gen(function* () {
     const step = { ...entered, values: { ...entered.values, ...values } };
     putStep(work, step);
     // Logged first, so the step's history starts with the ticket's creation.
-    yield* record("workflows.startTicket", actorId, targetOf(work, step));
+    yield* record(command, actorId, targetOf(work, step));
     yield* startEnteredAutomations(work, step);
     yield* save(work);
     return { ticketId: work.ticket.id, stepId: step.id };
-  }, transaction);
+  });
+
+  /**
+   * Makes the support board on the first request, run by the organization's active admins, who are
+   * also stored as its step's members so its settings show who runs it.
+   */
+  const supportBoard = Effect.fnUntraced(function* () {
+    const existing = yield* projects.get(SUPPORT_BOARD.projectId);
+    if (existing !== null) return existing;
+    const admins = (yield* users.list).filter(
+      (user) => user.role === "admin" && user.state === "active",
+    );
+    const creator = admins[0];
+    if (creator === undefined) return yield* new NotFound();
+    const version: WorkflowVersion = {
+      id: generateId(),
+      workflowId: SUPPORT_BOARD.workflowId,
+      number: 1,
+      revision: 0,
+      isFrozen: true,
+      steps: supportSteps,
+    };
+    yield* workflows.save({
+      id: SUPPORT_BOARD.workflowId,
+      name: SUPPORT_BOARD.name,
+      creatorUserId: creator.id,
+      editorUserIds: [],
+      isArchived: false,
+    });
+    yield* workflows.versions.save(version);
+    const project: Project = {
+      id: SUPPORT_BOARD.projectId,
+      workflowId: SUPPORT_BOARD.workflowId,
+      workflowVersionId: version.id,
+      name: SUPPORT_BOARD.name,
+      adminUserIds: admins.map(({ id }) => id),
+      defaultAssignees: { [SUPPORT_BOARD.stepId]: creator.id },
+      slug: null,
+      isArchived: false,
+    };
+    yield* projects.insert(project);
+    for (const admin of admins)
+      yield* projects.members.add({
+        projectId: project.id,
+        stepId: SUPPORT_BOARD.stepId,
+        userId: admin.id,
+      });
+    return project;
+  });
+
+  const fileSupportRequest = Effect.fnUntraced(function* (
+    actorId: string,
+    input: Payload<"fileSupportRequest">,
+  ) {
+    const rows = (input.attachmentIds ?? []).map((id) => ({ rowId: generateId(), id }));
+    const values: Record<string, string | ReadonlyArray<string>> = {
+      [SUPPORT_BOARD.pageField]: input.url,
+      ...(rows.length === 0
+        ? {}
+        : { [SUPPORT_BOARD.attachmentsField]: rows.map((row) => row.rowId) }),
+      ...Object.fromEntries(
+        rows.map((row) => [
+          `${SUPPORT_BOARD.attachmentsField}.${row.rowId}.${SUPPORT_BOARD.attachmentFileField}`,
+          row.id,
+        ]),
+      ),
+    };
+    if (input.stepId !== undefined) {
+      const ticket = yield* found(tickets.getByStepId(input.stepId));
+      const view = yield* getStep(actorId, ticket.id, input.stepId);
+      const bytes = new TextEncoder().encode(
+        yield* Effect.orDie(Schema.encodeEffect(Schema.fromJsonString(StepView))(view)),
+      );
+      const file = yield* files
+        .upload(
+          {
+            type: "file",
+            name: "step.json",
+            mimeType: "application/json",
+            sizeBytes: bytes.byteLength,
+          },
+          actorId,
+          Stream.succeed(bytes),
+        )
+        .pipe(Effect.mapError(() => refuse("invalid_attachment")));
+      values[SUPPORT_BOARD.stepField] = file.id;
+    }
+    return yield* transaction(
+      Effect.gen(function* () {
+        const project = yield* supportBoard();
+        const version = yield* adoptedOf(project);
+        const first = version?.steps[0];
+        if (version === null || first === undefined) return yield* refuse("not_adopted");
+        return yield* openTicket("workflows.fileSupportRequest", actorId, project, version, first, {
+          title: supportRequestTitle(input.problem),
+          description: input.problem,
+          values,
+        });
+      }),
+    );
+  });
 
   const cancelTicket = Effect.fnUntraced(function* (
     actorId: string,
@@ -3114,6 +3226,7 @@ const make = Effect.gen(function* () {
     listStepAssignments,
     archiveProject,
     startTicket,
+    fileSupportRequest,
     cancelTicket,
     readStep,
     readStepFields,

@@ -1596,4 +1596,15 @@ export const it = {
   Italian: "Italiano",
   "Label in {0}": "Etichetta in {0}",
   "Description in {0}": "Descrizione in {0}",
+  "Ask for support": "Chiedi assistenza",
+  "What's the problem?": "Qual è il problema?",
+  "Describe what you were doing and what went wrong. You can paste or drop screenshots here.":
+    "Descrivi cosa stavi facendo e cosa è andato storto. Puoi incollare o trascinare qui degli screenshot.",
+  "Support sees this page's address.": "L'assistenza vede l'indirizzo di questa pagina.",
+  "Support sees this page's address and the step as you see it.":
+    "L'assistenza vede l'indirizzo di questa pagina e la fase come la vedi tu.",
+  Send: "Invia",
+  "Thanks, your request reached support": "Grazie, la tua richiesta è arrivata all'assistenza",
+  "Couldn't send your request": "Impossibile inviare la richiesta",
+  "asked for support": "ha chiesto assistenza",
 } satisfies Record<Message, string>;
