@@ -118,6 +118,7 @@ const HISTORY_LABELS: Record<string, Message> = {
   "workflows.setCalculatedItem": "entered record data",
   "workflows.excludeCalculatedItem": "changed which records are excluded",
   "workflows.setCandidateRemoved": "changed which candidates are compared",
+  "workflows.setCandidateNote": "changed a candidate's note",
   "workflows.setProposalFilters": "updated proposal filters",
   "workflows.reviewProposals": "reviewed proposals",
   "workflows.runStepAutomation": "ran an automation",

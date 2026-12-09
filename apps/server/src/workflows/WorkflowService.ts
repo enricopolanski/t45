@@ -2461,13 +2461,22 @@ const make = Effect.gen(function* () {
     });
   }, transaction);
 
-  const setCandidateRemoved = Effect.fnUntraced(function* (
+  /** The step of a calculation that compares `recordKey` with `sourceRecordKey`, ready for edits. */
+  const loadCandidateForCommand = Effect.fnUntraced(function* (
     actorId: string,
-    input: Payload<"setCandidateRemoved">,
+    input: {
+      readonly stepId: string;
+      readonly recordKey: string;
+      readonly sourceRecordKey: string;
+    },
   ) {
-    const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
-    const items = yield* scripts.readItems(work.ticket, definitionOf(work, step), step);
+    const loaded = yield* loadForCommand(actorId, input.stepId);
+    yield* requireActionable(loaded.step);
+    const items = yield* scripts.readItems(
+      loaded.work.ticket,
+      definitionOf(loaded.work, loaded.step),
+      loaded.step,
+    );
     const isCandidate = items?.view.candidateInputs.some(({ candidates }) =>
       candidates.some(
         ({ recordKey, sourceRecordKeys }) =>
@@ -2475,6 +2484,14 @@ const make = Effect.gen(function* () {
       ),
     );
     if (isCandidate !== true) return yield* new NotFound();
+    return loaded;
+  });
+
+  const setCandidateRemoved = Effect.fnUntraced(function* (
+    actorId: string,
+    input: Payload<"setCandidateRemoved">,
+  ) {
+    const { work, step } = yield* loadCandidateForCommand(actorId, input);
     const calculation = { rows: {}, ...step.calculation };
     const { [input.recordKey]: previous = [], ...others } = calculation.removedCandidates ?? {};
     const removedFrom = previous.filter((key) => key !== input.sourceRecordKey);
@@ -2492,6 +2509,31 @@ const make = Effect.gen(function* () {
       recordKey: input.recordKey,
       sourceRecordKey: input.sourceRecordKey,
       isRemoved: input.isRemoved,
+    });
+  }, transaction);
+
+  const setCandidateNote = Effect.fnUntraced(function* (
+    actorId: string,
+    input: Payload<"setCandidateNote">,
+  ) {
+    const { work, step } = yield* loadCandidateForCommand(actorId, input);
+    const calculation = { rows: {}, ...step.calculation };
+    const { [input.recordKey]: previous = {}, ...others } = calculation.candidateNotes ?? {};
+    const { [input.sourceRecordKey]: _, ...kept } = previous;
+    const notes = input.note === null ? kept : { ...kept, [input.sourceRecordKey]: input.note };
+    putStep(work, {
+      ...step,
+      calculation: {
+        ...calculation,
+        candidateNotes:
+          Object.keys(notes).length === 0 ? others : { ...others, [input.recordKey]: notes },
+      },
+    });
+    yield* save(work);
+    yield* record("workflows.setCandidateNote", actorId, targetOf(work, step), {
+      recordKey: input.recordKey,
+      sourceRecordKey: input.sourceRecordKey,
+      hasNote: input.note !== null,
     });
   }, transaction);
 
@@ -3112,6 +3154,7 @@ const make = Effect.gen(function* () {
     setCalculatedItem,
     excludeCalculatedItem,
     setCandidateRemoved,
+    setCandidateNote,
     approveCalculatedStep,
     setRecordAssociation,
     removeAssociatedRecord,

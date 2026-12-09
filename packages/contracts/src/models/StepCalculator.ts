@@ -237,6 +237,13 @@ export const StepCalculation = Schema.Struct({
   removedCandidates: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.UniqueArray(TrimmedNonEmptyString)),
   ),
+  /** By a candidate record's key, what people noted on it for each source record it compares with. */
+  candidateNotes: Schema.optionalKey(
+    Schema.Record(
+      TrimmedNonEmptyString,
+      Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
+    ),
+  ),
 });
 
 /** Candidates without the source records people removed them from; with none left, they go. */
@@ -251,6 +258,20 @@ export const withoutRemovedCandidates = <
     if (gone === undefined) return [row];
     const kept = row.sourceRecordKeys.filter((key) => !gone.includes(key));
     return kept.length === 0 ? [] : [{ ...row, sourceRecordKeys: kept }];
+  });
+
+/** Candidates with what people noted on them, for the source records they still compare with. */
+export const withCandidateNotes = <
+  R extends { readonly key: string; readonly sourceRecordKeys: ReadonlyArray<string> },
+>(
+  rows: ReadonlyArray<R>,
+  notes: Readonly<Record<string, Readonly<Record<string, string>>>> = {},
+): ReadonlyArray<R | (R & { readonly notes: Readonly<Record<string, string>> })> =>
+  rows.map((row) => {
+    const kept = Object.entries(notes[row.key] ?? {}).filter(([key]) =>
+      row.sourceRecordKeys.includes(key),
+    );
+    return kept.length === 0 ? row : { ...row, notes: Object.fromEntries(kept) };
   });
 
 export const CalculationResult = Schema.Struct({
