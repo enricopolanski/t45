@@ -5,6 +5,7 @@ import * as UserRepository from "../org/UserRepository.ts";
 import { AutomationId } from "@t45/contracts/models/Automation";
 import { LAST_RESORT_MODEL } from "@t45/contracts/models/Agent";
 import { API_KEYS } from "@t45/contracts/models/Collection";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { Session } from "@opencode/schema/session";
 import { agents as presets } from "@t45/capabilities/agents";
@@ -105,7 +106,7 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       // The fake runner relays no requests, so its own API is never called.
       Layer.provideMerge(OwnApi.layerLoopback),
       Layer.provideMerge(ServerConfig.testLayer("t3-chats-")),
-      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
       Layer.provideMerge(FetchHttpClient.layer),
     ),
   ),

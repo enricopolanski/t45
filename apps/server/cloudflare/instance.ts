@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node-shared/NodeCrypto";
 import { DurableObject } from "cloudflare:workers";
 import * as Clock from "effect/Clock";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
@@ -151,7 +151,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
       ),
       scope,
     );
-    const random = Context.get(services, Crypto.Crypto);
+    const random = Context.get(services, SecureRandom.SecureRandom);
     const app = yield* HttpRouter.toHttpEffect(Layer.merge(Instance.ApiRoutes, upgrade)).pipe(
       Effect.map(Effect.provideContext(services)),
       Effect.provideContext(services),
@@ -159,7 +159,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
         wakeWhileRunning: restartsEffect(state),
         execute: (job) =>
           Effect.gen(function* () {
-            const id = yield* random.randomUUIDv4().pipe(Effect.orDie);
+            const id = yield* random.uuidV4();
             return yield* Effect.promise(() =>
               env.INSTANCE.getByName(`${BenchmarkInstance.INSTANCE_PREFIX}${id}`).benchmark(job),
             );

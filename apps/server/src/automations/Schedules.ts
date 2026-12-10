@@ -5,7 +5,7 @@ import {
   Schedule as AutomationSchedule,
 } from "@t45/contracts/models/Automation";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -31,7 +31,7 @@ const isSameSchedule = Schema.toEquivalence(Schema.UndefinedOr(AutomationSchedul
 export const layerWakeupsNode = Layer.succeed(Wakeups, { wakeBy: () => Effect.void });
 
 const make = Effect.gen(function* () {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const automations = yield* AutomationRepository;
   const chats = yield* ChatService;
   const origins = (yield* ChatRepository).origins;
@@ -98,7 +98,7 @@ const make = Effect.gen(function* () {
       const token =
         schedule?.type !== "webhook"
           ? undefined
-          : (before?.webhookToken ?? (yield* crypto.randomUUIDv4().pipe(Effect.orDie)));
+          : (before?.webhookToken ?? (yield* random.uuidV4()));
       if (next !== undefined) yield* wakeups.wakeBy(next);
       return {
         ...rest,

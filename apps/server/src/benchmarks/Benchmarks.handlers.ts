@@ -31,7 +31,7 @@ import {
   type ExpectedOutput,
 } from "@t45/contracts/resources/Benchmarks";
 import * as Cause from "effect/Cause";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Random from "effect/Random";
@@ -124,7 +124,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
     const records = yield* CollectionRecordRepository;
     const workflows = yield* WorkflowRepository;
     const chats = yield* ChatRepository;
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     const scope = yield* Effect.scope;
     const restarts = yield* Restarts;
 
@@ -525,7 +525,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       "benchmarks.create": (target) =>
         Effect.gen(function* () {
           const checked = yield* loadTarget(target);
-          const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+          const id = yield* random.uuidV4();
           yield* repository.insertTask({ id, ...checked, cases: [] });
           return id;
         }),
@@ -622,7 +622,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             pinnedRecords,
             checks,
           );
-          const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+          const id = yield* random.uuidV4();
           const example = {
             id,
             title,
@@ -662,7 +662,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
               Effect.gen(function* () {
                 const drawn = getFlowPathCase(flow, path);
                 return {
-                  id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
+                  id: yield* random.uuidV4(),
                   title: drawn.title,
                   input: "",
                   resultDescription: drawn.description,
@@ -1001,7 +1001,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           const automationSummaries = yield* Effect.forEach(automationIds, (id) =>
             Effect.map(loadAutomation(id), ({ summary }) => summary),
           );
-          const id = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+          const id = yield* random.uuidV4();
           const target = task.agentId === undefined ? null : yield* agents.get(task.agentId);
           const targetAutomation =
             task.automationId === undefined ? null : yield* automations.get(task.automationId);

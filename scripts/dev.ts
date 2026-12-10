@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -86,7 +87,7 @@ export const runDev = Effect.fnUntraced(function* (
     LOG_REQUESTS: baseEnv.LOG_REQUESTS ?? "true",
   };
   if (localRunner) {
-    const token = yield* (yield* Crypto.Crypto).randomUUIDv4().pipe(Effect.orDie);
+    const token = yield* (yield* SecureRandom.SecureRandom).uuidV4();
     env.T45_RUNNER_HOST = "127.0.0.1";
     env.T45_RUNNER_PORT = String(ports.runner);
     env.T45_RUNNER_TOKEN = token;
@@ -174,7 +175,13 @@ const cli = Command.make("dev", {
 if (import.meta.main) {
   Command.run(cli, { version: "0.0.0" }).pipe(
     Effect.scoped,
-    Effect.provide(Layer.mergeAll(NodeServices.layer, Logger.layer([Logger.consolePretty()]))),
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layerSecureRandom,
+        Logger.layer([Logger.consolePretty()]),
+      ),
+    ),
     NodeRuntime.runMain,
   );
 }

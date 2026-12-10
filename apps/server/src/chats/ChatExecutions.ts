@@ -16,7 +16,7 @@ import {
   type ExecutionUpdate,
 } from "@t45/contracts/resources/Runner";
 import * as Cause from "effect/Cause";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -110,7 +110,7 @@ const RESULT_REMINDER =
 
 export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const serverUrl = yield* ServerConfig.serverUrl;
   const ownApi = yield* OwnApi;
   const restarts = yield* Restarts;
@@ -603,7 +603,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
   /** Starts the chat's owner unless it has one, which gets the input just posted. */
   const deliver = (chatId: ChatId, posted?: Posted): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const token = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+      const token = yield* random.uuidV4();
       if (!owners.has(chatId)) {
         const owner: Owner = { stop: Deferred.makeUnsafe<void>(), token };
         owners.set(chatId, owner);

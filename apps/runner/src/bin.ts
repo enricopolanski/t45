@@ -2,6 +2,7 @@
 import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import { RunnerRpcs } from "@t45/contracts/resources/Runner";
 import * as Config from "effect/Config";
@@ -59,7 +60,7 @@ const layer = HttpRouter.serve(routes).pipe(
       port: Config.Port("T45_RUNNER_PORT"),
     }),
   ),
-  Layer.provide(FetchHttpClient.layer),
+  Layer.provide(Layer.merge(FetchHttpClient.layer, NodeCrypto.layerSecureRandom)),
 );
 
 NodeRuntime.runMain(Layer.launch(layer).pipe(Effect.withTracerEnabled(false)));

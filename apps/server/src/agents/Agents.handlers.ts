@@ -14,7 +14,7 @@ import { NotFound } from "@t45/contracts/resources/errors";
 import { Agents, AgentSummary } from "@t45/contracts/resources/Agents";
 import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import * as Cache from "effect/Cache";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -116,7 +116,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
     const workflows = yield* WorkflowRepository;
     const commandLog = yield* CommandLogRepository;
     const httpClient = yield* HttpClient.HttpClient;
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     const currentMember = Effect.map(CurrentActor, ({ id, role }) => ({ userId: id, role }));
 
     /** An agent the member doesn't manage is as good as missing. */
@@ -301,7 +301,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
           yield* requireCapabilities(draft.capabilities);
           const now = yield* DateTime.now;
           return yield* save({
-            id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
+            id: yield* random.uuidV4(),
             hasSummarizer: false,
             isContainerless: false,
             fallbackModel: null,
