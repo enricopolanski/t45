@@ -1,4 +1,5 @@
 import * as UserRepository from "../org/UserRepository.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { WorkflowVersion } from "@t45/contracts/models/Workflow";
 import { generateId } from "@t45/contracts/models/primitives";
@@ -27,7 +28,7 @@ export const layer = Layer.mergeAll(
   Layer.provideMerge(Sqlite.testLayer),
   Layer.provideMerge(BlobStore.layer),
   Layer.provideMerge(ServerConfig.testLayer("t3-attachments-")),
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
 );
 
 const at = DateTime.makeUnsafe("2026-10-23T09:00:00.000Z");

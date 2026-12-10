@@ -41,7 +41,7 @@ import {
 import type { Collections } from "@t45/contracts/resources/Collections";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -104,7 +104,7 @@ const make = Effect.gen(function* () {
   const records = yield* CollectionRecordRepository;
   const files = yield* AttachmentRepository;
   const tickets = yield* TicketRepository;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const activeActor = yield* makeActiveActor;
   const agents = yield* AgentRepository;
 
@@ -314,7 +314,7 @@ const make = Effect.gen(function* () {
       yield* requireDraft(input);
       const now = yield* DateTime.now;
       const collection = {
-        id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
+        id: yield* random.uuidV4(),
         ...input,
         isPublished: input.isPublished ?? false,
         createdAt: now,

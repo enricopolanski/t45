@@ -15,7 +15,7 @@ import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import { type ChatOrigin, runStatusOf } from "@t45/contracts/models/ChatOrigin";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Automations } from "@t45/contracts/resources/Automations";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -44,7 +44,7 @@ const RUN_WAIT = Duration.seconds(90);
 
 export const layer = Automations.middleware(Authorization).toLayer(
   Effect.gen(function* () {
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     const automations = yield* AutomationRepository;
     const chats = yield* ChatService;
     const chatRepository = yield* ChatRepository;
@@ -315,7 +315,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
           const now = yield* DateTime.now;
           const automation = yield* schedules.withSchedule({
             ...settings,
-            id: AutomationId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie)),
+            id: AutomationId.make(yield* random.uuidV4()),
             isArchived: false,
             createdAt: now,
             updatedAt: now,

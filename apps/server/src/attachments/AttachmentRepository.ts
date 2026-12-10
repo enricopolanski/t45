@@ -11,7 +11,7 @@ import { type AttachmentUploadInput } from "@t45/contracts/resources/Attachments
 import { type ChatId, Refused } from "@t45/contracts/models/Chat";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -139,7 +139,7 @@ const decodeAttachment = Schema.decodeUnknownEffect(Attachment);
 const decodeAttachments = Schema.decodeUnknownEffect(Schema.Array(Attachment));
 
 const make = Effect.gen(function* () {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const sql = yield* SqlClient.SqlClient;
   const blobs = yield* BlobStore.BlobStore;
 
@@ -170,7 +170,7 @@ const make = Effect.gen(function* () {
         input.type === "file"
           ? attachmentFileExtension(input.name)
           : IMAGE_ATTACHMENT_EXTENSIONS[input.mimeType];
-      const id = `${yield* crypto.randomUUIDv4().pipe(Effect.orDie)}.${extension}`;
+      const id = `${yield* random.uuidV4()}.${extension}`;
       const blobKey = yield* blobs.store(body, input.sizeBytes).pipe(
         // The body's own failures are of any type, so the mismatch is told apart by its schema.
         Effect.catchIf(Schema.is(BlobStore.SizeMismatch), ({ received }) =>

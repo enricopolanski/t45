@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { Refused, type User } from "@t45/contracts/models/User";
@@ -199,7 +200,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("Sign-in", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("Sign-in", (it) => {
     const identity: ValidatedIdentity = {
       subject: "user_123",
       email: "user@example.test",
@@ -356,7 +357,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("Sessions", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("Sessions", (it) => {
     const insertUser = (id: string, state: "active" | "pending") =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -483,7 +484,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("Membership and profiles", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("Membership and profiles", (it) => {
     const createdAt = DateTime.makeUnsafe("2026-09-21T12:00:00.000Z");
     const adminId = "user_admin";
     const secondAdminId = "user_second_admin";
@@ -974,7 +975,7 @@ describe("UserService", () => {
           },
           ({ dispose }) => Effect.promise(dispose),
         );
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
 
     it.effect("exchanges an identity token for a browser session cookie", () =>
       withRoutes(async ({ signIn }) => {
@@ -1064,7 +1065,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("User RPC", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("User RPC", (it) => {
     const layerSessions = Layer.effect(UserService, UserService.make).pipe(
       Layer.provide(
         Layer.succeed(Authentication.IdentityTokenValidator, {

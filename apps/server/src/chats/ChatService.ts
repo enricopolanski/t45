@@ -27,7 +27,7 @@ import {
 } from "@t45/contracts/resources/Chats";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -146,7 +146,7 @@ const readBytes = (message: ChatMessage) =>
 
 const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
   const repository = yield* ChatRepository.ChatRepository;
@@ -488,10 +488,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         readonly uploader?: string | null;
       },
     ) {
-      const chatId = ChatId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie));
+      const chatId = ChatId.make(yield* random.uuidV4());
       yield* post({
         chatId,
-        inputId: InputId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie)),
+        inputId: InputId.make(yield* random.uuidV4()),
         from: uploader,
         input,
         start: { agentId, title, origin: { kind: "automation", chatId, trigger } },

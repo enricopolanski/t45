@@ -3,6 +3,7 @@ import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -23,7 +24,8 @@ import * as BlobStore from "./attachments/BlobStore.ts";
 import * as BuiltIns from "./BuiltIns.ts";
 import * as ServerConfig from "./config.ts";
 import * as HttpServer from "./http.ts";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as BenchmarkInstance from "./benchmarks/BenchmarkInstance.ts";
@@ -61,17 +63,21 @@ const benchmarkInstances = new Map<string, BenchmarkInstance.Handler>();
 const Benchmarks = Layer.effect(
   BenchmarkSandbox,
   Effect.gen(function* () {
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const context = yield* Effect.context<
-      Crypto.Crypto | FileSystem.FileSystem | Path.Path | HttpClient.HttpClient
+      | SecureRandom.SecureRandom
+      | Digest.Digest
+      | FileSystem.FileSystem
+      | Path.Path
+      | HttpClient.HttpClient
     >();
     return BenchmarkSandbox.of({
       wakeWhileRunning: Effect.void,
       execute: (job) =>
         Effect.gen(function* () {
-          const id = `${BenchmarkInstance.INSTANCE_PREFIX}${yield* crypto.randomUUIDv4().pipe(Effect.orDie)}`;
+          const id = `${BenchmarkInstance.INSTANCE_PREFIX}${yield* random.uuidV4()}`;
           const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t45-benchmark-" });
           return yield* BenchmarkInstance.execute(
             job,
@@ -182,7 +188,7 @@ const Server = Layer.unwrap(
       Layer.provide(Layer.succeed(References.MinimumLogLevel, logLevel)),
       Layer.provide(Layer.succeed(HttpRouter.RouterConfig, { maxParamLength: 512 })),
       Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
       Layer.provide(ServerConfig.layer),
     );
   }),
