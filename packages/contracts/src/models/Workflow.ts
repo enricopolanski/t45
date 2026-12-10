@@ -364,6 +364,9 @@ const CriterionAssessment = Schema.Struct({
 
 const RecordComparison = Schema.Struct({
   sourceRecordKey: TrimmedNonEmptyString,
+  /** The page most of the evidence comes from; an assessment's own sourceUrl overrides it. */
+  sourceUrl: CriterionAssessment.fields.sourceUrl,
+  /** The criteria with evidence; a criterion left out has none and shows as not assessed. */
   assessments: Schema.Array(CriterionAssessment),
 });
 
@@ -961,8 +964,6 @@ export const getComparisonRefusal = (
   const ids = comparison.assessments.map((item) => item.criterionId);
   if (!hasDistinctIds(ids) || ids.some((id) => !source.criteria.some((row) => row.id === id)))
     return "Use each criterion id from the selected source at most once.";
-  if (ids.length !== source.criteria.length)
-    return "Assess every criterion from the selected source. Use missing with a reason for unavailable evidence.";
   if (comparison.assessments.some((item) => item.status !== "missing" && !item.value))
     return "Provide the candidate value and its evidence for each assessed criterion.";
   return null;
