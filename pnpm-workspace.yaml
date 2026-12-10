@@ -32,11 +32,11 @@ catalog:
   "@effect/tsgo": 0.41.0
   "@effect/vitest": 4.0.6
   "@legendapp/list": 3.3.5
-  "@opencode/client": 2.1.4
-  "@opencode/plugin": 2.1.4
-  "@opencode/protocol": 2.1.4
-  "@opencode/schema": 2.1.4
-  "@opencode/sdk": 2.1.4
+  "@opencode/client": 2.5.1
+  "@opencode/plugin": 2.5.1
+  "@opencode/protocol": 2.5.1
+  "@opencode/schema": 2.5.1
+  "@opencode/sdk": 2.5.1
   "@tailwindcss/node": 4.3.3
   "@tailwindcss/oxide": 4.3.3
   "@tailwindcss/vite": 4.3.3
@@ -63,6 +63,19 @@ minimumReleaseAgeExclude:
   - cn@0.3.2
   - "react@19.3.0"
   - "react-dom@19.3.0"
+  - "@opencode/ai@2.5.1"
+  - "@opencode/client@2.5.1"
+  - "@opencode/codemode@2.5.1"
+  - "@opencode/core@2.5.1"
+  - "@opencode/plugin-browser@2.5.1"
+  - "@opencode/plugin@2.5.1"
+  - "@opencode/protocol@2.5.1"
+  - "@opencode/schema@2.5.1"
+  - "@opencode/sdk@2.5.1"
+  - "@opencode/server@2.5.1"
+  - "@opencode/simulation@2.5.1"
+  - "@opencode/util@2.5.1"
+  - psychoscript@0.16.0
 
 overrides:
   # Keep jsdom's optional peer consistent so Vite+ has one test-runner instance.
