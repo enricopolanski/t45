@@ -84,17 +84,34 @@ const toRun = <Row extends typeof AutomatedRow.Type>({
   chatStatus,
   ...run
 }: Row) => ({ ...run, chatId, trigger, status: runStatusOf(chatStatus) });
-const sumMessages = (path: string) =>
-  `COALESCE(SUM((m.json::jsonb #>> '{${path.split(".").join(",")}}')::double precision), 0)`;
 /**
  * What a chat used, summed over its messages: a session's own total comes only once its execution
  * finishes, so a stopped run would show none.
  */
-const USAGE = `(SELECT jsonb_build_object('cost', ${sumMessages("cost")}, 'tokens', jsonb_build_object(
-  'input', ${sumMessages("tokens.input")}, 'output', ${sumMessages("tokens.output")},
-  'reasoning', ${sumMessages("tokens.reasoning")}, 'cache', jsonb_build_object(
-    'read', ${sumMessages("tokens.cache.read")}, 'write', ${sumMessages("tokens.cache.write")})))
+const USAGE = `(SELECT jsonb_build_object(
+  'cost', COALESCE(SUM(m.cost), 0),
+  'tokens', jsonb_build_object(
+    'input', COALESCE(SUM(m.tokens_input), 0),
+    'output', COALESCE(SUM(m.tokens_output), 0),
+    'reasoning', COALESCE(SUM(m.tokens_reasoning), 0),
+    'cache', jsonb_build_object(
+      'read', COALESCE(SUM(m.tokens_cache_read), 0),
+      'write', COALESCE(SUM(m.tokens_cache_write), 0))))
   FROM chat_messages m WHERE m.chat_id = c.id)`;
+
+const usageOf = (message: SessionMessage.Info) => {
+  if (message.type !== "assistant") {
+    return { cost: 0, input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
+  }
+  return {
+    cost: message.cost ?? 0,
+    input: message.tokens?.input ?? 0,
+    output: message.tokens?.output ?? 0,
+    reasoning: message.tokens?.reasoning ?? 0,
+    cacheRead: message.tokens?.cache.read ?? 0,
+    cacheWrite: message.tokens?.cache.write ?? 0,
+  };
+};
 
 const makeOrigins = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -136,6 +153,16 @@ const makeOrigins = Effect.gen(function* () {
           JOIN chats c ON c.id = o.chat_id
           WHERE o.owner_user_id = ${ownerUserId} AND o.step_id = ${stepId}
           ORDER BY c.created_at DESC, c.id DESC`.pipe(Effect.orDie),
+    /** The ticket's steps that currently have a running automation chat. */
+    runningStepIds: (ticketId: string) =>
+      sql<{ readonly stepId: string }>`SELECT DISTINCT (o.trigger ->> 'stepId') AS "stepId"
+        FROM chat_origins o JOIN chats c ON c.id = o.chat_id
+        WHERE o.trigger IS NOT NULL AND c.status = 'running'
+          AND (o.trigger ->> 'ticketId') = ${ticketId}
+          AND (o.trigger ->> 'stepId') IS NOT NULL`.pipe(
+        Effect.map((rows) => new Set(rows.map((row) => row.stepId))),
+        Effect.orDie,
+      ),
     /** A step's automation runs, oldest first, with what each used and the report it wrote. */
     listByTrigger: (reference: { readonly ticketId: string; readonly stepId: string }) =>
       sql`SELECT ${runColumns}, ${sql.literal(USAGE)} AS usage,
@@ -296,7 +323,7 @@ const make = Effect.gen(function* () {
       ),
     origins,
     measurement: (chatId: ChatId) =>
-      sql<{ readonly cost: number }>`SELECT ${sql.literal(sumMessages("cost"))} AS cost
+      sql<{ readonly cost: number }>`SELECT COALESCE(SUM(m.cost), 0) AS cost
         FROM chat_messages m WHERE m.chat_id = ${chatId}`.pipe(
         Effect.map(([row]) => row?.cost ?? 0),
         Effect.orDie,
@@ -459,14 +486,24 @@ const make = Effect.gen(function* () {
               WHERE id = ${chatId} AND deleted_at IS NULL`;
             const isRunning = chat?.status === "running";
             for (const message of messages) {
+              const usage = usageOf(message);
               const changed = yield* sql<{ readonly id: string }>`INSERT INTO chat_messages
-                  (chat_id, session_id, message_id, ordinal, json, is_live)
+                  (chat_id, session_id, message_id, ordinal, json, is_live,
+                    cost, tokens_input, tokens_output, tokens_reasoning,
+                    tokens_cache_read, tokens_cache_write)
                 VALUES (${chatId}, ${sessionId}, ${message.id},
                   (SELECT COALESCE(MAX(ordinal) + 1, 0) FROM chat_messages
                     WHERE chat_id = ${chatId} AND session_id = ${sessionId}),
-                  ${encodeMessage(message)}, ${isRunning && !isSettled(message) ? 1 : 0})
+                  ${encodeMessage(message)}, ${isRunning && !isSettled(message) ? 1 : 0},
+                  ${usage.cost}, ${usage.input}, ${usage.output}, ${usage.reasoning},
+                  ${usage.cacheRead}, ${usage.cacheWrite})
                 ON CONFLICT (chat_id, session_id, message_id) DO UPDATE SET
-                  json = excluded.json, is_live = excluded.is_live
+                  json = excluded.json, is_live = excluded.is_live,
+                  cost = excluded.cost, tokens_input = excluded.tokens_input,
+                  tokens_output = excluded.tokens_output,
+                  tokens_reasoning = excluded.tokens_reasoning,
+                  tokens_cache_read = excluded.tokens_cache_read,
+                  tokens_cache_write = excluded.tokens_cache_write
                   WHERE chat_messages.json IS DISTINCT FROM excluded.json
                 RETURNING message_id AS id`;
               if (changed.length > 0) written.push(message.id);

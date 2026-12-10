@@ -117,9 +117,9 @@ const make = Effect.gen(function* () {
       sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
     get: (id: string) => read(sql`t.id = ${id}`).pipe(first),
     getByStepId: (stepId: string) =>
-      read(
-        sql`EXISTS (SELECT 1 FROM jsonb_array_elements(t.steps::jsonb) s WHERE (s ->> 'id') = ${stepId})`,
-      ).pipe(first),
+      sql`SELECT ${sql.literal(COLUMNS)} FROM ticket_steps ts
+          JOIN tickets t ON t.id = ts.ticket_id
+        WHERE ts.step_id = ${stepId}`.pipe(Effect.flatMap(decodeRows), Effect.orDie, first),
     /** The project's tickets whose title holds `query`, newest first. */
     listForProject: (projectId: string, query: string) =>
       read(
@@ -132,8 +132,8 @@ const make = Effect.gen(function* () {
       ),
     listOpenInvolving: (id: string) =>
       read(
-        sql`${sql.literal(IS_OPEN)} AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.steps::jsonb) s
-            WHERE (s ->> 'assignee') = ${id})
+        sql`${sql.literal(IS_OPEN)} AND EXISTS (SELECT 1 FROM ticket_steps ts
+            WHERE ts.ticket_id = t.id AND ts.assignee = ${id})
           ORDER BY t.created_at, t.id`,
       ),
     insert: (ticket: Ticket) =>

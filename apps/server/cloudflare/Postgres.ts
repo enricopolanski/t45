@@ -16,7 +16,7 @@ export const layer = (hyperdrive: Hyperdrive, schema?: string) =>
   Postgres.layerFromUrl(Redacted.make(hyperdrive.connectionString), {
     ...HYPERDRIVE_OPTIONS,
     schema,
-    maxConnections: 5,
+    maxConnections: 15,
   });
 
 /** Disposable PostgreSQL schema for an isolated benchmark attempt. */

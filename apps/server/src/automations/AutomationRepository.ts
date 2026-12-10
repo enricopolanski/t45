@@ -99,6 +99,15 @@ const make = Effect.gen(function* () {
             Effect.flatMap(decodeAutomations),
             Effect.orDie,
           ),
+    /** The non-archived subset of `ids`. */
+    listLiveIds: (ids: ReadonlyArray<AutomationId>) =>
+      ids.length === 0
+        ? Effect.succeed([] as ReadonlyArray<AutomationId>)
+        : sql<{ readonly id: AutomationId }>`SELECT id FROM automations
+            WHERE is_archived = 0 AND ${inJsonList(sql, "id", ids)}`.pipe(
+            Effect.map((rows) => rows.map((row) => row.id)),
+            Effect.orDie,
+          ),
     /** The agent's automations, without the archived ones. */
     listForAgent: (agentId: string) =>
       sql`SELECT ${columns} FROM automations WHERE agent_id = ${agentId} AND is_archived = 0`.pipe(

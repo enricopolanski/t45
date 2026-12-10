@@ -219,9 +219,11 @@ const make = Effect.gen(function* () {
     upload,
 
     forIds: (ids) =>
-      select(inJsonList(sql, "id", ids)).pipe(
-        Effect.map((found) => ids.flatMap((id) => found.filter((file) => file.id === id))),
-      ),
+      ids.length === 0
+        ? Effect.succeed([])
+        : select(inJsonList(sql, "id", ids)).pipe(
+            Effect.map((found) => ids.flatMap((id) => found.filter((file) => file.id === id))),
+          ),
 
     forStep: (stepId) => select(sql`step_id = ${stepId} ORDER BY created_at, id`),
 

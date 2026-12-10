@@ -6,12 +6,16 @@ import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 
 import Migration0001 from "./Migrations/001_Initial.ts";
+import Migration0002 from "./Migrations/002_PerformanceIndexes.ts";
 
 /**
  * Append only. The migrator skips every id up to the highest a database has recorded, so a
  * listed migration is never edited, renumbered or removed: change the schema with the next one.
  */
-const migrations = [[1, "Initial", Migration0001]] as const;
+const migrations = [
+  [1, "Initial", Migration0001],
+  [2, "PerformanceIndexes", Migration0002],
+] as const;
 
 const migrate = Migrator.make({});
 
