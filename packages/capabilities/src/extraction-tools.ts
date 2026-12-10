@@ -28,11 +28,18 @@ const Citation = Schema.Struct({
   page: Schema.Int.check(Schema.isGreaterThan(0)),
   value: TrimmedNonEmptyString,
 });
+/** A sentence for the step's comment, which people read in their language. */
+const Sentence = Schema.Struct({
+  en: TrimmedNonEmptyString,
+  de: TrimmedNonEmptyString,
+  it: TrimmedNonEmptyString,
+}).annotate({ description: "The same sentence in English, German and Italian." });
+type Language = keyof typeof Sentence.Type;
 const Discrepancy = Schema.Struct({
   field: TrimmedNonEmptyString,
   first: Citation,
   second: Citation,
-  question: TrimmedNonEmptyString,
+  question: Sentence,
 });
 const Article = Schema.Struct({
   sourceId: TrimmedNonEmptyString,
@@ -63,11 +70,11 @@ const Batch = Schema.Struct({
       Schema.Struct({
         sourceId: TrimmedNonEmptyString,
         title: TrimmedNonEmptyString,
-        reason: TrimmedNonEmptyString,
+        reason: Sentence,
       }),
     ).annotate({
       description:
-        "The articles the instructions leave out of the analysis, each with why, in the instructions' language. They are not saved; a comment on the step lists them.",
+        "The articles the instructions leave out of the analysis, each with why. They are not saved; a comment on the step lists them.",
     }),
   ),
 });
@@ -310,6 +317,7 @@ const flatten = (
 const discrepancyComment = (
   records: ReadonlyArray<Pick<typeof Article.Type, "sourceId" | "discrepancies">>,
   files: StepView["files"],
+  language: Language,
 ) => {
   const filenames = new Set(files.map(({ name }) => name));
   const blocks = records.flatMap(({ sourceId, discrepancies }) =>
@@ -328,7 +336,7 @@ const discrepancyComment = (
         `**${sourceId} · ${field}**`,
         ...[first, second].map(({ file, page, value }) => `- ${file} (${page}) — ${value}`),
         "",
-        question,
+        question[language],
       ].join("\n");
     }),
   );
@@ -336,10 +344,16 @@ const discrepancyComment = (
 };
 
 /** The articles left out, one line each, for a comment on the step. */
-const skippedComment = (skipped: NonNullable<typeof Batch.Type.skipped>) =>
+const skippedComment = (skipped: NonNullable<typeof Batch.Type.skipped>, language: Language) =>
   skipped
-    .map(({ sourceId, title, reason }) => `- **${sourceId}** · ${title}: ${reason}`)
+    .map(({ sourceId, title, reason }) => `- **${sourceId}** · ${title}: ${reason[language]}`)
     .join("\n");
+
+/** A comment in English with its German and Italian translations, or null when it says nothing. */
+const translated = (write: (language: Language) => string) => {
+  const body = write("en");
+  return body === "" ? null : { body, translations: { de: write("de"), it: write("it") } };
+};
 
 const saveRecords = async ({ recordsFieldId, groups, skipped = [] }: typeof Batch.Type) => {
   const records = groups.flatMap(({ sharedValues, sharedReview, articles }) =>
@@ -372,7 +386,7 @@ const saveRecords = async ({ recordsFieldId, groups, skipped = [] }: typeof Batc
   const group = view.fields.find(({ key }) => key === review?.groupFieldId);
   const keys = records.map(({ sourceId }) => `analysis-${view.ticket.id}-${sourceId}`);
   if (new Set(keys).size !== keys.length) return refuse("Give each article identifier once.");
-  const comment = discrepancyComment(records, view.files);
+  const comment = translated((language) => discrepancyComment(records, view.files, language));
 
   const existing = new Map(target.records.map((record) => [record.key, record]));
   const reviewRows = group === undefined ? [] : [...rowIds(view.step.values[group.key])];
@@ -502,11 +516,10 @@ const saveRecords = async ({ recordsFieldId, groups, skipped = [] }: typeof Batc
         await set(`${group.key}.${entry.rowId}.${fieldKey}`, value);
     }
   }
-  const leftOut = skippedComment(skipped);
-  if (leftOut !== "" && !view.comments.some(({ body }) => body === leftOut))
-    await request("workflows.commentOnStep", { ...step, body: leftOut });
-  if (comment !== "" && !view.comments.some(({ body }) => body === comment))
-    await request("workflows.commentOnStep", { ...step, body: comment });
+  for (const posted of [translated((language) => skippedComment(skipped, language)), comment]) {
+    if (posted !== null && !view.comments.some(({ body }) => body === posted.body))
+      await request("workflows.commentOnStep", { ...step, ...posted });
+  }
   await NodeFSP.mkdir(".t45-document-pages", { recursive: true });
   await NodeFSP.writeFile(".t45-document-pages/saved", "");
   return `Saved ${keys.length} articles${skipped.length > 0 ? `, left out ${skipped.length}` : ""}. Extraction is complete.`;
