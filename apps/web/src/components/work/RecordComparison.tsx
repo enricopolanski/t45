@@ -390,9 +390,7 @@ export function RecordComparison({
       hasMarkdownTable(right, record.values[field.id])
     );
   });
-  const criteria = confirmed
-    ? rankCriteria(confirmed, comparison?.assessments ?? [], currentValues)
-    : [];
+  const criteria = confirmed ? rankCriteria(confirmed, comparison, currentValues) : [];
   const equalCount = criteria.filter(({ status }) => status === "equal").length;
   const sourceLabel = source?.label ?? t("Step input");
   return (
