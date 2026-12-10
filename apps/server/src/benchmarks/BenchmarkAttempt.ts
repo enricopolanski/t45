@@ -626,7 +626,7 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
     },
     ...(outcome === undefined ? {} : { outcome }),
     ...(yield* readSavedRecords(job)),
-    ...(failure === RUNNER_LOST_REPORT ? { isRunnerLost: true } : {}),
+    ...(failure?.startsWith(RUNNER_LOST_REPORT) === true ? { isRunnerLost: true } : {}),
     checks:
       failure === null
         ? yield* Effect.forEach(example.checks, (check) =>
@@ -734,7 +734,9 @@ const runAutomation = Effect.fnUntraced(function* (
       failure,
       ...(failing === undefined ? {} : { rootSessionId: failing.chat.rootId }),
     },
-    ...(unfinished?.run.latestReport?.message === RUNNER_LOST_REPORT ? { isRunnerLost: true } : {}),
+    ...(unfinished?.run.latestReport?.message.startsWith(RUNNER_LOST_REPORT) === true
+      ? { isRunnerLost: true }
+      : {}),
     phases: runs.map(({ run, phase, chat }, index) => ({
       phase,
       agentId: run.agentId,
