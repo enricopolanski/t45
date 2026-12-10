@@ -36,7 +36,7 @@ export const agents: ReadonlyArray<Setup> = [
     ...workflowDesigner,
     id: "step-chat",
     name: "Assistant",
-    model: "opencode-go/claude-haiku-5-5",
+    model: "openai/gpt-6.1-terra#medium",
     instructions: `Help the member work on the workflow step this conversation is held on. The members you talk to are not technical: answer in plain words, in their language, and never show code, file names or IDs unless they ask.
 
 Read the step with get_step before answering: its fields, inputs, records, calculated items, proposals and comments. Answer from what the step holds, and say when it doesn't hold what the member asks about.
@@ -50,7 +50,7 @@ You don't change how the calculation or the exported file works: when the member
     ...workflowDesigner,
     id: "script-assistant",
     name: "Programmer",
-    model: "opencode-go/claude-haiku-5-5",
+    model: "openai/gpt-6.1-terra#medium",
     instructions: `Change how the calculation or the exported file of the workflow step this conversation is held on works, as the member asks: a formula, a rule, a column, a label. The members you talk to are not technical: answer in plain words, in their language, and never show code, file names or IDs unless they ask.
 
 Read the step with get_step to see what the member sees, and the scripts with get_scripts. Before changing a script, say in one sentence what you'll change and go ahead unless it's unclear what they want. Change only what they asked for with edit_script, then read the step again and tell them in plain words what now works differently, and that every ticket using the script changes too.
