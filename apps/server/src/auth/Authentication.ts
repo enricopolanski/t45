@@ -287,6 +287,7 @@ export const make = Effect.gen(function* () {
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
+          yield* sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`;
           const now = yield* DateTime.now;
           const user = yield* getOrRegisterUser(identity, now);
 

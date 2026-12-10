@@ -5,13 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
 
-const Row = Schema.Struct({
-  ...Notification.fields,
-  isRead: Schema.BooleanFromBit,
-}).pipe(Schema.decodeTo(Schema.toType(Notification)));
-const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Row));
-const encodeRow = Schema.encodeEffect(Row);
+const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Notification));
+const encodeRow = Schema.encodeEffect(Notification);
 
 const COLUMNS = `id, kind, step_id AS "stepId", project_id AS "projectId",
   read_at IS NOT NULL AS "isRead", created_at AS "createdAt"`;
@@ -41,10 +38,11 @@ export const layer = Layer.effect(
   NotificationRepository,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const read = (where: string, params: ReadonlyArray<string | number>) =>
-      sql
-        .unsafe(`SELECT ${COLUMNS} FROM workflow_notifications WHERE ${where}`, [...params])
-        .pipe(Effect.flatMap(decodeRows), Effect.orDie);
+    const read = (where: Fragment) =>
+      sql`SELECT ${sql.literal(COLUMNS)} FROM workflow_notifications WHERE ${where}`.pipe(
+        Effect.flatMap(decodeRows),
+        Effect.orDie,
+      );
 
     return NotificationRepository.of({
       insert: (userId, notification) =>
@@ -56,13 +54,13 @@ export const layer = Layer.effect(
               ${row.stepId}, ${row.createdAt})`;
         }).pipe(Effect.orDie),
       list: (userId, limit) =>
-        read("user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?", [userId, limit]),
+        read(sql`user_id = ${userId} ORDER BY created_at DESC, seq DESC LIMIT ${limit}`),
       get: (id, userId) =>
-        read("id = ? AND user_id = ?", [id, userId]).pipe(
+        read(sql`id = ${id} AND user_id = ${userId}`).pipe(
           Effect.map(([notification]) => notification ?? null),
         ),
       unreadCount: (userId) =>
-        sql<{ readonly count: number }>`SELECT COUNT(*) AS count FROM workflow_notifications
+        sql<{ readonly count: number }>`SELECT COUNT(*)::int AS count FROM workflow_notifications
           WHERE user_id = ${userId} AND read_at IS NULL`.pipe(
           Effect.map((rows) => rows[0]?.count ?? 0),
           Effect.orDie,

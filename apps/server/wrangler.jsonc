@@ -25,6 +25,13 @@
     { "binding": "FILES", "bucket_name": "t45-files" },
   ],
   "durable_objects": { "bindings": [{ "name": "INSTANCE", "class_name": "Instance" }] },
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "00000000000000000000000000000000",
+      "localConnectionString": "postgres://t45:t45@127.0.0.1:5432/t45",
+    },
+  ],
   "exports": { "Instance": { "type": "durable-object", "storage": "sqlite" } },
   "observability": { "enabled": true },
 }

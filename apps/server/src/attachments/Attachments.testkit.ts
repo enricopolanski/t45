@@ -10,7 +10,7 @@ import * as Schema from "effect/Schema";
 
 import * as ChatRepository from "../chats/ChatRepository.ts";
 import * as ServerConfig from "../config.ts";
-import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Postgres from "../persistence/Postgres.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
 import * as WorkflowRepository from "../workflows/WorkflowRepository.ts";
 import * as ProjectRepository from "../workflows/ProjectRepository.ts";
@@ -25,7 +25,7 @@ export const layer = Layer.mergeAll(
   ProjectRepository.layer,
   TicketRepository.layer,
 ).pipe(
-  Layer.provideMerge(Sqlite.testLayer),
+  Layer.provideMerge(Postgres.testLayer),
   Layer.provideMerge(BlobStore.layer),
   Layer.provideMerge(ServerConfig.testLayer("t3-attachments-")),
   Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),

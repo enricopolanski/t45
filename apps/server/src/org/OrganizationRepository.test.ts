@@ -3,7 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as PostgresPersistence from "../persistence/Postgres.ts";
 import * as OrganizationRepository from "./OrganizationRepository.ts";
 
 it.effect("starts with an unnamed organization and keeps its rename", () =>
@@ -21,7 +21,7 @@ it.effect("starts with an unnamed organization and keeps its rename", () =>
     assert.deepStrictEqual(yield* organizations.get, renamed);
   }).pipe(
     Effect.provide(
-      OrganizationRepository.layer.pipe(Layer.provideMerge(SqlitePersistence.testLayer)),
+      OrganizationRepository.layer.pipe(Layer.provideMerge(PostgresPersistence.testLayer)),
     ),
   ),
 );

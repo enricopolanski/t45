@@ -28,7 +28,9 @@ const make = Effect.gen(function* () {
   const users = yield* UserRepository;
 
   const transaction = <A, E>(effect: Effect.Effect<A, E>) =>
-    sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
+    sql
+      .withTransaction(Effect.andThen(sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`, effect))
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
 
   const refuse = (reason: Refused["reason"] | null) =>
     reason === null ? Effect.void : Effect.fail(new Refused({ reason }));

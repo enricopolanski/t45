@@ -28,7 +28,8 @@ import { BenchmarkSandbox, type SandboxJob } from "../src/benchmarks/BenchmarkSa
 import * as Export from "./Export.ts";
 import * as Files from "./Files.ts";
 import * as Import from "./Import.ts";
-import * as Sqlite from "./Sqlite.ts";
+import * as Postgres from "./Postgres.ts";
+import { schemaNameFor } from "../src/persistence/Postgres.ts";
 
 /** Names the object of a development instance, chosen by `x-instance-id` as on Node. */
 export const DEV_INSTANCE_PREFIX = "instance:";
@@ -132,9 +133,12 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
     const scope = yield* Scope.make();
     const builtIns: { etag?: string } = {};
     const name = state.id.name ?? env.T45_INSTANCE;
+    const schema = name.startsWith(DEV_INSTANCE_PREFIX)
+      ? schemaNameFor("t45_inst", name.slice(DEV_INSTANCE_PREFIX.length))
+      : undefined;
     const services = yield* Layer.buildWithScope(
       Instance.Dependencies.pipe(
-        Layer.provideMerge(Sqlite.layer(state.storage)),
+        Layer.provideMerge(Postgres.layer(env.HYPERDRIVE, schema)),
         Layer.provideMerge(restarts(state)),
         Layer.provide(
           Layer.mergeAll(
@@ -237,7 +241,11 @@ export class InstanceObject extends DurableObject<Env> {
       throw new Error("Benchmark attempts require a disposable instance.");
     try {
       return await Effect.runPromise(
-        BenchmarkInstance.execute(job, Sqlite.layer(this.ctx.storage), () => Effect.void).pipe(
+        BenchmarkInstance.execute(
+          job,
+          Postgres.layerDisposable(this.env.HYPERDRIVE),
+          () => Effect.void,
+        ).pipe(
           Effect.provide(
             Layer.mergeAll(
               FetchHttpClient.layer,

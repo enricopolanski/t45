@@ -37,7 +37,7 @@ import * as CollectionRepository from "../collections/CollectionRepository.ts";
 import * as CollectionService from "../collections/CollectionService.ts";
 import * as ServerConfig from "../config.ts";
 import * as CommandLogRepository from "../persistence/CommandLogRepository.ts";
-import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Postgres from "../persistence/Postgres.ts";
 import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
 import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
@@ -99,7 +99,7 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       CollectionRepository.layer,
       CollectionRecordRepository.layer,
     ).pipe(
-      Layer.provideMerge(Sqlite.testLayer),
+      Layer.provideMerge(Postgres.testLayer),
       Layer.provideMerge(ChatDisks.layerDirectory),
       Layer.provideMerge(BlobStore.layer),
       Layer.provideMerge(Restarts.layerNode),

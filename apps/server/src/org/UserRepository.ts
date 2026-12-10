@@ -9,11 +9,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
 
 import { avatarJson, setAvatar } from "./avatars.ts";
 
-const Row = Schema.Struct({ ...User.fields, avatar: Schema.fromJsonString(User.fields.avatar) });
-const decodeUsers = Schema.decodeUnknownEffect(Schema.Array(Row));
+const decodeUsers = Schema.decodeUnknownEffect(Schema.Array(User));
 const encodeUser = Schema.encodeEffect(User);
 const encodeCreatedAt = Schema.encodeSync(User.fields.createdAt);
 
@@ -51,29 +51,35 @@ export const layer = Layer.effect(
   UserRepository,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const select = (where: string, params: ReadonlyArray<string>) =>
-      sql
-        .unsafe(`SELECT ${COLUMNS} FROM users WHERE ${where} ORDER BY created_at, id`, [...params])
-        .pipe(Effect.flatMap(decodeUsers), Effect.orDie);
+    const select = (where: Fragment) =>
+      sql`SELECT ${sql.literal(COLUMNS)} FROM users WHERE ${where} ORDER BY created_at, id`.pipe(
+        Effect.flatMap(decodeUsers),
+        Effect.orDie,
+      );
 
     return UserRepository.of({
-      list: select("1 = 1", []),
-      get: (userId) => select("id = ?", [userId]).pipe(Effect.map(([user]) => user ?? null)),
+      list: select(sql`1 = 1`),
+      get: (userId) => select(sql`id = ${userId}`).pipe(Effect.map(([user]) => user ?? null)),
       register: (identity) => {
         const at = encodeCreatedAt(identity.createdAt);
-        return sql`
-          INSERT INTO users (id, role, state, email, display_name, created_at,
-            updated_at)
-          SELECT ${identity.id},
-            CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'member' ELSE 'admin' END,
-            CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'pending' ELSE 'active' END,
-            ${identity.email}, ${identity.displayName}, ${at}, ${at}
-          RETURNING ${sql.unsafe(COLUMNS)}
-        `.pipe(
-          Effect.flatMap(decodeUsers),
-          Effect.flatMap(([user]) => Effect.fromNullishOr(user)),
-          Effect.orDie,
-        );
+        return sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`;
+              const rows = yield* sql`
+                INSERT INTO users (id, role, state, email, display_name, created_at,
+                  updated_at)
+                SELECT ${identity.id},
+                  CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'member' ELSE 'admin' END,
+                  CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'pending' ELSE 'active' END,
+                  ${identity.email}, ${identity.displayName}, ${at}, ${at}
+                RETURNING ${sql.unsafe(COLUMNS)}
+              `;
+              const [user] = yield* decodeUsers(rows);
+              return yield* Effect.fromNullishOr(user);
+            }),
+          )
+          .pipe(Effect.orDie);
       },
       update: (user, upload = null) =>
         Effect.gen(function* () {

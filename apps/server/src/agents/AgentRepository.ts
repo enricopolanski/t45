@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
-const decodeAgents = Schema.decodeUnknownEffect(Schema.Array(Schema.fromJsonString(Agent)));
+const decodeAgents = Schema.decodeUnknownEffect(Schema.Array(Agent));
 const encodeAgent = Schema.encodeEffect(
   Schema.Struct({
     ...Agent.fields,
@@ -37,29 +37,29 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const read = (where: Fragment) =>
-      sql<{ readonly agent: string }>`SELECT json_object(
+      sql<{ readonly agent: unknown }>`SELECT jsonb_build_object(
           'id', id, 'name', name, 'instructions', instructions, 'model', model,
           'fallbackModel', fallback_model, 'lastResortModel', last_resort_model,
-          'files', json(files),
-          'skills', json((SELECT json_group_array(skill_id) FROM agent_skills
-            WHERE agent_id = agents.id)),
-          'capabilities', json((SELECT json_group_array(capability_id) FROM agent_capabilities
-            WHERE agent_id = agents.id)),
-          'permissions', json_object('network', network),
-          'isConversational', json(CASE WHEN is_conversational THEN 'true' ELSE 'false' END),
-          'hasSummarizer', json(CASE WHEN has_summarizer THEN 'true' ELSE 'false' END),
-          'isContainerless', json(CASE WHEN is_containerless THEN 'true' ELSE 'false' END),
+          'files', files::jsonb,
+          'skills', COALESCE((SELECT jsonb_agg(skill_id) FROM agent_skills
+            WHERE agent_id = agents.id), '[]'::jsonb),
+          'capabilities', COALESCE((SELECT jsonb_agg(capability_id) FROM agent_capabilities
+            WHERE agent_id = agents.id), '[]'::jsonb),
+          'permissions', jsonb_build_object('network', network),
+          'isConversational', (is_conversational = 1),
+          'hasSummarizer', (has_summarizer = 1),
+          'isContainerless', (is_containerless = 1),
           'creatorUserId', creator_user_id,
-          'isPublished', json(CASE WHEN is_published THEN 'true' ELSE 'false' END),
+          'isPublished', (is_published = 1),
           'status', status, 'role', role, 'createdAt', created_at, 'updatedAt', updated_at) AS agent
-        FROM agents WHERE ${where} ORDER BY name COLLATE NOCASE`.pipe(
+        FROM agents WHERE ${where} ORDER BY LOWER(name), id`.pipe(
         Effect.flatMap((rows) => decodeAgents(rows.map((row) => row.agent))),
         Effect.orDie,
       );
     const requireNameFree = (agent: Pick<Agent, "id" | "name">) =>
       sql<{
         readonly id: string;
-      }>`SELECT id FROM agents WHERE name = ${agent.name} COLLATE NOCASE`.pipe(
+      }>`SELECT id FROM agents WHERE LOWER(name) = LOWER(${agent.name})`.pipe(
         Effect.flatMap((taken) =>
           taken.some((row) => row.id !== agent.id)
             ? new Refused({ reason: "name_taken" })

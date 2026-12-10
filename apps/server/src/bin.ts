@@ -34,17 +34,17 @@ import * as ChatDisks from "./chats/ChatDisks.ts";
 import * as Restarts from "./chats/Restarts.ts";
 import * as Schedules from "./automations/Schedules.ts";
 import * as Instance from "./Instance.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import * as PostgresPersistence from "./persistence/Postgres.ts";
 import * as OwnApi from "./runner/OwnApi.ts";
 
 /**
- * An instance keeps its database, chat disks and attachments in its data directory (attachments in
- * a bucket when one is configured), applies the built-ins file at every start, and answers relayed
- * agent requests over loopback.
+ * An instance keeps its database in PostgreSQL, chat disks and attachments in its data directory
+ * (attachments in a bucket when one is configured), applies the built-ins file at every start, and
+ * answers relayed agent requests over loopback.
  */
 const InstanceDependencies = Schedules.layerNodeChecks.pipe(
   Layer.provideMerge(Instance.Dependencies),
-  Layer.provideMerge(SqlitePersistence.layer),
+  Layer.provideMerge(PostgresPersistence.layer),
   // The benchmarks read whether a run found running at start continues, as chats do.
   Layer.provideMerge(Restarts.layerNode),
   Layer.provide(
@@ -64,8 +64,7 @@ const Benchmarks = Layer.effect(
   BenchmarkSandbox,
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
+    const databaseUrl = yield* ServerConfig.databaseUrl;
     const context = yield* Effect.context<
       | SecureRandom.SecureRandom
       | Digest.Digest
@@ -78,10 +77,9 @@ const Benchmarks = Layer.effect(
       execute: (job) =>
         Effect.gen(function* () {
           const id = `${BenchmarkInstance.INSTANCE_PREFIX}${yield* random.uuidV4()}`;
-          const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t45-benchmark-" });
           return yield* BenchmarkInstance.execute(
             job,
-            SqlitePersistence.layerFromPath(path.join(directory, "state.sqlite")),
+            PostgresPersistence.layerDisposable(databaseUrl, "t45_bench", 4),
             (handler) =>
               Effect.acquireRelease(
                 Effect.sync(() => benchmarkInstances.set(id, handler)),

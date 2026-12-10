@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import type { Scope } from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
 
 import { inJsonList } from "../persistence/JsonList.ts";
 
@@ -51,7 +52,7 @@ const COLUMNS = `t.id, t.project_id AS "projectId", t.workflow_version_id AS "wo
   t.title, t.description, t.status, t.creator_user_id AS "creatorUserId", t.steps,
   t.created_at AS "createdAt"`;
 
-const IS_OPEN = `json_extract(t.status, '$.type') = 'open'`;
+const IS_OPEN = `(t.status::jsonb ->> 'type') = 'open'`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -69,10 +70,11 @@ const make = Effect.gen(function* () {
         }
       }),
     );
-  const read = (where: string, params: ReadonlyArray<string>) =>
-    sql
-      .unsafe(`SELECT ${COLUMNS} FROM tickets t WHERE ${where}`, [...params])
-      .pipe(Effect.flatMap(decodeRows), Effect.orDie);
+  const read = (where: Fragment) =>
+    sql`SELECT ${sql.literal(COLUMNS)} FROM tickets t WHERE ${where}`.pipe(
+      Effect.flatMap(decodeRows),
+      Effect.orDie,
+    );
   const first = Effect.map(([ticket]: ReadonlyArray<Ticket>) => ticket ?? null);
 
   return {
@@ -113,26 +115,26 @@ const make = Effect.gen(function* () {
       ),
     transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
-    get: (id: string) => read("t.id = ?", [id]).pipe(first),
+    get: (id: string) => read(sql`t.id = ${id}`).pipe(first),
     getByStepId: (stepId: string) =>
-      read(`EXISTS (SELECT 1 FROM json_each(t.steps) s WHERE json_extract(s.value, '$.id') = ?)`, [
-        stepId,
-      ]).pipe(first),
+      read(
+        sql`EXISTS (SELECT 1 FROM jsonb_array_elements(t.steps::jsonb) s WHERE (s ->> 'id') = ${stepId})`,
+      ).pipe(first),
     /** The project's tickets whose title holds `query`, newest first. */
     listForProject: (projectId: string, query: string) =>
       read(
-        `t.project_id = ? AND instr(lower(t.title), lower(?)) > 0
+        sql`t.project_id = ${projectId} AND strpos(LOWER(t.title), LOWER(${query.trim()})) > 0
           ORDER BY t.created_at DESC, t.id DESC`,
-        [projectId, query.trim()],
       ),
     listOpen: (projectId: string) =>
-      read(`t.project_id = ? AND ${IS_OPEN} ORDER BY t.created_at, t.id`, [projectId]),
+      read(
+        sql`t.project_id = ${projectId} AND ${sql.literal(IS_OPEN)} ORDER BY t.created_at, t.id`,
+      ),
     listOpenInvolving: (id: string) =>
       read(
-        `${IS_OPEN} AND EXISTS (SELECT 1 FROM json_each(t.steps) s
-            WHERE json_extract(s.value, '$.assignee') = ?)
+        sql`${sql.literal(IS_OPEN)} AND EXISTS (SELECT 1 FROM jsonb_array_elements(t.steps::jsonb) s
+            WHERE (s ->> 'assignee') = ${id})
           ORDER BY t.created_at, t.id`,
-        [id],
       ),
     insert: (ticket: Ticket) =>
       Effect.gen(function* () {
@@ -154,7 +156,7 @@ const make = Effect.gen(function* () {
     comments: (stepId: string) =>
       sql<Record<string, unknown>>`SELECT id, author_id AS "author", body, translations,
             created_at AS "createdAt", step_id AS "stepId"
-          FROM workflow_comments WHERE step_id = ${stepId} ORDER BY created_at, rowid`.pipe(
+          FROM workflow_comments WHERE step_id = ${stepId} ORDER BY created_at, seq`.pipe(
         Effect.map((rows) =>
           rows.map(({ translations, ...row }) =>
             translations === null ? row : { ...row, translations },
@@ -168,13 +170,18 @@ const make = Effect.gen(function* () {
      * records field of its collection. Completed steps keep their own copy of the records.
      */
     countLinking: (collectionId: string, key: string) =>
-      sql<{ readonly count: number }>`SELECT count(*) AS count FROM tickets t
+      sql<{ readonly count: number }>`SELECT COUNT(*)::int AS count FROM tickets t
           JOIN workflow_versions v ON v.id = t.workflow_version_id
-        WHERE EXISTS (SELECT 1 FROM json_tree(v.steps) field WHERE field.type = 'object'
-            AND json_extract(field.value, '$.type') = 'records'
-            AND json_extract(field.value, '$.collectionId') = ${collectionId})
-          AND EXISTS (SELECT 1 FROM json_tree(t.steps) item WHERE item.atom = ${key}
-            AND typeof(item.key) = 'integer' AND item.path LIKE '$[%].values%')`.pipe(
+        WHERE jsonb_path_exists(
+            v.steps::jsonb,
+            '$.** ? (@.type == "records" && @.collectionId == $cid)',
+            jsonb_build_object('cid', ${collectionId}::text)
+          )
+          AND jsonb_path_exists(
+            t.steps::jsonb,
+            '$[*].values.** ? (@.type() == "array")[*] ? (@ == $key)',
+            jsonb_build_object('key', ${key}::text)
+          )`.pipe(
         Effect.map(([row]) => row!.count),
         Effect.orDie,
       ),
@@ -205,13 +212,13 @@ const make = Effect.gen(function* () {
               SELECT ${ticketId}, ${stepDefinitionId}, ${key}, ${at}, ${encoded}
               WHERE (${snapshot.sources.length + snapshot.results.length + (snapshot.groups?.length ?? 0) + Number(snapshot.review !== undefined)} > 0
                 OR EXISTS (SELECT 1 FROM last))
-                AND (SELECT snapshot FROM last) IS NOT ${encoded}`;
+                AND (SELECT snapshot FROM last) IS DISTINCT FROM ${encoded}`;
           }
         }).pipe(Effect.orDie),
       list: (ticketId: string, stepDefinitionId: string, key: string, limit = -1) =>
-        sql`SELECT id, recorded_at AS recordedAt, snapshot
+        sql`SELECT id, recorded_at AS "recordedAt", snapshot
           FROM step_result_versions WHERE ticket_id = ${ticketId} AND step_definition_id = ${stepDefinitionId}
-            AND result_key = ${key} ORDER BY id DESC LIMIT ${limit}`.pipe(
+            AND result_key = ${key} ORDER BY id DESC ${limit < 0 ? sql`` : sql`LIMIT ${limit}`}`.pipe(
           Effect.flatMap(decodeStepResultHistory),
           Effect.orDie,
         ),
@@ -229,10 +236,12 @@ const make = Effect.gen(function* () {
           yield* sql`DELETE FROM step_result_inputs
             WHERE ticket_id = ${ticketId} AND step_definition_id = ${stepDefinitionId}
             AND (collection_id, record_key) NOT IN
-              (SELECT value ->> 0, value ->> 1 FROM json_each(${keys}))`;
-          yield* sql`INSERT OR IGNORE INTO step_result_inputs
+              (SELECT elem ->> 0, elem ->> 1 FROM jsonb_array_elements(${keys}::jsonb) AS elem)`;
+          yield* sql`INSERT INTO step_result_inputs
               (collection_id, record_key, ticket_id, step_definition_id)
-            SELECT value ->> 0, value ->> 1, ${ticketId}, ${stepDefinitionId} FROM json_each(${keys})`;
+            SELECT elem ->> 0, elem ->> 1, ${ticketId}, ${stepDefinitionId}
+              FROM jsonb_array_elements(${keys}::jsonb) AS elem
+            ON CONFLICT DO NOTHING`;
         }).pipe(Effect.orDie),
       calculationsForRecords: (
         records: ReadonlyArray<readonly [collectionId: string, key: string]>,
@@ -240,9 +249,9 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const keys = yield* encodeStepResultInputs(records);
           return yield* sql<{ id: string }>`SELECT DISTINCT inputs.ticket_id AS id
-            FROM json_each(${keys}) AS keys JOIN step_result_inputs AS inputs
-              ON inputs.collection_id = (keys.value ->> 0)
-              AND inputs.record_key = (keys.value ->> 1)
+            FROM jsonb_array_elements(${keys}::jsonb) AS k JOIN step_result_inputs AS inputs
+              ON inputs.collection_id = (k ->> 0)
+              AND inputs.record_key = (k ->> 1)
             WHERE inputs.step_definition_id <> ''`;
         }).pipe(Effect.orDie),
     },

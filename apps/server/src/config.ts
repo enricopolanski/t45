@@ -56,11 +56,18 @@ export const layer = ConfigProvider.layerAdd(
   ConfigProvider.fromUnknown({ BUILD_SHA: process.env.BUILD_SHA }),
 );
 
+export const DEFAULT_DATABASE_URL = "postgres://t45:t45@127.0.0.1:5432/t45";
+export const databaseUrl = Config.schema(
+  Schema.Redacted(Schema.NonEmptyString),
+  "DATABASE_URL",
+).pipe(Config.withDefault(Redacted.make(DEFAULT_DATABASE_URL)));
+export const databaseSchema = Config.schema(Schema.NonEmptyString, "DATABASE_SCHEMA").pipe(
+  Config.option,
+);
 const dataDir = Config.schema(Schema.NonEmptyString, "DATA_DIR");
 export const stateDir = dataDir.pipe(Config.map((dir) => NodePath.resolve(dir, "userdata")));
 /** Each development instance keeps a whole `DATA_DIR` in here. */
 export const instancesDir = dataDir.pipe(Config.map((dir) => NodePath.resolve(dir, "instances")));
-export const dbPath = stateDir.pipe(Config.map((dir) => NodePath.join(dir, "statev2.sqlite")));
 export const attachmentsDir = stateDir.pipe(Config.map((dir) => NodePath.join(dir, "attachments")));
 
 /**

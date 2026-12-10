@@ -236,9 +236,9 @@ const make = Effect.gen(function* () {
         readonly stepId: string | null;
         readonly collectionId: string | null;
         readonly uploaderId: string;
-        readonly bound: number;
-        readonly held: number;
-        readonly workflowHeld: number;
+        readonly bound: boolean;
+        readonly held: boolean;
+        readonly workflowHeld: boolean;
       }>`SELECT id, size_bytes AS "sizeBytes", step_id AS "stepId",
           collection_id AS "collectionId", uploader_id AS "uploaderId",
           EXISTS (SELECT 1 FROM chat_attachments c
@@ -249,20 +249,19 @@ const make = Effect.gen(function* () {
       for (const file of files) {
         const row = rows.find((each) => each.id === file.id);
         if (row === undefined || row.sizeBytes !== file.sizeBytes) return yield* unavailable();
-        if (row.bound === 1) continue;
+        if (row.bound) continue;
         const usable =
           from === null
             ? row.stepId !== null
             : row.stepId === null &&
               row.collectionId === null &&
-              row.held === 0 &&
-              row.workflowHeld === 0 &&
+              !row.held &&
+              !row.workflowHeld &&
               row.uploaderId === from;
         if (!usable) return yield* unavailable();
       }
-      // The SELECT needs a WHERE before an upsert clause.
       yield* sql`INSERT INTO chat_attachments (chat_id, attachment_id)
-        SELECT ${chatId}, value FROM json_each(${jsonList(ids)}) WHERE true
+        SELECT ${chatId}, value FROM jsonb_array_elements_text(${jsonList(ids)}::jsonb) AS value
         ON CONFLICT DO NOTHING`.pipe(Effect.orDie);
     }),
 

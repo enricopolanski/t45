@@ -27,8 +27,7 @@ catalog:
   "@effect/atom-react": 4.1.0
   "@effect/platform-node": 4.1.0
   "@effect/platform-node-shared": 4.1.0
-  "@effect/sql-sqlite-do": 4.1.0
-  "@effect/sql-sqlite-node": 4.1.0
+  "@effect/sql-pg": 4.1.0
   "@effect/tsgo": 0.41.0
   "@effect/vitest": 4.1.0
   "@legendapp/list": 3.3.5
@@ -85,7 +84,7 @@ overrides:
   "@effect/atom-react": "catalog:"
   "@effect/platform-node": "catalog:"
   "@effect/platform-node-shared": "catalog:"
-  "@effect/sql-sqlite-node": "catalog:"
+  "@effect/sql-pg": "catalog:"
   "@effect/vitest": "catalog:"
   "@effect/vitest>vitest": "-"
   # Keep one copy of these native-binary packages. lightningcss ships 11 platform binaries per

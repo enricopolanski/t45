@@ -27,7 +27,7 @@ import {
 
 import { AdminOnly } from "../auth/Authorization.ts";
 import * as AuthHttp from "../auth/http.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as PostgresPersistence from "../persistence/Postgres.ts";
 import * as AgentRepository from "../agents/AgentRepository.ts";
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
 import * as UserRepository from "./UserRepository.ts";
@@ -223,7 +223,7 @@ describe("UserService", () => {
         ),
         Layer.provideMerge(UserRepository.layer),
         Layer.provideMerge(AgentRepository.layer),
-        Layer.provideMerge(SqlitePersistence.testLayer),
+        Layer.provideMerge(PostgresPersistence.testLayer),
       );
 
     /** The identity as an earlier sign-in registered it, with `changes` made since. */
@@ -376,7 +376,7 @@ describe("UserService", () => {
       ),
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
-      Layer.provideMerge(SqlitePersistence.testLayer),
+      Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
     it.effect("authenticates a token with the user's current role and state", () =>
@@ -516,7 +516,7 @@ describe("UserService", () => {
         Layer.provide(identityTokenValidatorLayer),
         Layer.provideMerge(layerUsers),
         Layer.provideMerge(AgentRepository.layer),
-        Layer.provideMerge(SqlitePersistence.testLayer),
+        Layer.provideMerge(PostgresPersistence.testLayer),
       );
       return { layer };
     }
@@ -802,7 +802,7 @@ describe("UserService", () => {
   });
 
   describe("Repository", () => {
-    const layer = UserRepository.layer.pipe(Layer.provideMerge(SqlitePersistence.testLayer));
+    const layer = UserRepository.layer.pipe(Layer.provideMerge(PostgresPersistence.testLayer));
     const createdAt = DateTime.makeUnsafe("2026-09-21T12:00:00.000Z");
     const updatedAt = DateTime.makeUnsafe("2026-09-22T12:00:00.000Z");
 
@@ -895,7 +895,7 @@ describe("UserService", () => {
       Layer.provide(Layer.succeed(Authentication.IdentityTokenValidator, identityTokenValidator)),
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
-      Layer.provideMerge(SqlitePersistence.testLayer),
+      Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
     // The handler runs in its own runtime, outside it.effect's silenced console.
@@ -1076,7 +1076,7 @@ describe("UserService", () => {
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
       Layer.provideMerge(AutomationRepository.layer),
-      Layer.provideMerge(SqlitePersistence.testLayer),
+      Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
     const insertUser = (id: string, role: "admin" | "member") =>

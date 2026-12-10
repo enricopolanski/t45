@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
 
 import { SUPPORT_BOARD } from "./SupportBoard.ts";
 
@@ -36,21 +37,22 @@ const MEMBER_COLUMNS = `project_id AS "projectId", step_id AS "stepId", user_id 
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const read = (where: string, params: ReadonlyArray<string>) =>
-    sql
-      .unsafe(`SELECT ${COLUMNS} FROM projects WHERE ${where}`, [...params])
-      .pipe(Effect.flatMap(decodeRows), Effect.orDie);
+  const read = (where: Fragment) =>
+    sql`SELECT ${sql.literal(COLUMNS)} FROM projects WHERE ${where}`.pipe(
+      Effect.flatMap(decodeRows),
+      Effect.orDie,
+    );
   const first = Effect.map(([project]: ReadonlyArray<Project>) => project ?? null);
 
   return {
-    list: read("1 = 1 ORDER BY name COLLATE NOCASE, id", []),
-    get: (id: string) => read("id = ?", [id]).pipe(first),
+    list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
+    get: (id: string) => read(sql`id = ${id}`).pipe(first),
     getByIdOrSlug: (idOrSlug: string) =>
-      read("id = ? OR slug = ? ORDER BY id = ? DESC LIMIT 1", [idOrSlug, idOrSlug, idOrSlug]).pipe(
-        first,
-      ),
+      read(
+        sql`id = ${idOrSlug} OR slug = ${idOrSlug} ORDER BY (id = ${idOrSlug}) DESC LIMIT 1`,
+      ).pipe(first),
     listForWorkflow: (workflowId: string) =>
-      read("workflow_id = ? ORDER BY name COLLATE NOCASE, id", [workflowId]),
+      read(sql`workflow_id = ${workflowId} ORDER BY LOWER(name), id`),
     insert: (project: Project) =>
       Effect.gen(function* () {
         const row = yield* encodeRow(project);

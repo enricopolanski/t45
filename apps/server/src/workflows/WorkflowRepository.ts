@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
 
 const Row = Schema.Struct({
   ...Workflow.fields,
@@ -27,25 +28,30 @@ const VERSION_COLUMNS = `id, workflow_id AS "workflowId", number, revision,
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const read = (where: string, params: ReadonlyArray<string>) =>
-    sql
-      .unsafe(`SELECT ${COLUMNS} FROM workflows WHERE ${where}`, [...params])
-      .pipe(Effect.flatMap(decodeRows), Effect.orDie);
-  const readVersions = (where: string, params: ReadonlyArray<string>) =>
-    sql
-      .unsafe(`SELECT ${VERSION_COLUMNS} FROM workflow_versions WHERE ${where}`, [...params])
-      .pipe(Effect.flatMap(decodeVersions), Effect.orDie);
+  const read = (where: Fragment) =>
+    sql`SELECT ${sql.literal(COLUMNS)} FROM workflows WHERE ${where}`.pipe(
+      Effect.flatMap(decodeRows),
+      Effect.orDie,
+    );
+  const readVersions = (where: Fragment) =>
+    sql`SELECT ${sql.literal(VERSION_COLUMNS)} FROM workflow_versions WHERE ${where}`.pipe(
+      Effect.flatMap(decodeVersions),
+      Effect.orDie,
+    );
 
   return {
-    list: read("1 = 1 ORDER BY name COLLATE NOCASE, id", []),
-    get: (id: string) => read("id = ?", [id]).pipe(Effect.map(([workflow]) => workflow ?? null)),
+    list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
+    get: (id: string) => read(sql`id = ${id}`).pipe(Effect.map(([workflow]) => workflow ?? null)),
     /** The workflows with a version in which a step runs the automation. */
     listAttaching: (automationId: string) =>
       read(
-        `EXISTS (SELECT 1 FROM workflow_versions v, json_tree(v.steps) node
-          WHERE v.workflow_id = workflows.id AND node.path LIKE '%.automationIds'
-            AND node.atom = ?)`,
-        [automationId],
+        sql`EXISTS (SELECT 1 FROM workflow_versions v
+          WHERE v.workflow_id = workflows.id
+            AND jsonb_path_exists(
+              v.steps::jsonb,
+              '$.**.automationIds[*] ? (@ == $id)',
+              jsonb_build_object('id', ${automationId}::text)
+            ))`,
       ),
     /** Inserts the workflow, or replaces the one with its id. */
     save: (workflow: Workflow) =>
@@ -59,10 +65,10 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.orDie),
     versions: {
       get: (id: string) =>
-        readVersions("id = ?", [id]).pipe(Effect.map(([version]) => version ?? null)),
+        readVersions(sql`id = ${id}`).pipe(Effect.map(([version]) => version ?? null)),
       /** Every version of the workflow, oldest first: never empty for a workflow that exists. */
       listForWorkflow: (workflowId: string) =>
-        readVersions("workflow_id = ? ORDER BY number", [workflowId]),
+        readVersions(sql`workflow_id = ${workflowId} ORDER BY number`),
       /** Inserts the version, or replaces the steps, revision and frozen state of the one with its id. */
       save: (version: WorkflowVersion) =>
         Effect.gen(function* () {

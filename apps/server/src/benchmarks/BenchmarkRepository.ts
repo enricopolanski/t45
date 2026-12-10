@@ -75,7 +75,7 @@ const make = Effect.gen(function* () {
       Effect.flatMap((rows) =>
         Effect.forEach(rows, ({ comparison, status, id }) =>
           sql<{ result: string }>`SELECT result FROM benchmark_attempts
-          WHERE run_id = ${id} ORDER BY rowid`.pipe(
+          WHERE run_id = ${id} ORDER BY seq`.pipe(
             Effect.map((attempts): BenchmarkRun => ({
               ...decodeComparison(comparison),
               status,
@@ -141,13 +141,13 @@ const make = Effect.gen(function* () {
     remove: (taskId: string) =>
       Effect.gen(function* () {
         const [running] = yield* sql`SELECT 1 FROM benchmark_runs
-          WHERE json_extract(comparison, '$.taskId') = ${taskId} AND status = 'running'
+          WHERE (comparison::jsonb ->> 'taskId') = ${taskId} AND status = 'running'
           LIMIT 1`;
         if (running !== undefined)
           return yield* new Refused({
             message: "Wait for the benchmark to finish before deleting it.",
           });
-        yield* sql`DELETE FROM benchmark_runs WHERE json_extract(comparison, '$.taskId') = ${taskId}`;
+        yield* sql`DELETE FROM benchmark_runs WHERE (comparison::jsonb ->> 'taskId') = ${taskId}`;
         yield* sql`DELETE FROM benchmark_tasks WHERE id = ${taskId}`;
         yield* sql.afterCommit(publish);
       }).pipe(transaction),

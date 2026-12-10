@@ -23,8 +23,8 @@ export const avatarUpload = (avatar: Avatar) => {
 
 /** The row's avatar as JSON: its image at `path`, versioned by the row's last change. */
 export const avatarJson = (path: string) => `CASE WHEN avatar_image IS NULL
-    THEN json_object('kind', 'initial', 'color', avatar_color)
-    ELSE json_object('kind', 'image', 'url', ${path} || '?v=' || updated_at) END`;
+    THEN jsonb_build_object('kind', 'initial', 'color', avatar_color)
+    ELSE jsonb_build_object('kind', 'image', 'url', ${path} || '?v=' || updated_at) END`;
 
 /** Sets the row's avatar: an initial clears its image; an image keeps it unless `upload` replaces it. */
 export const setAvatar = (sql: SqlClient.SqlClient, avatar: Avatar, upload: Uint8Array | null) =>

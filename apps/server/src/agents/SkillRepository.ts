@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
-const decodeSkills = Schema.decodeUnknownEffect(Schema.Array(Schema.fromJsonString(Skill)));
+const decodeSkills = Schema.decodeUnknownEffect(Schema.Array(Skill));
 const encodeSkill = Schema.encodeEffect(
   Schema.Struct({ ...Skill.fields, files: Schema.fromJsonString(Skill.fields.files) }),
 );
@@ -27,9 +27,9 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const read = (where: Fragment) =>
-      sql<{ readonly skill: string }>`SELECT json_object(
+      sql<{ readonly skill: unknown }>`SELECT jsonb_build_object(
           'id', id, 'name', name, 'description', description, 'content', content,
-          'files', json(files), 'createdAt', created_at, 'updatedAt', updated_at) AS skill
+          'files', files::jsonb, 'createdAt', created_at, 'updatedAt', updated_at) AS skill
         FROM skills WHERE ${where} ORDER BY name`.pipe(
         Effect.flatMap((rows) => decodeSkills(rows.map((row) => row.skill))),
         Effect.orDie,

@@ -49,8 +49,10 @@ export function Login({
 }) {
   const t = useTranslation();
   const localization = clerkLocalizations[useLocale()];
-  // Loopback servers trust an email as the identity token; deployments use Clerk.
-  const isEmailTrusting = ["localhost", "127.0.0.1"].includes(window.location.hostname);
+  // Loopback servers trust an email unless a Clerk publishable key is configured.
+  const isEmailTrusting =
+    ["localhost", "127.0.0.1"].includes(window.location.hostname) &&
+    !(process.env.AUTH_CLERK_PUBLISHABLE_KEY ?? "");
   const [email, setEmail] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
