@@ -1335,6 +1335,14 @@ export const it = {
   "Workflows define the process: steps, fields and rules. Create projects from them to assign people and run tickets.":
     "I flussi definiscono passaggi, campi e regole. Crea progetti a partire da un flusso per assegnare le persone e gestire i ticket.",
   "Show every step": "Mostra ogni passaggio",
+  Assistant: "Assistente",
+  "Who do you want to speak with?": "Con chi vuoi parlare?",
+  "Speak with {0}": "Parla con {0}",
+  "Speak with assistant": "Parla con l'assistente",
+  "Helps you to interact with the current data": "Ti aiuta a lavorare con i dati attuali",
+  "Speak with programmer": "Parla con il programmatore",
+  "Helps you to program the calculator and the Excel exporter":
+    "Ti aiuta a programmare il calcolatore e l'esportazione Excel",
   "Working…": "In elaborazione…",
   "Worked through 1 step": "1 passaggio di lavoro",
   "Worked through {0} steps": "{0} passaggi di lavoro",

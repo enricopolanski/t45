@@ -1330,6 +1330,14 @@ export const de = {
   "Workflows define the process: steps, fields and rules. Create projects from them to assign people and run tickets.":
     "Workflows definieren Schritte, Felder und Regeln. Erstelle daraus Projekte, um Personen zuzuweisen und Tickets zu bearbeiten.",
   "Show every step": "Jeden Arbeitsschritt zeigen",
+  Assistant: "Assistent",
+  "Who do you want to speak with?": "Mit wem möchten Sie sprechen?",
+  "Speak with {0}": "Mit {0} sprechen",
+  "Speak with assistant": "Mit dem Assistenten sprechen",
+  "Helps you to interact with the current data": "Hilft Ihnen, mit den aktuellen Daten zu arbeiten",
+  "Speak with programmer": "Mit dem Programmierer sprechen",
+  "Helps you to program the calculator and the Excel exporter":
+    "Hilft Ihnen, den Rechner und den Excel-Export zu programmieren",
   "Working…": "Arbeitet…",
   "Worked through 1 step": "1 Arbeitsschritt",
   "Worked through {0} steps": "{0} Arbeitsschritte",

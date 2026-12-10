@@ -128,8 +128,12 @@ const makeOrigins = Effect.gen(function* () {
       ),
     /** The conversations `ownerUserId` holds on a ticket step, latest first. */
     listOnStep: (ownerUserId: string, stepId: string) =>
-      sql<{ readonly chatId: ChatId; readonly title: string | null }>`SELECT
-          o.chat_id AS "chatId", c.title AS "title" FROM chat_origins o
+      sql<{
+        readonly chatId: ChatId;
+        readonly agentId: string;
+        readonly title: string | null;
+      }>`SELECT
+          o.chat_id AS "chatId", c.agent_id AS "agentId", c.title AS "title" FROM chat_origins o
           JOIN chats c ON c.id = o.chat_id
           WHERE o.owner_user_id = ${ownerUserId} AND o.step_id = ${stepId}
           ORDER BY c.created_at DESC, c.id DESC`.pipe(Effect.orDie),

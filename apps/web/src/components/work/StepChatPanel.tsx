@@ -13,7 +13,15 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 
 export const stepChats = apiQuery("chats.getStepChat");
 
-/** A conversation with the step's assistant, beside the step: its latest one, or a new one. */
+interface Conversation {
+  readonly chatId: ChatId;
+  readonly agentId: string;
+}
+
+/**
+ * A conversation with one of the step's assistants, beside the step: its latest one, or a new one
+ * with the assistant the member chooses.
+ */
 export function StepChatPanel({
   ticketId,
   stepId,
@@ -29,14 +37,40 @@ export function StepChatPanel({
   // The chat sent to since the panel last opened is the latest, whatever the cache holds.
   useEffect(refresh, [refresh]);
   // The conversation the member opened here, in place of the latest one.
-  const [picked, setPicked] = useState<ChatId | null>(null);
+  const [opened, setOpened] = useState<Conversation | null>(null);
+  // A new conversation waits for the member to choose whom to speak with.
+  const [isChoosing, setIsChoosing] = useState(false);
   const [fallbackId] = useState(newChatId);
   const isAdmin = useIsAdmin();
   // Members see each turn's work as one line; an admin can open every step.
   const [showsWork, setShowsWork] = useState(false);
-  const assistant = data?.assistants[0] ?? null;
+  const assistants = data?.assistants ?? [];
   const chats = data?.chats ?? [];
-  const chatId = picked ?? chats[0]?.chatId ?? fallbackId;
+  const only = assistants.length === 1 ? assistants[0]! : null;
+  const current: Conversation | null = isChoosing
+    ? null
+    : (opened ??
+      chats[0] ??
+      (only === null ? null : { chatId: fallbackId, agentId: only.agentId }));
+  // What the built-in step assistants offer, for the member choosing whom to speak with.
+  const offerOf = (agentId: string) =>
+    agentId === "step-chat"
+      ? {
+          label: t("Speak with assistant"),
+          subtitle: t("Helps you to interact with the current data"),
+        }
+      : agentId === "script-assistant"
+        ? {
+            label: t("Speak with programmer"),
+            subtitle: t("Helps you to program the calculator and the Excel exporter"),
+          }
+        : undefined;
+  const nameOf = (agentId: string) =>
+    assistants.find((each) => each.agentId === agentId)?.name ?? t("Chat");
+  const open = (conversation: Conversation) => {
+    setOpened(conversation);
+    setIsChoosing(false);
+  };
   return (
     <aside
       aria-label={t("Chat")}
@@ -44,13 +78,13 @@ export function StepChatPanel({
     >
       <div className="flex h-(--page-header-height) shrink-0 items-center gap-2 border-b px-4">
         <span className="min-w-0 flex-1 truncate text-sm font-medium">
-          {assistant?.name ?? t("Chat")}
+          {current === null ? t("Chat") : nameOf(current.agentId)}
         </span>
         <Menu
           onOpenChange={(isOpen) => {
             if (!isOpen) return;
             // Keeps the open conversation while the list loads again.
-            setPicked(chatId);
+            if (current !== null) setOpened(current);
             refresh();
           }}
         >
@@ -71,9 +105,14 @@ export function StepChatPanel({
               <MenuItem disabled>{t("No chats yet")}</MenuItem>
             ) : (
               chats.map((chat) => (
-                <MenuItem key={chat.chatId} onClick={() => setPicked(chat.chatId)}>
-                  {chat.chatId === chatId ? <CheckIcon /> : <span className="size-4" />}
+                <MenuItem key={chat.chatId} onClick={() => open(chat)}>
+                  {chat.chatId === current?.chatId ? <CheckIcon /> : <span className="size-4" />}
                   <span className="max-w-72 truncate">{titleOf(chat)}</span>
+                  {assistants.length > 1 ? (
+                    <span className="ms-auto ps-3 text-xs text-muted-foreground">
+                      {nameOf(chat.agentId)}
+                    </span>
+                  ) : null}
                 </MenuItem>
               ))
             )}
@@ -96,7 +135,11 @@ export function StepChatPanel({
           variant="ghost"
           aria-label={t("New chat")}
           title={t("New chat")}
-          onClick={() => setPicked(newChatId())}
+          onClick={() =>
+            only === null
+              ? setIsChoosing(true)
+              : open({ chatId: newChatId(), agentId: only.agentId })
+          }
         >
           <PlusIcon />
         </Button>
@@ -108,12 +151,34 @@ export function StepChatPanel({
         <div className="p-4">
           <ErrorText text={error} />
         </div>
-      ) : data === null || assistant === null || (picked === null && isPending) ? null : (
+      ) : data === null || (opened === null && isPending) ? null : current === null ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
+          <p className="text-sm text-muted-foreground">{t("Who do you want to speak with?")}</p>
+          {assistants.map((each) => {
+            const offer = offerOf(each.agentId);
+            return (
+              <button
+                key={each.agentId}
+                type="button"
+                className="flex w-72 flex-col gap-0.5 rounded-lg border px-4 py-2.5 text-left text-sm hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                onClick={() => open({ chatId: newChatId(), agentId: each.agentId })}
+              >
+                <span className="font-medium">
+                  {offer === undefined ? t("Speak with {0}", each.name) : offer.label}
+                </span>
+                {offer === undefined ? null : (
+                  <span className="text-xs text-muted-foreground">{offer.subtitle}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
         <ChatView
-          key={chatId}
-          chatId={chatId}
+          key={current.chatId}
+          chatId={current.chatId}
           sessionId={null}
-          newAgentId={assistant.agentId}
+          newAgentId={current.agentId}
           newProjectId={null}
           step={step}
           foldsWork={!showsWork}

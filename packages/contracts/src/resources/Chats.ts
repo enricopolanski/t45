@@ -166,7 +166,9 @@ export const Chats = RpcGroup.make(
     payload: StepChatRef,
     success: Schema.Struct({
       assistants: Schema.Array(Schema.Struct({ agentId: StringId, name: Schema.String })),
-      chats: Schema.Array(Schema.Struct({ chatId: ChatId, title: Schema.NullOr(Schema.String) })),
+      chats: Schema.Array(
+        Schema.Struct({ chatId: ChatId, agentId: StringId, title: Schema.NullOr(Schema.String) }),
+      ),
     }),
     error: ChatErrors,
   }),
