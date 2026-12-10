@@ -219,6 +219,8 @@ export const layer = Automations.middleware(Authorization).toLayer(
                         (origin) => origin?.kind === "automation",
                       ),
                 ),
+                // A run's progress reports come in bursts: one listing per second at most.
+                Stream.groupedWithin(1_000, "1 second"),
                 Stream.mapEffect(() => list),
               ),
             );

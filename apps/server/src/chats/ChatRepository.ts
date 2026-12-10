@@ -455,14 +455,17 @@ const make = Effect.gen(function* () {
         .withTransaction(
           Effect.gen(function* () {
             const written: Array<string> = [];
-            const running = (yield* get(chatId))?.status === "running";
+            // Only the status: a chat's reports grow with its run, and this runs per runner update.
+            const [chat] = yield* sql<{ readonly status: string | null }>`SELECT status FROM chats
+              WHERE id = ${chatId} AND deleted_at IS NULL`;
+            const isRunning = chat?.status === "running";
             for (const message of messages) {
               const changed = yield* sql<{ readonly id: string }>`INSERT INTO chat_messages
                   (chat_id, session_id, message_id, ordinal, json, is_live)
                 VALUES (${chatId}, ${sessionId}, ${message.id},
                   (SELECT COALESCE(MAX(ordinal) + 1, 0) FROM chat_messages
                     WHERE chat_id = ${chatId} AND session_id = ${sessionId}),
-                  ${encodeMessage(message)}, ${running && !isSettled(message) ? 1 : 0})
+                  ${encodeMessage(message)}, ${isRunning && !isSettled(message) ? 1 : 0})
                 ON CONFLICT (chat_id, session_id, message_id) DO UPDATE SET
                   json = excluded.json, is_live = excluded.is_live
                   WHERE chat_messages.json IS NOT excluded.json
