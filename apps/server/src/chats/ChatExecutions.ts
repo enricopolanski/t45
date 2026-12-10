@@ -509,7 +509,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
                 failure?._tag === "ExecutionFailed"
                   ? `Failed: ${failure.reason}`
                   : failure?._tag === "RpcClientError"
-                    ? RUNNER_LOST_REPORT
+                    ? `${RUNNER_LOST_REPORT} ${failure.message}`
                     : "Failed: the run stopped unexpectedly. The server log has the details.",
               at: yield* DateTime.now,
             });
