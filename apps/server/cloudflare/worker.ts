@@ -40,10 +40,36 @@ const exportDatabase = gated<ExportRequest>("T45_EXPORT_TOKEN", (instance, body)
 
 /** Only `/api/` reaches the Worker: the web client is its static assets. */
 export default {
-  fetch: (request, env) => {
+  fetch: async (request, env) => {
     const { pathname } = new URL(request.url);
     if (pathname === "/api/transfer") return transfer(request, env);
     if (pathname === "/api/export") return exportDatabase(request, env);
+    if (pathname === "/api/debug/traces") {
+      const token: unknown = Reflect.get(env, "T45_EXPORT_TOKEN");
+      if (typeof token !== "string" || token === "" || request.method !== "POST")
+        return new Response("Not Found", { status: 404 });
+      if (request.headers.get("authorization") !== `Bearer ${token}`)
+        return new Response("Unauthorized", { status: 401 });
+      const body = (await request.json().catch(() => ({}))) as { readonly op?: "read" | "clear" };
+      const colo = typeof request.cf?.colo === "string" ? request.cf.colo : undefined;
+      return Response.json(
+        await env.INSTANCE.getByName(env.T45_INSTANCE).debugTraces({ ...body, colo }),
+      );
+    }
+    if (pathname === "/api/debug/client-traces" && request.method === "POST") {
+      const text = await request.text();
+      if (text.length <= 65_536) {
+        try {
+          const parsed: unknown = JSON.parse(text);
+          if (Array.isArray(parsed)) {
+            await env.INSTANCE.getByName(env.T45_INSTANCE).recordClientTraces(parsed.slice(0, 50));
+          }
+        } catch {
+          // Ignore malformed debug payloads.
+        }
+      }
+      return new Response(null, { status: 204 });
+    }
     const instanceId = request.headers.get("x-instance-id");
     // Local development only, as on Node: a request carrying `x-instance-id` is served by that instance.
     if (instanceId === null || !isDevelopment(env))

@@ -24,6 +24,7 @@ import { AgentRepository } from "../agents/AgentRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 import { UserService } from "../org/UserService.ts";
+import * as PerfTrace from "../PerfTrace.ts";
 import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
 
 /**
@@ -112,13 +113,16 @@ export const Authorization = {
         });
       const authenticate = (headers: Headers.Headers) =>
         Effect.gen(function* () {
+          const startedAt = performance.now();
           // TODO: Why is this defaulted to an empty string?
           const cookie = Option.getOrElse(Headers.get(headers, "cookie"), () => "");
           const token = Cookies.parseHeader(cookie)[SESSION_COOKIE_NAME];
           if (token === undefined) return yield* denied;
           const now = yield* Clock.currentTimeMillis;
           const cached = sessionCache.get(token);
-          if (cached !== undefined && cached.expiresAt > now) return cached.actor;
+          if (cached !== undefined && cached.expiresAt > now) {
+            return { actor: cached.actor, cached: true, authMs: performance.now() - startedAt };
+          }
           const session = yield* sessions.authenticate(token).pipe(
             Effect.catchTags({
               SessionInvalidError: () => denied,
@@ -133,7 +137,7 @@ export const Authorization = {
               DateTime.toEpochMillis(session.expiresAt),
             ),
           });
-          return actor;
+          return { actor, cached: false, authMs: performance.now() - startedAt };
         });
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
         if (headers.authorization !== undefined) {
@@ -160,7 +164,15 @@ export const Authorization = {
               // Held streams keep their initial authorization; subscribe before authenticating
               // so a concurrent revocation cannot be missed.
               const revoked = yield* sessions.subscribeRevocations;
-              const currentUser = yield* authenticate(headers);
+              const { actor: currentUser } = yield* authenticate(headers).pipe(
+                Effect.tap(({ cached, authMs }) =>
+                  Effect.all([
+                    PerfTrace.annotate("perf.auth_ms", authMs),
+                    PerfTrace.annotate("perf.auth_cached", cached),
+                  ]),
+                ),
+                Effect.withSpan(`rpc.${rpc._tag}.auth`),
+              );
               const revocation = PubSub.take(revoked).pipe(
                 Effect.repeat({ until: (sessionId) => sessionId === currentUser.sessionId }),
                 Effect.andThen(Effect.fail(signedOut)),
@@ -170,11 +182,14 @@ export const Authorization = {
                 revocation,
               );
             })
-          : authenticate(headers).pipe(
-              Effect.flatMap((currentUser) =>
-                effect.pipe(Effect.provideService(CurrentActor, currentUser)),
-              ),
-            );
+          : Effect.gen(function* () {
+              const { actor: currentUser, cached, authMs } = yield* authenticate(headers);
+              yield* PerfTrace.annotate("perf.auth_ms", authMs);
+              yield* PerfTrace.annotate("perf.auth_cached", cached);
+              const result = yield* effect.pipe(Effect.provideService(CurrentActor, currentUser));
+              yield* PerfTrace.annotatePayloadSize(result);
+              return result;
+            }).pipe(Effect.withSpan(`rpc.${rpc._tag}`));
       });
     }),
   ),

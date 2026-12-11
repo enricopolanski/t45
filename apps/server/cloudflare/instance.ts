@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node-shared/NodeCrypto";
+import * as PgClient from "@effect/sql-pg/PgClient";
 import { DurableObject } from "cloudflare:workers";
 import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -13,6 +14,7 @@ import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Scope from "effect/Scope";
 import * as Socket from "effect/socket/Socket";
+import * as SqlClient from "effect/sql/SqlClient";
 import { FetchHttpClient, HttpEffect, HttpRouter, HttpServerRequest } from "effect/http";
 
 import { Schedules, Wakeups } from "../src/automations/Schedules.ts";
@@ -21,6 +23,7 @@ import { ChatRepository } from "../src/chats/ChatRepository.ts";
 import { Restarts } from "../src/chats/Restarts.ts";
 import * as ServerConfig from "../src/config.ts";
 import * as Instance from "../src/Instance.ts";
+import * as PerfTrace from "../src/PerfTrace.ts";
 import { layerHandler } from "../src/runner/OwnApi.ts";
 import { BenchmarkRepository } from "../src/benchmarks/BenchmarkRepository.ts";
 import * as BenchmarkInstance from "../src/benchmarks/BenchmarkInstance.ts";
@@ -151,6 +154,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
         ),
         Layer.provideMerge(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, Path.layer)),
         Layer.provideMerge(Layer.merge(Logger.layer([Logger.consoleJson]), LogLevel)),
+        Layer.provideMerge(PerfTrace.layer),
         Layer.provide(ConfigProvider.layer(configOf(env, name))),
       ),
       scope,
@@ -183,7 +187,11 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
 /** One T45 instance: its database, live watches and background work, behind its API. */
 export class InstanceObject extends DurableObject<Env> {
   private readonly own: { handler?: Handler } = {};
-  private services: Context.Context<ChatRepository | Schedules | BenchmarkRepository> | undefined;
+  private services:
+    | Context.Context<
+        ChatRepository | Schedules | BenchmarkRepository | PgClient.PgClient | SqlClient.SqlClient
+      >
+    | undefined;
 
   private started: Promise<void> | undefined;
 
@@ -273,5 +281,44 @@ export class InstanceObject extends DurableObject<Env> {
       this.ctx.id.name ?? this.env.T45_INSTANCE,
       request,
     );
+  }
+
+  /** Records browser-side RPC timings sent by the web app. */
+  recordClientTraces(entries: ReadonlyArray<unknown>) {
+    PerfTrace.recordClientTraces(entries);
+    return { ok: true };
+  }
+
+  /** Reads or clears recent end-to-end latency traces and pings Postgres via Hyperdrive. */
+  async debugTraces(request: { readonly op?: "read" | "clear"; readonly colo?: string }) {
+    if (request.op === "clear") {
+      PerfTrace.clearTraces();
+      return { cleared: true };
+    }
+    const ready = await this.ready();
+    let pingPgMs: number | null = null;
+    let poolStats: unknown = null;
+    if (ready && this.services !== undefined) {
+      const diagnostics = await Effect.runPromise(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const pg = yield* PgClient.PgClient;
+          const stats = yield* pg.poolStats;
+          const t0 = yield* Clock.currentTimeNanos;
+          yield* sql`SELECT 1 AS ok`;
+          const t1 = yield* Clock.currentTimeNanos;
+          return { pingPgMs: Math.round((Number(t1 - t0) / 1e6) * 10) / 10, poolStats: stats };
+        }).pipe(Effect.provideContext(this.services)),
+      );
+      pingPgMs = diagnostics.pingPgMs;
+      poolStats = diagnostics.poolStats;
+    }
+    return {
+      instance: this.ctx.id.name ?? this.env.T45_INSTANCE,
+      edgeColo: request.colo ?? null,
+      pingPgMs,
+      poolStats,
+      ...PerfTrace.snapshotTraces(),
+    };
   }
 }

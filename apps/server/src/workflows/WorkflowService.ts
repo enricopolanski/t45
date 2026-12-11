@@ -156,6 +156,7 @@ import { makeScriptCalculations, SCRIPT_RESULT_KEY } from "./ScriptCalculations.
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
 import { ProjectRepository } from "./ProjectRepository.ts";
+import * as PerfTrace from "../PerfTrace.ts";
 
 type WorkflowRpc = RpcGroup.Rpcs<typeof Workflows>;
 type Payload<Tag extends string> = Rpc.Payload<Rpc.ExtractTag<WorkflowRpc, `workflows.${Tag}`>>;
@@ -1980,11 +1981,15 @@ const make = Effect.gen(function* () {
         activeActor(actorId),
       ],
       { concurrency: "unbounded" },
-    );
+    ).pipe(Effect.withSpan("perf.ticketAndActor"));
     const step = stepIn(work, stepId);
     const memberSteps =
       actor !== null
-        ? new Set(yield* projects.members.stepIdsOf(work.project.id, actorId))
+        ? new Set(
+            yield* projects.members
+              .stepIdsOf(work.project.id, actorId)
+              .pipe(Effect.withSpan("perf.memberSteps")),
+          )
         : new Set<string>();
     const access = ticketAccess(memberSteps, work.version, work.ticket);
     if (step === null || access === null) return yield* new NotFound();
@@ -2034,59 +2039,64 @@ const make = Effect.gen(function* () {
       liveAutomationIds,
     } = yield* Effect.all(
       {
-        snapshot: isCompleted ? tickets.completedSteps.get(step.id) : Effect.succeed(null),
-        liveContents: isCompleted ? Effect.succeed(null) : stepContents(work, step),
-        runningStepIds: navSteps.some((other) => other.status.type === "working")
+        snapshot: (isCompleted ? tickets.completedSteps.get(step.id) : Effect.succeed(null)).pipe(
+          Effect.withSpan("perf.snapshot"),
+        ),
+        liveContents: (isCompleted ? Effect.succeed(null) : stepContents(work, step)).pipe(
+          Effect.withSpan("perf.liveContents"),
+        ),
+        runningStepIds: (navSteps.some((other) => other.status.type === "working")
           ? chatRepository.origins.runningStepIds(work.ticket.id)
-          : Effect.succeed(new Set<string>()),
-        historyWithAutomations: commandLog
-          .listForStep(work.ticket.id, step.id)
-          .pipe(
-            Effect.flatMap((history) =>
-              automations
-                .listByIds([
-                  ...new Set(
-                    history.flatMap(({ details }) =>
-                      isAutomationId(details.automationId) ? [details.automationId] : [],
-                    ),
+          : Effect.succeed(new Set<string>())
+        ).pipe(Effect.withSpan("perf.runningStepIds")),
+        historyWithAutomations: commandLog.listForStep(work.ticket.id, step.id).pipe(
+          Effect.flatMap((history) =>
+            automations
+              .listByIds([
+                ...new Set(
+                  history.flatMap(({ details }) =>
+                    isAutomationId(details.automationId) ? [details.automationId] : [],
                   ),
-                ])
-                .pipe(Effect.map((historyAutomations) => ({ history, historyAutomations }))),
-            ),
+                ),
+              ])
+              .pipe(Effect.map((historyAutomations) => ({ history, historyAutomations }))),
           ),
-        review:
-          canReadLive && calculated?.kind === "script" && calculated.review
-            ? Effect.all(
-                [
-                  scripts.readReview(work.ticket, stepDef, step),
-                  scripts.readItems(work.ticket, stepDef, step),
-                ],
-                { concurrency: "unbounded" },
-              ).pipe(
-                Effect.map(([result, items]) => ({
-                  outputFields: Object.values(calculated.outputs),
-                  labels: calculated.labels ?? {},
-                  result,
-                  ...(items === null ? {} : { items: items.view }),
-                })),
-              )
-            : Effect.void,
-        associationFields: canReadLive
+          Effect.withSpan("perf.history"),
+        ),
+        review: (canReadLive && calculated?.kind === "script" && calculated.review
+          ? Effect.all(
+              [
+                scripts.readReview(work.ticket, stepDef, step),
+                scripts.readItems(work.ticket, stepDef, step),
+              ],
+              { concurrency: "unbounded" },
+            ).pipe(
+              Effect.map(([result, items]) => ({
+                outputFields: Object.values(calculated.outputs),
+                labels: calculated.labels ?? {},
+                result,
+                ...(items === null ? {} : { items: items.view }),
+              })),
+            )
+          : Effect.void
+        ).pipe(Effect.withSpan("perf.review")),
+        associationFields: (canReadLive
           ? readAssociationFields(work, step, interests)
-          : Effect.succeed({}),
-        fileExport:
-          canReadLive && calculated?.exportTemplateId !== undefined
-            ? workflows
-                .get(work.version.workflowId)
-                .pipe(
-                  Effect.flatMap((exportWorkflow) =>
-                    exportWorkflow === null
-                      ? Effect.void
-                      : scripts.exportView(exportWorkflow, stepDef),
-                  ),
-                )
-            : Effect.void,
-        comments: tickets.comments(step.id),
+          : Effect.succeed({})
+        ).pipe(Effect.withSpan("perf.associationFields")),
+        fileExport: (canReadLive && calculated?.exportTemplateId !== undefined
+          ? workflows
+              .get(work.version.workflowId)
+              .pipe(
+                Effect.flatMap((exportWorkflow) =>
+                  exportWorkflow === null
+                    ? Effect.void
+                    : scripts.exportView(exportWorkflow, stepDef),
+                ),
+              )
+          : Effect.void
+        ).pipe(Effect.withSpan("perf.fileExport")),
+        comments: tickets.comments(step.id).pipe(Effect.withSpan("perf.comments")),
         otherSteps: Effect.forEach(
           otherRootSteps,
           (other) =>
@@ -2098,8 +2108,8 @@ const make = Effect.gen(function* () {
               })),
             ),
           { concurrency: "unbounded" },
-        ),
-        assignableUserIds: isCompleted
+        ).pipe(Effect.withSpan("perf.otherSteps")),
+        assignableUserIds: (isCompleted
           ? Effect.succeed([] as Array<string>)
           : projects.members.listForProject(work.project.id).pipe(
               Effect.flatMap((members) =>
@@ -2111,7 +2121,8 @@ const make = Effect.gen(function* () {
                   { concurrency: "unbounded" },
                 ),
               ),
-            ),
+            )
+        ).pipe(Effect.withSpan("perf.assignableUserIds")),
         proposals: Effect.gen(function* () {
           if (visibleProposals.length === 0) return [];
           const keysByCollection = new Map<string, Set<string>>();
@@ -2166,9 +2177,11 @@ const make = Effect.gen(function* () {
                 : (loadedByCollection.get(ref.collectionId)?.get(ref.key) ?? null);
             return { ...proposal, record };
           });
-        }),
-        stepAutomationRuns: stepRuns(work, step),
-        liveAutomationIds: automations.listLiveIds(attachedAutomations),
+        }).pipe(Effect.withSpan("perf.proposals")),
+        stepAutomationRuns: stepRuns(work, step).pipe(Effect.withSpan("perf.stepRuns")),
+        liveAutomationIds: automations
+          .listLiveIds(attachedAutomations)
+          .pipe(Effect.withSpan("perf.liveAutomationIds")),
       },
       { concurrency: "unbounded" },
     );
@@ -3497,15 +3510,23 @@ const make = Effect.gen(function* () {
     editStepScript,
     watchStep: (actorId: string, stepId: string) =>
       Stream.unwrap(
-        Effect.map(found(tickets.getByStepId(stepId)), (ticket) => {
-          const interests: RecordInterests = new Map();
-          return tickets.watch(
-            ticket,
-            getStep(actorId, ticket.id, stepId, interests),
-            observeRecords(interests),
-            getStep(actorId, ticket.id, stepId, interests, ticket),
-          );
-        }),
+        Effect.map(
+          found(tickets.getByStepId(stepId)).pipe(
+            Effect.withSpan("rpc.workflows.watchStep.lookup"),
+          ),
+          (ticket) => {
+            const interests: RecordInterests = new Map();
+            const read = getStep(actorId, ticket.id, stepId, interests).pipe(
+              Effect.tap((view) => PerfTrace.annotatePayloadSize(view)),
+              Effect.withSpan("rpc.workflows.watchStep.refresh"),
+            );
+            const initialRead = getStep(actorId, ticket.id, stepId, interests, ticket).pipe(
+              Effect.tap((view) => PerfTrace.annotatePayloadSize(view)),
+              Effect.withSpan("rpc.workflows.watchStep.initial"),
+            );
+            return tickets.watch(ticket, read, observeRecords(interests), initialRead);
+          },
+        ),
       ).pipe(Stream.changesWith(sameStepView)),
     getStepResultHistory: Effect.fnUntraced(function* (
       actorId: string,

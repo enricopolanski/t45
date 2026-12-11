@@ -110,12 +110,57 @@ const failed = (error: unknown) =>
 const serverDefect = (defect: unknown) =>
   new Cause.UnknownError(defect, translate("Something went wrong on the server."));
 
+const pendingClientTraces: Array<{
+  readonly at: string;
+  readonly tag: string;
+  readonly kind: "unary" | "watch";
+  readonly ms: number;
+  readonly path: string;
+}> = [];
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+const flushClientTraces = () => {
+  flushTimer = null;
+  if (pendingClientTraces.length === 0) return;
+  const batch = pendingClientTraces.splice(0, 50);
+  if (typeof fetch !== "function" || typeof location === "undefined") return;
+  if (location.protocol !== "http:" && location.protocol !== "https:") return;
+  void fetch("/api/debug/client-traces", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(batch),
+    keepalive: true,
+  }).catch(() => {});
+};
+
+const recordClientTrace = (tag: string, kind: "unary" | "watch", startedAt: number) => {
+  if (typeof performance === "undefined" || typeof location === "undefined") return;
+  if (location.protocol !== "http:" && location.protocol !== "https:") return;
+  pendingClientTraces.push({
+    at: new Date().toISOString(),
+    tag,
+    kind,
+    ms: Math.round((performance.now() - startedAt) * 10) / 10,
+    path: location.pathname,
+  });
+  if (pendingClientTraces.length >= 20) {
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushClientTraces();
+  } else if (flushTimer === null) {
+    flushTimer = setTimeout(flushClientTraces, 2_000);
+  }
+};
+
 export const call = <T extends UnaryTag>(tag: T, input: ApiInput<T>) =>
-  ApiClient.use((client) => client.unary[tag](input)).pipe(
-    Effect.catchDefect((defect) => Effect.fail(serverDefect(defect))),
-    Effect.tap(() => markReachable),
-    Effect.tapError((error) => failed(error)),
-  );
+  Effect.suspend(() => {
+    const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
+    return ApiClient.use((client) => client.unary[tag](input)).pipe(
+      Effect.catchDefect((defect) => Effect.fail(serverDefect(defect))),
+      Effect.tap(() => Effect.sync(() => recordClientTrace(tag, "unary", startedAt))),
+      Effect.tap(() => markReachable),
+      Effect.tapError((error) => failed(error)),
+    );
+  });
 
 /** Sends one call on the server's RPC client and rejects with what it failed with. */
 export const api = <T extends UnaryTag>(tag: T, input: ApiInput<T>) =>
@@ -142,11 +187,23 @@ const transportBackoff = Schedule.min([
 export const watch = <T extends StreamTag>(tag: T, input: ApiInput<T>) =>
   Stream.concat(Stream.make(undefined), restarts).pipe(
     Stream.switchMap(() =>
-      Stream.unwrap(ApiClient.useSync((client) => client.streams[tag](input))).pipe(
-        Stream.catchDefect((defect) => Stream.fail(serverDefect(defect))),
-        Stream.tap(() => markReachable),
-        Stream.tapError((error) => failed(error)),
-        Stream.retry(transportBackoff),
-      ),
+      Stream.suspend(() => {
+        const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
+        let sawFirst = false;
+        return Stream.unwrap(ApiClient.useSync((client) => client.streams[tag](input))).pipe(
+          Stream.catchDefect((defect) => Stream.fail(serverDefect(defect))),
+          Stream.tap(() =>
+            Effect.sync(() => {
+              if (!sawFirst) {
+                sawFirst = true;
+                recordClientTrace(tag, "watch", startedAt);
+              }
+            }),
+          ),
+          Stream.tap(() => markReachable),
+          Stream.tapError((error) => failed(error)),
+          Stream.retry(transportBackoff),
+        );
+      }),
     ),
   );
