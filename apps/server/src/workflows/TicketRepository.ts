@@ -83,6 +83,7 @@ const make = Effect.gen(function* () {
       ticket: Pick<Ticket, "id" | "projectId">,
       read: Effect.Effect<A, E, R>,
       observe?: (notify: () => void) => Effect.Effect<void, never, Scope>,
+      initialRead: Effect.Effect<A, E, R> = read,
     ) =>
       Stream.unwrap(
         Effect.acquireRelease(
@@ -107,7 +108,7 @@ const make = Effect.gen(function* () {
           ),
           Effect.map(({ queue }) =>
             Stream.concat(
-              Stream.fromEffect(read),
+              Stream.fromEffect(initialRead),
               Stream.fromQueue(queue).pipe(Stream.mapEffect(() => read)),
             ),
           ),
@@ -120,6 +121,15 @@ const make = Effect.gen(function* () {
       sql`SELECT ${sql.literal(COLUMNS)} FROM ticket_steps ts
           JOIN tickets t ON t.id = ts.ticket_id
         WHERE ts.step_id = ${stepId}`.pipe(Effect.flatMap(decodeRows), Effect.orDie, first),
+    listByStepIds: (stepIds: ReadonlyArray<string>) =>
+      stepIds.length === 0
+        ? Effect.succeed([] as ReadonlyArray<Ticket>)
+        : sql`SELECT DISTINCT ON (t.id) ${sql.literal(COLUMNS)} FROM ticket_steps ts
+            JOIN tickets t ON t.id = ts.ticket_id
+          WHERE ${inJsonList(sql, "ts.step_id", stepIds)}`.pipe(
+            Effect.flatMap(decodeRows),
+            Effect.orDie,
+          ),
     /** The project's tickets whose title holds `query`, newest first. */
     listForProject: (projectId: string, query: string) =>
       read(

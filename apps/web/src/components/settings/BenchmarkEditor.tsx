@@ -14,7 +14,7 @@ import { BackLink } from "../work/WorkFrame";
 import { PageContent } from "../PageContent";
 
 export const benchmarkInventory = apiQuery("benchmarks.inventory")(undefined);
-export const benchmarkRuns = apiWatch("benchmarks.watchRuns", { idleTtlMs: 0 })(undefined);
+export const benchmarkRuns = apiWatch("benchmarks.watchRuns", { idleTtlMs: 30_000 })(undefined);
 export const benchmarksPath = "/settings/automations/benchmarks";
 
 /** An automation's phases in order, each with its agent. */

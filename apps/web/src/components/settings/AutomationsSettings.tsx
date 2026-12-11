@@ -69,7 +69,7 @@ import {
   type WhenDraft,
 } from "./automationsSettings.logic";
 
-const automationList = apiWatch("automations.watch", { idleTtlMs: 0 })(undefined);
+const automationList = apiWatch("automations.watch", { idleTtlMs: 30_000 })(undefined);
 
 function reportFailure(title: string, description: string) {
   toastManager.add({ type: "error", title, description });

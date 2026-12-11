@@ -87,6 +87,7 @@ const dropSchema = (url: Redacted.Redacted, schema: string) => {
 
 export interface PostgresLayerOptions {
   readonly schema?: string | undefined;
+  readonly minConnections?: number | undefined;
   readonly maxConnections?: number | undefined;
   readonly prepare?: boolean | undefined;
   readonly idleTimeout?: Duration.Input | undefined;
@@ -103,6 +104,7 @@ export const layerFromUrl = (url: Redacted.Redacted, options: PostgresLayerOptio
       const clientLayer = PgClient.layer({
         url,
         ...sslOptionFor(url),
+        ...(options.minConnections === undefined ? {} : { minConnections: options.minConnections }),
         maxConnections: options.maxConnections ?? 10,
         ...(options.prepare === undefined ? {} : { prepare: options.prepare }),
         ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),

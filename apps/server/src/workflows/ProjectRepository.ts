@@ -1,5 +1,6 @@
 import { Refused, Project } from "@t45/contracts/models/Workflow";
 import { StepAutomationTrigger, StepHistoryAccess } from "@t45/contracts/models/Workflow";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -35,8 +36,11 @@ interface StepMember {
 }
 const MEMBER_COLUMNS = `project_id AS "projectId", step_id AS "stepId", user_id AS "userId"`;
 
+const CACHE_TTL_MS = 10_000;
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const byId = new Map<string, { readonly value: Project; readonly expiresAt: number }>();
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM projects WHERE ${where}`.pipe(
       Effect.flatMap(decodeRows),
@@ -46,7 +50,19 @@ const make = Effect.gen(function* () {
 
   return {
     list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
-    get: (id: string) => read(sql`id = ${id}`).pipe(first),
+    get: (id: string) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const cached = byId.get(id);
+        if (cached !== undefined && cached.expiresAt > now) return cached.value;
+        const [project] = yield* read(sql`id = ${id}`);
+        if (project !== undefined) {
+          byId.set(id, { value: project, expiresAt: now + CACHE_TTL_MS });
+        } else {
+          byId.delete(id);
+        }
+        return project ?? null;
+      }),
     getByIdOrSlug: (idOrSlug: string) =>
       read(
         sql`id = ${idOrSlug} OR slug = ${idOrSlug} ORDER BY (id = ${idOrSlug}) DESC LIMIT 1`,
@@ -55,6 +71,7 @@ const make = Effect.gen(function* () {
       read(sql`workflow_id = ${workflowId} ORDER BY LOWER(name), id`),
     insert: (project: Project) =>
       Effect.gen(function* () {
+        byId.delete(project.id);
         const row = yield* encodeRow(project);
         yield* sql`INSERT INTO projects (id, workflow_id, workflow_version_id, name,
               admin_user_ids, default_assignees, slug, is_archived, step_history_access,
@@ -62,9 +79,15 @@ const make = Effect.gen(function* () {
             VALUES (${row.id}, ${row.workflowId}, ${row.workflowVersionId}, ${row.name},
               ${row.adminUserIds}, ${row.defaultAssignees}, ${row.slug}, ${row.isArchived},
               ${row.stepHistoryAccess ?? "[]"}, ${row.automationTriggers ?? "[]"})`;
+        yield* sql.afterCommit(
+          Effect.sync(() => {
+            byId.delete(project.id);
+          }),
+        );
       }).pipe(Effect.orDie),
     update: (project: Project) =>
       Effect.gen(function* () {
+        byId.delete(project.id);
         if (project.slug !== null) {
           const taken = yield* sql`SELECT id FROM projects
               WHERE (slug = ${project.slug} OR id = ${project.slug}) AND id <> ${project.id}
@@ -79,6 +102,11 @@ const make = Effect.gen(function* () {
               is_archived = ${row.isArchived}, step_history_access = ${row.stepHistoryAccess ?? "[]"},
               automation_triggers = ${row.automationTriggers ?? "[]"}
             WHERE id = ${row.id}`.pipe(Effect.orDie);
+        yield* sql.afterCommit(
+          Effect.sync(() => {
+            byId.delete(project.id);
+          }),
+        );
       }),
     members: {
       listForProject: (projectId: string) =>

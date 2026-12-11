@@ -1972,10 +1972,15 @@ const make = Effect.gen(function* () {
     ticketId: string,
     stepId: string,
     interests?: RecordInterests,
+    loadedTicket?: Ticket,
   ) {
-    const [work, actor] = yield* Effect.all([loadTicket(ticketId), activeActor(actorId)], {
-      concurrency: "unbounded",
-    });
+    const [work, actor] = yield* Effect.all(
+      [
+        loadedTicket === undefined ? loadTicket(ticketId) : workOf(loadedTicket),
+        activeActor(actorId),
+      ],
+      { concurrency: "unbounded" },
+    );
     const step = stepIn(work, stepId);
     const memberSteps =
       actor !== null
@@ -3216,13 +3221,14 @@ const make = Effect.gen(function* () {
   });
 
   const listAssignments = Effect.fnUntraced(function* (actorId: string) {
+    const openTickets = yield* tickets.listOpenInvolving(actorId);
+    const works = yield* Effect.forEach(openTickets, workOf, { concurrency: "unbounded" });
     const assignments: Array<AssignmentView> = [];
-    for (const ticket of yield* tickets.listOpenInvolving(actorId)) {
-      const work = yield* workOf(ticket);
-      for (const step of ticket.steps) {
+    for (const work of works) {
+      for (const step of work.ticket.steps) {
         if (!isLive(step) || step.assignee !== actorId) continue;
         assignments.push({
-          ticket: summaryOf(ticket),
+          ticket: summaryOf(work.ticket),
           step,
           projectName: work.project.name,
           stepName: nameOf(work, step),
@@ -3239,15 +3245,51 @@ const make = Effect.gen(function* () {
   });
 
   const describe = Effect.fnUntraced(function* (rows: ReadonlyArray<Notification>) {
+    if (rows.length === 0) return [] as Array<NotificationView>;
+    const projectIds = [...new Set(rows.map((notification) => notification.projectId))];
+    const stepIds = [
+      ...new Set(
+        rows.flatMap((notification) => (notification.stepId === null ? [] : [notification.stepId])),
+      ),
+    ];
+    const [loadedProjects, loadedTickets] = yield* Effect.all(
+      [
+        Effect.forEach(
+          projectIds,
+          (projectId) =>
+            projects.get(projectId).pipe(Effect.map((project) => [projectId, project] as const)),
+          { concurrency: "unbounded" },
+        ),
+        tickets.listByStepIds(stepIds),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const projectById = new Map(loadedProjects);
+    const ticketByStepId = new Map<string, Ticket>();
+    for (const ticket of loadedTickets) {
+      for (const step of ticket.steps) {
+        ticketByStepId.set(step.id, ticket);
+      }
+    }
+    const versionIds = [...new Set(loadedTickets.map((ticket) => ticket.workflowVersionId))];
+    const versionById = new Map(
+      yield* Effect.forEach(
+        versionIds,
+        (versionId) =>
+          workflows.versions
+            .get(versionId)
+            .pipe(Effect.map((version) => [versionId, version] as const)),
+        { concurrency: "unbounded" },
+      ),
+    );
     const views: Array<NotificationView> = [];
     for (const notification of rows) {
-      const project = yield* projects.get(notification.projectId);
+      const project = projectById.get(notification.projectId) ?? null;
       if (project === null) continue;
       const ticket =
-        notification.stepId === null ? null : yield* tickets.getByStepId(notification.stepId);
+        notification.stepId === null ? null : (ticketByStepId.get(notification.stepId) ?? null);
       const step = ticket?.steps.find((candidate) => candidate.id === notification.stepId);
-      const version =
-        ticket === null ? null : yield* workflows.versions.get(ticket.workflowVersionId);
+      const version = ticket === null ? null : (versionById.get(ticket.workflowVersionId) ?? null);
       views.push({
         ...notification,
         projectName: project.name,
@@ -3262,9 +3304,13 @@ const make = Effect.gen(function* () {
   });
 
   const listNotifications = Effect.fnUntraced(function* (actorId: string) {
+    const [unread, list] = yield* Effect.all(
+      [notifications.unreadCount(actorId), notifications.list(actorId, NOTIFICATIONS_LIMIT)],
+      { concurrency: "unbounded" },
+    );
     return {
-      unread: yield* notifications.unreadCount(actorId),
-      notifications: yield* describe(yield* notifications.list(actorId, NOTIFICATIONS_LIMIT)),
+      unread,
+      notifications: yield* describe(list),
     };
   });
 
@@ -3457,6 +3503,7 @@ const make = Effect.gen(function* () {
             ticket,
             getStep(actorId, ticket.id, stepId, interests),
             observeRecords(interests),
+            getStep(actorId, ticket.id, stepId, interests, ticket),
           );
         }),
       ).pipe(Stream.changesWith(sameStepView)),

@@ -1,13 +1,16 @@
 import {
   AccessDenied,
   AdminOnly as AdminOnlyMiddleware,
+  type AuthSessionId,
   Authorization as AuthorizationMiddleware,
   CurrentActor,
 } from "@t45/contracts/auth/Authorization";
 import { benchmarking } from "@t45/capabilities/benchmarking";
 import type { ChatId } from "@t45/contracts/models/Chat";
-import { canManageUsers } from "@t45/contracts/models/User";
+import { canManageUsers, type Role } from "@t45/contracts/models/User";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -73,6 +76,30 @@ export const Authorization = {
       const agents = yield* AgentRepository;
       const origins = (yield* ChatRepository).origins;
       const users = yield* UserRepository;
+      const SESSION_CACHE_TTL_MS = 10_000;
+      const sessionCache = new Map<
+        string,
+        {
+          readonly actor: {
+            readonly id: string;
+            readonly role: Role;
+            readonly sessionId: AuthSessionId;
+          };
+          readonly expiresAt: number;
+        }
+      >();
+      const revokedSubscription = yield* sessions.subscribeRevocations;
+      yield* PubSub.take(revokedSubscription).pipe(
+        Effect.tap((revokedId) =>
+          Effect.sync(() => {
+            for (const [token, entry] of sessionCache) {
+              if (entry.actor.sessionId === revokedId) sessionCache.delete(token);
+            }
+          }),
+        ),
+        Effect.forever,
+        Effect.forkScoped,
+      );
       /** Whether the chat's agent may benchmark: it has the capability and an admin chats with it. */
       const canBenchmark = (agentId: string, chatId: ChatId) =>
         Effect.gen(function* () {
@@ -89,13 +116,24 @@ export const Authorization = {
           const cookie = Option.getOrElse(Headers.get(headers, "cookie"), () => "");
           const token = Cookies.parseHeader(cookie)[SESSION_COOKIE_NAME];
           if (token === undefined) return yield* denied;
+          const now = yield* Clock.currentTimeMillis;
+          const cached = sessionCache.get(token);
+          if (cached !== undefined && cached.expiresAt > now) return cached.actor;
           const session = yield* sessions.authenticate(token).pipe(
             Effect.catchTags({
               SessionInvalidError: () => denied,
             }),
           );
           if (session.state !== "active") return yield* denied;
-          return { id: session.userId, role: session.role, sessionId: session.sessionId };
+          const actor = { id: session.userId, role: session.role, sessionId: session.sessionId };
+          sessionCache.set(token, {
+            actor,
+            expiresAt: Math.min(
+              now + SESSION_CACHE_TTL_MS,
+              DateTime.toEpochMillis(session.expiresAt),
+            ),
+          });
+          return actor;
         });
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
         if (headers.authorization !== undefined) {
@@ -145,7 +183,8 @@ export const Authorization = {
 /** The current actor when it is a person; an agent, however it signed in, is refused. */
 export const CurrentUser = Effect.gen(function* () {
   const actor = yield* CurrentActor;
-  if ((yield* (yield* AgentRepository).get(actor.id)) !== null)
+  if (actor.sessionId !== undefined) return actor;
+  if (actor.chatId !== undefined || (yield* (yield* AgentRepository).get(actor.id)) !== null)
     return yield* new AccessDenied({ message: "This operation requires a member." });
   return actor;
 });
