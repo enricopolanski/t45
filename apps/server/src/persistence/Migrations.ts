@@ -8,6 +8,7 @@ import * as Migrator from "effect/sql/Migrator";
 import Migration0001 from "./Migrations/001_Initial.ts";
 import Migration0002 from "./Migrations/002_PerformanceIndexes.ts";
 import Migration0003 from "./Migrations/003_AttachmentSweepIndex.ts";
+import Migration0004 from "./Migrations/004_TicketStepDefinitions.ts";
 
 /**
  * Append only. The migrator skips every id up to the highest a database has recorded, so a
@@ -17,6 +18,7 @@ const migrations = [
   [1, "Initial", Migration0001],
   [2, "PerformanceIndexes", Migration0002],
   [3, "AttachmentSweepIndex", Migration0003],
+  [4, "TicketStepDefinitions", Migration0004],
 ] as const;
 
 const migrate = Migrator.make({});

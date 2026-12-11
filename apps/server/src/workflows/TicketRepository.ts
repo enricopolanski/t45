@@ -12,6 +12,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type { Scope } from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
@@ -38,6 +39,15 @@ const StepResultSnapshotJson = Schema.fromJsonString(CalculationResult);
 const encodeStepResultSnapshot = Schema.encodeEffect(StepResultSnapshotJson);
 const encodeStepResultInputs = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.String]))),
+);
+const decodeLatestReviews = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      snapshot: Schema.fromJsonString(
+        Schema.Struct(Struct.pick(CalculationResult.fields, ["review", "inputRevision"])),
+      ),
+    }),
+  ),
 );
 const decodeStepResultHistory = Schema.decodeUnknownEffect(
   Schema.Array(
@@ -161,12 +171,7 @@ const make = Effect.gen(function* () {
           }>`SELECT ts.step_id AS "stepId",
               t.title AS "ticketTitle",
               t.workflow_version_id AS "workflowVersionId",
-              (
-                SELECT s ->> 'stepDefinitionId'
-                FROM jsonb_array_elements(t.steps::jsonb) AS s
-                WHERE s ->> 'id' = ts.step_id
-                LIMIT 1
-              ) AS "stepDefinitionId"
+              ts.step_definition_id AS "stepDefinitionId"
             FROM ticket_steps ts
             JOIN tickets t ON t.id = ts.ticket_id
             WHERE ${inJsonList(sql, "ts.step_id", stepIds)}`.pipe(Effect.orDie),
@@ -287,6 +292,20 @@ const make = Effect.gen(function* () {
           FROM step_result_versions WHERE ticket_id = ${ticketId} AND step_definition_id = ${stepDefinitionId}
             AND result_key = ${key} ORDER BY id DESC ${limit < 0 ? sql`` : sql`LIMIT ${limit}`}`.pipe(
           Effect.flatMap(decodeStepResultHistory),
+          Effect.orDie,
+        ),
+      /** The newest result's review and the input revision it was calculated from, without its data. */
+      latestReview: (ticketId: string, stepDefinitionId: string, key: string) =>
+        sql`SELECT (
+              CASE WHEN s ? 'review' THEN jsonb_build_object('review', s -> 'review') ELSE '{}' END
+              || CASE WHEN s ? 'inputRevision'
+                THEN jsonb_build_object('inputRevision', s -> 'inputRevision') ELSE '{}' END
+            )::text AS snapshot
+          FROM (SELECT snapshot::jsonb AS s FROM step_result_versions
+            WHERE ticket_id = ${ticketId} AND step_definition_id = ${stepDefinitionId}
+              AND result_key = ${key} ORDER BY id DESC LIMIT 1) latest`.pipe(
+          Effect.flatMap(decodeLatestReviews),
+          Effect.map(([row]) => row?.snapshot ?? null),
           Effect.orDie,
         ),
       setInputs: (

@@ -630,14 +630,16 @@ export const makeScriptCalculations = Effect.gen(function* () {
     loadedVersion?: WorkflowVersion,
   ) {
     const [request, result] = yield* Effect.all(
-      [readRequest(ticket, destination, loadedVersion), latest(ticket.id, destination.id)],
+      [
+        readRequest(ticket, destination, loadedVersion),
+        tickets.resultHistory.latestReview(ticket.id, destination.id, SCRIPT_RESULT_KEY),
+      ],
       { concurrency: "unbounded" },
     );
-    const current =
-      request !== null && result?.snapshot.inputRevision === request.revision ? result : null;
+    const current = request !== null && result?.inputRevision === request.revision ? result : null;
     if (current === null) yield* scheduleTicket(ticket.id);
-    const review = result?.snapshot.review;
-    const revision = result?.snapshot.inputRevision;
+    const review = result?.review;
+    const revision = result?.inputRevision;
     return review === undefined || revision === undefined
       ? null
       : {

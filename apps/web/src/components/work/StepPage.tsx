@@ -32,7 +32,7 @@ import {
   TimerIcon,
   ZapIcon,
 } from "lucide-react";
-import { Fragment, type ReactNode, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useState } from "react";
 
 import { api, runtime } from "../../rpc/api";
 import { appAtomRegistry } from "../../state/atomRegistry";
@@ -86,6 +86,9 @@ const isStepId = Schema.is(StringId);
 const NO_KEYS: ReadonlySet<string> = new Set();
 const isAutomationSkipReason = Schema.is(AutomationSkipReason);
 
+/** The step page last shown, whose item and step bar stay up while another of its steps loads. */
+let lastShown: StepView | null = null;
+
 /**
  * An item, opened on one of its steps, like an issue: the item's title and details, what
  * earlier steps filled in, and the open step with its fields, sub-steps, comments, and the
@@ -118,6 +121,9 @@ export function StepPage({
   const canChat = (stepChat?.assistants.length ?? 0) > 0;
   const isChatOpen = canChat && chat?.isOpen === true;
   const view = useLocalizedView(loadedView);
+  useEffect(() => {
+    if (view !== null) lastShown = view;
+  }, [view]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Set once Mark done is tried; from then on, what's missing shows and clears as it's filled.
@@ -160,6 +166,22 @@ export function StepPage({
       setBusy(false);
     }
   };
+
+  const sameItem =
+    lastShown?.stepNavigation?.some(({ id }) => id === stepId) === true ? lastShown : null;
+  if (view === null && loadError === null && sameItem !== null) {
+    return (
+      <WorkFrame title={sameItem.ticket.title} width="full" contentClassName="p-6">
+        <div className="flex min-w-0 flex-col gap-5">
+          <h2 className="text-3xl font-bold tracking-tight wrap-anywhere">
+            {sameItem.ticket.title}
+          </h2>
+          <StepStepper view={sameItem} rootId={stepId} />
+          <p className="text-sm text-muted-foreground">{t("Loading…")}</p>
+        </div>
+      </WorkFrame>
+    );
+  }
 
   if (view === null || loadError !== null) {
     return (
