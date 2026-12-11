@@ -11,8 +11,9 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"],
   },
-  // Also set RUNNER_URL and SERVER_URL, and for a release BUILD_SHA and AUTH_CLERK_PUBLISHABLE_KEY;
-  // without BUILD_SHA it signs in with any email.
+  // Also set RUNNER_URL and SERVER_URL (with IS_SERVER_URL_REACHABLE=true once the runner reaches it),
+  // and for a release BUILD_SHA and AUTH_CLERK_PUBLISHABLE_KEY; without BUILD_SHA it signs in with
+  // any email.
   "vars": { "T45_INSTANCE": "default" },
   "secrets": { "required": ["RUNNER_TOKEN"] },
   // BUILT_INS holds the release's built-in capabilities and agents as built-ins.json, uploaded before

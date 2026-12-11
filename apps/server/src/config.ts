@@ -17,6 +17,13 @@ export const logRequests = Config.Boolean("LOG_REQUESTS").pipe(Config.withDefaul
 export const serverUrl = Config.String("SERVER_URL").pipe(
   Config.orElse(() => port.pipe(Config.map((port) => `http://host.microsandbox.internal:${port}`))),
 );
+/**
+ * Whether a Cloudflare runner reaches this server at `serverUrl`: its agents then call the server
+ * directly instead of relaying their requests over the execution's stream.
+ */
+export const isServerUrlReachable = Config.Boolean("IS_SERVER_URL_REACHABLE").pipe(
+  Config.withDefault(false),
+);
 export const toolInstance = Config.String("TOOL_INSTANCE").pipe(Config.withDefault(""));
 export const builtInsFile = Config.String("BUILT_INS_FILE").pipe(Config.option);
 
