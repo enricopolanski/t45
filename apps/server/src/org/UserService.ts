@@ -44,7 +44,7 @@ const make = Effect.gen(function* () {
     );
 
   const requireAnotherAdmin = Effect.fnUntraced(function* (user: User) {
-    yield* refuse(lastAdminRefusal(yield* users.list, yield* agents.list, user.id));
+    yield* refuse(lastAdminRefusal(yield* users.list, yield* agents.listSummaries, user.id));
   });
 
   /** Stores the user's next value, stamped with the time of the change. */

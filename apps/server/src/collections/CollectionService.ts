@@ -161,12 +161,24 @@ const make = Effect.gen(function* () {
     return collection;
   });
 
+  const viewsOf = (batch: ReadonlyArray<CollectionRecord>) => {
+    const idsByRecord = batch.map((record) => Object.values(record.values).filter(isAttachmentId));
+    const allIds = [...new Set(idsByRecord.flat())];
+    return files.forIds(allIds).pipe(
+      Effect.map((held) => {
+        const byId = new Map(held.map((file) => [file.id, file]));
+        return batch.map((record, index) => ({
+          ...record,
+          files: (idsByRecord[index] ?? []).flatMap((id) => {
+            const file = byId.get(id);
+            return file === undefined ? [] : [{ id: file.id, name: file.name }];
+          }),
+        }));
+      }),
+    );
+  };
   const viewOf = (record: CollectionRecord) =>
-    files
-      .forIds(Object.values(record.values).filter(isAttachmentId))
-      .pipe(
-        Effect.map((held) => ({ ...record, files: held.map(({ id, name }) => ({ id, name })) })),
-      );
+    viewsOf([record]).pipe(Effect.map(([view]) => view!));
 
   const requireDraft = Effect.fnUntraced(function* (
     draft: Pick<Collection, "fields" | "primaryKeyFieldId">,
@@ -290,7 +302,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    return yield* Effect.forEach(saved, viewOf);
+    return yield* viewsOf(saved);
   });
 
   return {
@@ -408,10 +420,7 @@ const make = Effect.gen(function* () {
 
     getRecords: Effect.fnUntraced(function* (caller: Caller, input: Payload<"getRecords">) {
       yield* find(caller, input.collectionId);
-      return yield* Effect.forEach(
-        yield* records.listByKeys(input.collectionId, input.keys),
-        viewOf,
-      );
+      return yield* viewsOf(yield* records.listByKeys(input.collectionId, input.keys));
     }),
 
     getRecordExtensions: Effect.fnUntraced(function* (
@@ -465,14 +474,15 @@ const make = Effect.gen(function* () {
         input.filterChoices ?? [],
       );
       const fieldIds = input.recordFields;
+      const pageRecords = found
+        .slice(0, limit)
+        .map((record) =>
+          fieldIds === undefined
+            ? record
+            : { ...record, values: pickRecordFields(record.values, fieldIds) },
+        );
       return {
-        records: yield* Effect.forEach(found.slice(0, limit), (record) =>
-          viewOf(
-            fieldIds === undefined
-              ? record
-              : { ...record, values: pickRecordFields(record.values, fieldIds) },
-          ),
-        ),
+        records: yield* viewsOf(pageRecords),
         hasMore: found.length > limit,
         matchCount,
         totalCount,
@@ -490,20 +500,20 @@ const make = Effect.gen(function* () {
         return yield* new Refused({ reason: "invalid_page_field" });
       const found = yield* records.listByPages(collection.id, field.id, input.urls.map(pageOf));
       const fieldIds = input.recordFields;
-      return yield* Effect.forEach(input.urls, (url) =>
-        Effect.forEach(
-          found.filter((record) => {
-            const stored = record.values[field.id];
-            return typeof stored === "string" && showsPage(url, stored);
-          }),
-          (record) =>
-            viewOf(
-              fieldIds === undefined
-                ? record
-                : { ...record, values: pickRecordFields(record.values, fieldIds) },
-            ),
-        ).pipe(Effect.map((matches) => ({ url, records: matches }))),
+      const viewed = yield* viewsOf(
+        found.map((record) =>
+          fieldIds === undefined
+            ? record
+            : { ...record, values: pickRecordFields(record.values, fieldIds) },
+        ),
       );
+      return input.urls.map((url) => ({
+        url,
+        records: viewed.filter((record, index) => {
+          const stored = found[index]?.values[field.id];
+          return typeof stored === "string" && showsPage(url, stored);
+        }),
+      }));
     }),
 
     listFieldValues: Effect.fnUntraced(function* (

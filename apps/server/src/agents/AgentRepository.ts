@@ -1,4 +1,5 @@
 import { Agent, Refused } from "@t45/contracts/models/Agent";
+import { AgentSummary } from "@t45/contracts/resources/Agents";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,6 +8,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
 const decodeAgents = Schema.decodeUnknownEffect(Schema.Array(Agent));
+const decodeAgentSummaries = Schema.decodeUnknownEffect(Schema.Array(AgentSummary));
 const encodeAgent = Schema.encodeEffect(
   Schema.Struct({
     ...Agent.fields,
@@ -22,6 +24,8 @@ export class AgentRepository extends Context.Service<
   AgentRepository,
   {
     readonly list: Effect.Effect<ReadonlyArray<Agent>>;
+    /** Lightweight agent metadata without instructions, files, skills, or capabilities. */
+    readonly listSummaries: Effect.Effect<ReadonlyArray<AgentSummary>>;
     readonly get: (id: string) => Effect.Effect<Agent | null>;
     readonly save: (agent: Agent) => Effect.Effect<void, Refused>;
     /** Reads the agent and writes its change in one transaction; null when there is none. */
@@ -102,6 +106,20 @@ export const layer = Layer.effect(
 
     return AgentRepository.of({
       list: read(sql`1 = 1`),
+      listSummaries: sql<{
+        readonly id: string;
+        readonly name: string;
+        readonly isConversational: boolean;
+        readonly creatorUserId: string | null;
+        readonly isPublished: boolean;
+        readonly status: string;
+        readonly role: string;
+      }>`SELECT id, name, (is_conversational = 1) AS "isConversational",
+          creator_user_id AS "creatorUserId", (is_published = 1) AS "isPublished", status, role
+        FROM agents ORDER BY LOWER(name), id`.pipe(
+        Effect.flatMap(decodeAgentSummaries),
+        Effect.orDie,
+      ),
       get: (agentId) => read(sql`id = ${agentId}`).pipe(Effect.map(([agent]) => agent ?? null)),
       save,
       modify: (id, change) =>

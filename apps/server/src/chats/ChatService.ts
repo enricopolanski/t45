@@ -511,19 +511,21 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     listTargets: (member: Member) =>
       Effect.gen(function* () {
         const [allAgents, memberProjects] = yield* Effect.all(
-          [agents.list, projectAccess.list(member.userId)],
+          [agents.listSummaries, projectAccess.list(member.userId)],
           { concurrency: "unbounded" },
         );
         const available = allAgents.filter(
           (agent) => canChatWithMembers(agent) && canUse(agent, member.userId),
         );
-        const capsByAgent = yield* capabilities.listForAgents(available.map((agent) => agent.id));
+        const contextsByAgent = yield* capabilities.listRequiredContextsForAgents(
+          available.map((agent) => agent.id),
+        );
         const scoped = available.map((agent) => {
-          const selected = capsByAgent.get(agent.id) ?? [];
+          const selected = contextsByAgent.get(agent.id) ?? [];
           return {
             agent,
-            requiresProject: selected.some((capability) =>
-              capability.requiredContext?.includes("projectId"),
+            requiresProject: selected.some((requiredContext) =>
+              requiredContext.includes("projectId"),
             ),
             selected,
           };
@@ -534,9 +536,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
             (entry) =>
               !entry.requiresProject &&
               (entry.selected.length === 0 ||
-                !entry.selected.every((capability) =>
-                  capability.requiredContext?.includes("stepId"),
-                )),
+                !entry.selected.every((requiredContext) => requiredContext.includes("stepId"))),
           )
           .map(({ agent }) => ({
             agentId: agent.id,
@@ -678,7 +678,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       const [viewerAccess, allAgents, chats] = yield* Effect.all(
         [
           projectAccess.stepViewerAccess(member.userId, input.ticketId, input.stepId),
-          agents.list,
+          agents.listSummaries,
           origins.listOnStep(member.userId, input.stepId),
         ],
         { concurrency: "unbounded" },

@@ -11,7 +11,7 @@ import { inJsonList } from "../persistence/JsonList.ts";
 const decodeCapabilities = Schema.decodeUnknownEffect(
   Schema.Array(Schema.fromJsonString(Capability)),
 );
-const decodeCapability = Schema.decodeUnknownEffect(Schema.fromJsonString(Capability));
+const decodeRequiredContext = Schema.decodeUnknownEffect(Schema.Array(Schema.String));
 const encodeCapability = Schema.encodeEffect(Schema.fromJsonString(Capability));
 
 export class CapabilityRepository extends Context.Service<
@@ -20,9 +20,10 @@ export class CapabilityRepository extends Context.Service<
     readonly list: Effect.Effect<ReadonlyArray<Capability>>;
     readonly get: (capabilityId: string) => Effect.Effect<Capability | null>;
     readonly listForAgent: (agentId: string) => Effect.Effect<ReadonlyArray<Capability>>;
-    readonly listForAgents: (
+    /** Each agent's capabilities' `requiredContext` arrays, without reading capability bundles. */
+    readonly listRequiredContextsForAgents: (
       agentIds: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<Capability>>>;
+    ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<ReadonlyArray<string>>>>;
     readonly save: (capability: Capability) => Effect.Effect<void>;
     readonly saveAll: (capabilities: ReadonlyArray<Capability>) => Effect.Effect<void>;
   }
@@ -52,30 +53,31 @@ export const layer = Layer.effect(
         read(sql`id = ${capabilityId}`).pipe(Effect.map(([capability]) => capability ?? null)),
       listForAgent: (agentId) =>
         read(sql`id IN (SELECT capability_id FROM agent_capabilities WHERE agent_id = ${agentId})`),
-      listForAgents: (agentIds) =>
+      listRequiredContextsForAgents: (agentIds) =>
         agentIds.length === 0
           ? Effect.succeed(new Map())
-          : sql<{ readonly agentId: string; readonly definition: string }>`
-              SELECT ac.agent_id AS "agentId", c.definition
+          : sql<{ readonly agentId: string; readonly requiredContext: unknown }>`
+              SELECT ac.agent_id AS "agentId",
+                     COALESCE(c.definition::jsonb -> 'requiredContext', '[]'::jsonb) AS "requiredContext"
               FROM agent_capabilities ac
               JOIN capabilities c ON c.id = ac.capability_id
               WHERE ${inJsonList(sql, "ac.agent_id", agentIds)}
               ORDER BY ac.agent_id, c.id`.pipe(
               Effect.flatMap((rows) =>
                 Effect.forEach(rows, (row) =>
-                  decodeCapability(row.definition).pipe(
-                    Effect.map((capability) => [row.agentId, capability] as const),
+                  decodeRequiredContext(row.requiredContext).pipe(
+                    Effect.map((requiredContext) => [row.agentId, requiredContext] as const),
                   ),
                 ),
               ),
               Effect.map((entries) => {
-                const byAgent = new Map<string, Array<Capability>>();
-                for (const [agentId, capability] of entries) {
+                const byAgent = new Map<string, Array<ReadonlyArray<string>>>();
+                for (const [agentId, requiredContext] of entries) {
                   const list = byAgent.get(agentId);
-                  if (list === undefined) byAgent.set(agentId, [capability]);
-                  else list.push(capability);
+                  if (list === undefined) byAgent.set(agentId, [requiredContext]);
+                  else list.push(requiredContext);
                 }
-                return byAgent as ReadonlyMap<string, ReadonlyArray<Capability>>;
+                return byAgent as ReadonlyMap<string, ReadonlyArray<ReadonlyArray<string>>>;
               }),
               Effect.orDie,
             ),
