@@ -83,8 +83,13 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         Effect.flatMap(caller, (actor) => workflows.editStepScript(actor, input)),
       "workflows.getStepFields": (input) =>
         Effect.flatMap(caller, (actor) => workflows.readStepFields(actor, input)),
-      "workflows.watchStep": ({ stepId }) =>
-        Stream.unwrap(asViewer((id) => Effect.succeed(workflows.watchStep(id, stepId)))),
+      "workflows.watchStep": ({ stepId, shouldSummarizeRecords }) =>
+        Stream.unwrap(
+          asViewer((id) =>
+            Effect.succeed(workflows.watchStep(id, stepId, shouldSummarizeRecords === true)),
+          ),
+        ),
+      "workflows.getStepRecord": (input) => asViewer((id) => workflows.getStepRecord(id, input)),
       "workflows.setStepField": (input) =>
         Effect.flatMap(caller, (actor) => workflows.setStepField(actor, input)),
       "workflows.proposeStepField": (input) =>

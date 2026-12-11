@@ -187,6 +187,93 @@ const stepFileForChat = (file: Attachment) => ({
 });
 
 const sameStepView = Schema.toEquivalence(StepView);
+
+type LinkedRecord = FieldView["records"][number];
+
+/** A record's values at `fieldIds`, and inside them, as a group's rows sit under its id. */
+const pickValues = (record: LinkedRecord, fieldIds: ReadonlyArray<string>): LinkedRecord => ({
+  ...record,
+  values: Object.fromEntries(
+    Object.entries(record.values).filter(([path]) =>
+      fieldIds.some((id) => path === id || path.startsWith(`${id}.`)),
+    ),
+  ),
+});
+
+/** The fields a records field's table and cards show of each record, with the links they open. */
+const listShownFieldIds = ({ collection, recordTableColumns }: FieldView) => {
+  if (collection === null) return [];
+  const table = resolveTableLayout(
+    collection.fields,
+    collection.layout,
+    listDefaultColumns(collection),
+  );
+  const display = resolveRecordDisplay(collection);
+  const shown = new Set([
+    collection.primaryKeyFieldId,
+    ...(recordTableColumns ?? table.columns.map(({ field }) => field.id)),
+    ...table.sortBy.map(({ field }) => field),
+    ...[display.image, display.title, display.subtitle, display.highlight]
+      .concat(display.badges, display.extra)
+      .flatMap((field) => (field === undefined ? [] : [field.id])),
+  ]);
+  for (const field of collection.fields)
+    if (field.type === "url" && field.displayLinkOn !== undefined && shown.has(field.displayLinkOn))
+      shown.add(field.id);
+  return [...shown];
+};
+
+const summarizeFieldRecords = (views: ReadonlyArray<FieldView>): Array<FieldView> =>
+  views.map((view) => ({
+    ...view,
+    records: view.records.map((record) => pickValues(record, listShownFieldIds(view))),
+    rows: view.rows.map((row) => ({ ...row, fields: summarizeFieldRecords(row.fields) })),
+  }));
+
+type StepRecords = Pick<
+  StepView,
+  "inputs" | "fields" | "otherSteps" | "proposals" | "calculatedReview"
+>;
+
+/**
+ * The step with its linked records cut to what their tables and cards show; the items a
+ * calculation lists stay whole, as its people fill them in.
+ */
+const summarizeStepRecords = <V extends StepRecords>(view: V): V => {
+  const itemsKey = view.calculatedReview?.items?.fieldId;
+  return {
+    ...view,
+    inputs: view.inputs.map((input) =>
+      input.key === itemsKey ? input : summarizeFieldRecords([input])[0]!,
+    ),
+    fields: summarizeFieldRecords(view.fields),
+    otherSteps: view.otherSteps.map((other) => ({
+      ...other,
+      fields: summarizeFieldRecords(other.fields),
+    })),
+    proposals: view.proposals.map((proposal) => {
+      const field = view.fields.find(({ key }) => key === proposal.fieldKey);
+      return proposal.record === null || field === undefined
+        ? proposal
+        : { ...proposal, record: pickValues(proposal.record, listShownFieldIds(field)) };
+    }),
+  };
+};
+
+/** Every record the step links. */
+const listStepRecords = (view: StepRecords): Array<LinkedRecord> => {
+  const inFields = (views: ReadonlyArray<FieldView>): Array<LinkedRecord> =>
+    views.flatMap((field) => [
+      ...field.records,
+      ...field.rows.flatMap((row) => inFields(row.fields)),
+    ]);
+  return [
+    ...inFields(view.inputs),
+    ...inFields(view.fields),
+    ...view.otherSteps.flatMap((other) => inFields(other.fields)),
+    ...view.proposals.flatMap(({ record }) => (record === null ? [] : [record])),
+  ];
+};
 const encodeCompactJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 /** Why a chat refuses to start a step's automation; it refuses a new automation chat for nothing else. */
 const SKIP_REASON_OF_CHAT_REFUSAL: Partial<Record<ChatRefusal, AutomationSkipReason>> = {
@@ -616,16 +703,7 @@ const make = Effect.gen(function* () {
       return {
         ...view,
         rows: view.rows.map((row) => ({ ...row, fields: summarizeRecords(row.fields, isInput) })),
-        records: isInput
-          ? view.records.map((record) => ({
-              ...record,
-              values: Object.fromEntries(
-                Object.entries(record.values).filter(([path]) =>
-                  columns.some((column) => path === column || path.startsWith(`${column}.`)),
-                ),
-              ),
-            }))
-          : [],
+        records: isInput ? view.records.map((record) => pickValues(record, columns)) : [],
       };
     });
 
@@ -3543,7 +3621,19 @@ const make = Effect.gen(function* () {
     readStepFields,
     getStepScripts,
     editStepScript,
-    watchStep: (actorId: string, stepId: string) =>
+    getStepRecord: Effect.fnUntraced(function* (
+      actorId: string,
+      { stepId, collectionId, key }: Payload<"getStepRecord">,
+    ) {
+      const ticket = yield* found(tickets.getByStepId(stepId));
+      const view = yield* getStep(actorId, ticket.id, stepId, undefined, ticket);
+      const record = listStepRecords(view).find(
+        (record) => record.collectionId === collectionId && record.key === key,
+      );
+      if (record === undefined) return yield* new NotFound();
+      return record;
+    }),
+    watchStep: (actorId: string, stepId: string, shouldSummarizeRecords: boolean) =>
       Stream.unwrap(
         Effect.map(
           Effect.all([found(tickets.getByStepId(stepId)), activeActor(actorId)], {
@@ -3551,12 +3641,16 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.withSpan("rpc.workflows.watchStep.lookup")),
           ([ticket, actor]) => {
             const interests: RecordInterests = new Map();
+            const sent = <V extends StepRecords & { readonly ticket: Ticket }>(view: V) => {
+              const shown = shouldSummarizeRecords ? summarizeStepRecords(view) : view;
+              return PerfTrace.annotatePayloadSize(sentStepView(shown)).pipe(Effect.as(shown));
+            };
             const read = getStep(actorId, ticket.id, stepId, interests).pipe(
-              Effect.tap((view) => PerfTrace.annotatePayloadSize(sentStepView(view))),
+              Effect.flatMap(sent),
               Effect.withSpan("rpc.workflows.watchStep.refresh"),
             );
             const initialRead = getStep(actorId, ticket.id, stepId, interests, ticket, actor).pipe(
-              Effect.tap((view) => PerfTrace.annotatePayloadSize(sentStepView(view))),
+              Effect.flatMap(sent),
               Effect.withSpan("rpc.workflows.watchStep.initial"),
             );
             return tickets.watch(ticket, read, observeRecords(interests), initialRead);

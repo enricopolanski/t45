@@ -695,9 +695,27 @@ export const Workflows = RpcGroup.make(
     payload: { ...ticket, reason: Schema.optionalKey(Schema.String) },
     error: WorkflowErrors,
   }),
-  Rpc.make("watchStep", { payload: step, success: StepView, error: WorkflowErrors, stream: true }),
-  /** The step as the web shows it, once; an automation reads its own step. */
+  Rpc.make("watchStep", {
+    payload: {
+      ...step,
+      /**
+       * Whether its linked records carry only what their tables and cards show; getStepRecord
+       * reads one whole.
+       */
+      shouldSummarizeRecords: Schema.optionalKey(Schema.Boolean),
+    },
+    success: StepView,
+    error: WorkflowErrors,
+    stream: true,
+  }),
+  /** The step once, its linked records whole; an automation reads its own step. */
   Rpc.make("getStep", { payload: step, success: StepView, error: WorkflowErrors }),
+  /** One record the step links, whole, as its viewer may see it. */
+  Rpc.make("getStepRecord", {
+    payload: { ...step, collectionId: StringId, key: TrimmedNonEmptyString },
+    success: CollectionRecordView,
+    error: WorkflowErrors,
+  }),
   Rpc.make("getStepResultHistory", {
     payload: { ...stepDefinition, resultKey: TrimmedNonEmptyString },
     success: Schema.Array(StepResultVersion),

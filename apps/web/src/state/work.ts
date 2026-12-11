@@ -11,7 +11,10 @@ export const notifications = apiQuery("notifications.list")(undefined).pipe(
 );
 
 const startable = apiQuery("workflows.listStartableProjects")(undefined);
-export const stepViews = apiWatch("workflows.watchStep", { idleTtlMs: 15_000 });
+const watchedSteps = apiWatch("workflows.watchStep", { idleTtlMs: 15_000 });
+/** A step as its pages show it: its linked records carry what their tables and cards show. */
+export const stepViews = ({ stepId }: { readonly stepId: string }) =>
+  watchedSteps({ stepId, shouldSummarizeRecords: true });
 
 const STEP_LINK = /^\/my-work\/([^/?#]+)(?:[?#]|$)/;
 

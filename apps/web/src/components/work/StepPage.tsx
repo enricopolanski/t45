@@ -60,6 +60,7 @@ import { OtherStep } from "./ItemSteps";
 import { ItemDescription } from "./ItemDescription";
 import { StepComments } from "./StepConversation";
 import { StepChatPanel, stepChats } from "./StepChatPanel";
+import { StepRecordsContext } from "./StepRecords";
 import { ProposalReview } from "./ProposalReview";
 import { RecordEntryReview } from "./RecordEntryReview";
 import { attachStepFile, FieldInputs, type FileEntry, StepFields, uploadFile } from "./StepFields";
@@ -556,17 +557,21 @@ export function StepPage({
       </div>
     </WorkFrame>
   );
-  return isChatOpen ? (
-    <>
-      <StepChatPanel
-        ticketId={view.ticket.id}
-        stepId={view.step.id}
-        onClose={() => chat?.onOpenChange(false)}
-      />
-      {frame}
-    </>
-  ) : (
-    frame
+  return (
+    <StepRecordsContext value={view.step.id}>
+      {isChatOpen ? (
+        <>
+          <StepChatPanel
+            ticketId={view.ticket.id}
+            stepId={view.step.id}
+            onClose={() => chat?.onOpenChange(false)}
+          />
+          {frame}
+        </>
+      ) : (
+        frame
+      )}
+    </StepRecordsContext>
   );
 }
 

@@ -4,7 +4,6 @@ import type { Collection } from "@t45/contracts/models/Collection";
 import {
   defaultValues,
   type Field,
-  type FieldValues,
   isUrlFieldValue,
   type Layout,
   recordKeys,
@@ -65,6 +64,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { newKey } from "../workflows/workflowLogic";
 import { CardFold } from "./CardFold";
 import { ReadOnlyForm } from "./StepInputs";
+import { useWholeRecord } from "./StepRecords";
 import { formatDay, formatNumber, missingFields } from "./workLogic";
 
 /** Uploads a file as the member's pending attachment, ready to be given to a field; answers its id. */
@@ -782,17 +782,17 @@ function LinkedRecords({
   onUnlink,
 }: EditorProps) {
   const t = useTranslation();
-  const [opened, setOpened] = useState<{
-    readonly values: FieldValues;
-    readonly files: FieldView["records"][number]["files"];
-  } | null>(null);
+  // A linked record opens in its form only once read whole, so saving keeps every value.
+  const [opened, setOpened] = useState<FieldView["records"][number] | "new" | null>(null);
+  const edited = useWholeRecord(opened === "new" || opened === null ? undefined : opened);
   const [viewedKey, setViewedKey] = useState<string | null>(null);
   const showcasePopup = useRef<HTMLDivElement>(null);
   const [isPicking, setIsPicking] = useState(false);
   const [associationKey, setAssociationKey] = useState<string | null>(null);
   const { collection } = field;
   const hasShowcase = collection?.layout?.page?.template === "showcase";
-  const viewed = field.records.find((record) => record.key === viewedKey);
+  const viewedSummary = field.records.find((record) => record.key === viewedKey);
+  const viewed = useWholeRecord(viewedSummary).record ?? viewedSummary;
   const renderStatus = recordStatus?.(field);
   const canPickRecord = renderStatus === undefined;
   const keys = recordKeys(field.value);
@@ -889,12 +889,7 @@ function LinkedRecords({
               </Button>
             ) : null}
             {!areRecordsReadOnly && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setOpened({ values: defaultValues(collection.fields), files: [] })}
-              >
+              <Button type="button" size="sm" variant="outline" onClick={() => setOpened("new")}>
                 <PlusIcon />
                 {t("New record")}
               </Button>
@@ -934,10 +929,15 @@ function LinkedRecords({
               </DialogPopup>
             </Dialog>
           )}
-          {opened === null ? null : (
+          {opened !== null && edited.error !== null ? <ErrorText text={edited.error} /> : null}
+          {opened === null || (opened !== "new" && edited.record === null) ? null : (
             <RecordDialog
               collection={collection}
-              record={opened}
+              record={
+                opened === "new" || edited.record === null
+                  ? { values: defaultValues(collection.fields), files: [] }
+                  : edited.record
+              }
               onClose={() => setOpened(null)}
               onSaved={
                 areRecordsReadOnly

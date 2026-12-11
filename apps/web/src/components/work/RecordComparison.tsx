@@ -20,6 +20,7 @@ import { api, type ApiSuccess } from "../../rpc/api";
 import { ExternalUrl } from "../ExternalUrl";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { FoldChevron } from "./CardFold";
+import { useWholeRecord } from "./StepRecords";
 import {
   listComparisonFields,
   orderComparisonFields,
@@ -273,7 +274,7 @@ function ComparisonPropertyRow({
 export function RecordComparison({
   inputs,
   collection,
-  record,
+  record: summary,
   rationale,
   comparison,
   criteriaSources,
@@ -288,6 +289,7 @@ export function RecordComparison({
   readonly comparisonFields: ComparisonFields | undefined;
 }) {
   const t = useTranslation();
+  const record = useWholeRecord(summary).record ?? summary;
   const comparisonLabel = t("Compare with step input");
   const sourceInput = criteriaSources && inputs[criteriaSources.recordsIndex];
   const sources = listSources(sourceInput ? [sourceInput] : inputs).filter(
@@ -303,7 +305,12 @@ export function RecordComparison({
         ? (sources[0]?.id ?? null)
         : null;
   });
-  const source = sources.find((candidate) => candidate.id === selected);
+  const sourceSummary = sources.find((candidate) => candidate.id === selected);
+  const sourceRecord = useWholeRecord(sourceSummary?.record).record;
+  const source = sourceSummary && {
+    ...sourceSummary,
+    record: sourceRecord ?? sourceSummary.record,
+  };
   const confirmed = criteriaSources?.records.find((row) => row.recordKey === source?.record.key);
   const [extensions, setExtensions] = useState<{
     collectionId: string;
