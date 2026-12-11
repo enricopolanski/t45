@@ -1,5 +1,6 @@
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpEffect, HttpRouter, HttpServerRequest } from "effect/http";
@@ -68,4 +69,14 @@ export const execute = <R, E>(
     );
     yield* register(own.handler);
     return yield* runAttempt(job).pipe(Effect.provideContext(services), Effect.flatMap(encode));
-  }).pipe(Effect.scoped, Effect.orDie);
+  }).pipe(
+    Effect.scoped,
+    // The attempt's agents reach its API through the relay: on Cloudflare nothing at the server's
+    // address routes to the attempt's instance.
+    Effect.provide(
+      ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ IS_SERVER_URL_REACHABLE: false }), {
+        asPrimary: true,
+      }),
+    ),
+    Effect.orDie,
+  );

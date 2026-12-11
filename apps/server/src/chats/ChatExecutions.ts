@@ -112,6 +112,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
   const serverUrl = yield* ServerConfig.serverUrl;
+  const isServerUrlReachable = yield* ServerConfig.isServerUrlReachable;
   const ownApi = yield* OwnApi;
   const restarts = yield* Restarts;
   const disks = yield* ChatDisks;
@@ -323,6 +324,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
           ),
         },
         serverUrl,
+        isServerUrlReachable,
         context,
         toolToken: Redacted.make(token),
         providerKey: key.secret,

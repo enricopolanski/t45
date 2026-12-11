@@ -70,7 +70,7 @@ const canRunInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
 /**
  * The agent's capabilities as in-process tool programs, each with its MCP server's variables and the
  * fetch that reaches the server. Like a container's, they hold the tool token's placeholder, which
- * the runner's relay swaps for the token.
+ * that fetch swaps for the token.
  */
 const toolPrograms = (agent: AgentSetup, fetch: typeof globalThis.fetch) =>
   Object.entries(agent.mcpServers).flatMap(([server, definition]) => {
