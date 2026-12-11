@@ -7,6 +7,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
+import * as ReadCache from "../persistence/ReadCache.ts";
+
 const decodeAgents = Schema.decodeUnknownEffect(Schema.Array(Agent));
 const decodeAgentSummaries = Schema.decodeUnknownEffect(Schema.Array(AgentSummary));
 const encodeAgent = Schema.encodeEffect(
@@ -40,6 +42,7 @@ export const layer = Layer.effect(
   AgentRepository,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const byId = ReadCache.make<string, Agent | null>(sql);
     const read = (where: Fragment) =>
       sql<{ readonly agent: unknown }>`SELECT jsonb_build_object(
           'id', id, 'name', name, 'instructions', instructions, 'model', model,
@@ -102,7 +105,7 @@ export const layer = Layer.effect(
           yield* sql`INSERT INTO agent_capabilities (agent_id, capability_id)
             VALUES (${agent.id}, ${capabilityId})`;
         }
-      }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: Effect.die }));
+      }).pipe(byId.writing, sql.withTransaction, Effect.catchTags({ SqlError: Effect.die }));
 
     return AgentRepository.of({
       list: read(sql`1 = 1`),
@@ -120,7 +123,8 @@ export const layer = Layer.effect(
         Effect.flatMap(decodeAgentSummaries),
         Effect.orDie,
       ),
-      get: (agentId) => read(sql`id = ${agentId}`).pipe(Effect.map(([agent]) => agent ?? null)),
+      get: (agentId) =>
+        byId.get(agentId, read(sql`id = ${agentId}`).pipe(Effect.map(([agent]) => agent ?? null))),
       save,
       modify: (id, change) =>
         Effect.gen(function* () {

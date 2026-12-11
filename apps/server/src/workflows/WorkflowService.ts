@@ -1175,7 +1175,7 @@ const make = Effect.gen(function* () {
       latest: yield* latestOf(project.workflowId),
       members: yield* projects.members.listForProject(project.id),
       // Encoding keeps a ticket's id, title and status: those who manage read nothing else of it.
-      openTickets: yield* tickets.listOpen(project.id),
+      openTickets: yield* tickets.listOpenSummaries(project.id),
       canCancelTickets: isProjectAdmin(yield* actorOf(actorId), project),
     };
   });
@@ -1197,7 +1197,7 @@ const make = Effect.gen(function* () {
     const [stepIds, open, ticketVersions, adopted] = yield* Effect.all(
       [
         projects.members.stepIdsOf(project.id, actorId),
-        tickets.listOpen(project.id),
+        tickets.listOpenSummaries(project.id),
         versionsOf(project.workflowId),
         adoptedOf(project),
       ],
@@ -1774,6 +1774,12 @@ const make = Effect.gen(function* () {
 
   type RecordInterests = Map<string, Set<string>>;
 
+  /** The step view as it is sent: without its ticket's steps. */
+  const sentStepView = <V extends { readonly ticket: Ticket }>(view: V) => ({
+    ...view,
+    ticket: { ...view.ticket, steps: [] },
+  });
+
   const readStep = Effect.fnUntraced(function* (actorId: string, stepId: string) {
     const { work } = yield* loadStepFor(stepId);
     return yield* getStep(actorId, work.ticket.id, stepId);
@@ -2136,10 +2142,15 @@ const make = Effect.gen(function* () {
           : Effect.void
         ).pipe(Effect.withSpan("perf.fileExport")),
         comments: tickets.comments(step.id).pipe(Effect.withSpan("perf.comments")),
+        // With more than one step to switch between, each opens on its own page: the others go
+        // without their fields here.
         otherSteps: Effect.forEach(
           otherRootSteps,
           (other) =>
-            (other.id === root.id ? Effect.succeed([]) : buildStepFieldViews(work, other)).pipe(
+            (other.id === root.id || navSteps.length > 1
+              ? Effect.succeed([])
+              : buildStepFieldViews(work, other)
+            ).pipe(
               Effect.map((fields) => ({
                 step: other,
                 name: nameOf(work, other),
@@ -3541,11 +3552,11 @@ const make = Effect.gen(function* () {
           ([ticket, actor]) => {
             const interests: RecordInterests = new Map();
             const read = getStep(actorId, ticket.id, stepId, interests).pipe(
-              Effect.tap((view) => PerfTrace.annotatePayloadSize(view)),
+              Effect.tap((view) => PerfTrace.annotatePayloadSize(sentStepView(view))),
               Effect.withSpan("rpc.workflows.watchStep.refresh"),
             );
             const initialRead = getStep(actorId, ticket.id, stepId, interests, ticket, actor).pipe(
-              Effect.tap((view) => PerfTrace.annotatePayloadSize(view)),
+              Effect.tap((view) => PerfTrace.annotatePayloadSize(sentStepView(view))),
               Effect.withSpan("rpc.workflows.watchStep.initial"),
             );
             return tickets.watch(ticket, read, observeRecords(interests), initialRead);

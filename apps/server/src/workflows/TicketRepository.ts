@@ -52,6 +52,23 @@ const COLUMNS = `t.id, t.project_id AS "projectId", t.workflow_version_id AS "wo
   t.title, t.description, t.status, t.creator_user_id AS "creatorUserId", t.steps,
   t.created_at AS "createdAt"`;
 
+/** A ticket's columns with its steps' values, proposals and calculations left out, as lists read it. */
+const LIGHT_COLUMNS = `t.id, t.project_id AS "projectId", t.workflow_version_id AS "workflowVersionId",
+  t.title, '' AS description, t.status, t.creator_user_id AS "creatorUserId",
+  t.created_at AS "createdAt",
+  COALESCE((
+    SELECT jsonb_agg(jsonb_build_object(
+      'id', s -> 'id',
+      'stepDefinitionId', s -> 'stepDefinitionId',
+      'parentStepId', s -> 'parentStepId',
+      'assignee', s -> 'assignee',
+      'status', s -> 'status',
+      'enteredAt', s -> 'enteredAt',
+      'values', '{}'::jsonb
+    ))
+    FROM jsonb_array_elements(t.steps::jsonb) AS s
+  ), '[]'::jsonb)::text AS steps`;
+
 const IS_OPEN = `(t.status::jsonb ->> 'type') = 'open'`;
 
 const make = Effect.gen(function* () {
@@ -72,6 +89,11 @@ const make = Effect.gen(function* () {
     );
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM tickets t WHERE ${where}`.pipe(
+      Effect.flatMap(decodeRows),
+      Effect.orDie,
+    );
+  const readLight = (where: Fragment) =>
+    sql`SELECT ${sql.literal(LIGHT_COLUMNS)} FROM tickets t WHERE ${where}`.pipe(
       Effect.flatMap(decodeRows),
       Effect.orDie,
     );
@@ -155,26 +177,10 @@ const make = Effect.gen(function* () {
     listLightByStepIds: (stepIds: ReadonlyArray<string>) =>
       stepIds.length === 0
         ? Effect.succeed([] as ReadonlyArray<Ticket>)
-        : sql`SELECT t.id, t.project_id AS "projectId", t.workflow_version_id AS "workflowVersionId",
-              t.title, '' AS description, t.status, t.creator_user_id AS "creatorUserId",
-              t.created_at AS "createdAt",
-              COALESCE((
-                SELECT jsonb_agg(jsonb_build_object(
-                  'id', s -> 'id',
-                  'stepDefinitionId', s -> 'stepDefinitionId',
-                  'parentStepId', s -> 'parentStepId',
-                  'assignee', s -> 'assignee',
-                  'status', s -> 'status',
-                  'enteredAt', s -> 'enteredAt',
-                  'values', '{}'::jsonb
-                ))
-                FROM jsonb_array_elements(t.steps::jsonb) AS s
-              ), '[]'::jsonb)::text AS steps
-            FROM tickets t
-            WHERE t.id IN (
-              SELECT DISTINCT ts.ticket_id FROM ticket_steps ts
-              WHERE ${inJsonList(sql, "ts.step_id", stepIds)}
-            )`.pipe(Effect.flatMap(decodeRows), Effect.orDie),
+        : readLight(
+            sql`t.id IN (SELECT DISTINCT ts.ticket_id FROM ticket_steps ts
+              WHERE ${inJsonList(sql, "ts.step_id", stepIds)})`,
+          ),
     /** The project's tickets whose title holds `query`, newest first. */
     listForProject: (projectId: string, query: string) =>
       read(
@@ -185,8 +191,14 @@ const make = Effect.gen(function* () {
       read(
         sql`t.project_id = ${projectId} AND ${sql.literal(IS_OPEN)} ORDER BY t.created_at, t.id`,
       ),
+    /** The project's open tickets without their steps' values, for summaries. */
+    listOpenSummaries: (projectId: string) =>
+      readLight(
+        sql`t.project_id = ${projectId} AND ${sql.literal(IS_OPEN)} ORDER BY t.created_at, t.id`,
+      ),
+    /** The open tickets with a step assigned to `id`, without their steps' values. */
     listOpenInvolving: (id: string) =>
-      read(
+      readLight(
         sql`${sql.literal(IS_OPEN)} AND EXISTS (SELECT 1 FROM ticket_steps ts
             WHERE ts.ticket_id = t.id AND ts.assignee = ${id})
           ORDER BY t.created_at, t.id`,

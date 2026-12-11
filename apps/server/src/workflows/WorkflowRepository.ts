@@ -6,6 +6,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
+import * as ReadCache from "../persistence/ReadCache.ts";
+
 const Row = Schema.Struct({
   ...Workflow.fields,
   editorUserIds: Schema.fromJsonString(Workflow.fields.editorUserIds),
@@ -29,6 +31,7 @@ const VERSION_COLUMNS = `id, workflow_id AS "workflowId", number, revision,
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const frozenVersions = new Map<string, WorkflowVersion>();
+  const byId = ReadCache.make<string, Workflow | null>(sql);
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM workflows WHERE ${where}`.pipe(
       Effect.flatMap(decodeRows),
@@ -42,7 +45,8 @@ const make = Effect.gen(function* () {
 
   return {
     list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
-    get: (id: string) => read(sql`id = ${id}`).pipe(Effect.map(([workflow]) => workflow ?? null)),
+    get: (id: string) =>
+      byId.get(id, read(sql`id = ${id}`).pipe(Effect.map(([workflow]) => workflow ?? null))),
     /** The workflows with a version in which a step runs the automation. */
     listAttaching: (automationId: string) =>
       read(
@@ -63,7 +67,7 @@ const make = Effect.gen(function* () {
               ${row.isArchived})
             ON CONFLICT (id) DO UPDATE SET name = excluded.name,
               editor_user_ids = excluded.editor_user_ids, is_archived = excluded.is_archived`;
-      }).pipe(Effect.orDie),
+      }).pipe(byId.writing, Effect.orDie),
     versions: {
       get: (id: string) => {
         const cached = frozenVersions.get(id);

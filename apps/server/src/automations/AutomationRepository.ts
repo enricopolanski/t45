@@ -16,7 +16,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { inJsonList } from "../persistence/JsonList.ts";
+import * as ReadCache from "../persistence/ReadCache.ts";
 
 /** An optional value kept in a column that is null without it. */
 const nullable = <S extends Schema.Top>(schema: S) =>
@@ -55,18 +55,19 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const columns = sql.literal(COLUMNS);
 
-  const list =
-    sql`SELECT ${columns} FROM automations WHERE is_archived = 0 ORDER BY created_at, id`.pipe(
+  const cache = ReadCache.make<"all", ReadonlyArray<Automation>>(sql);
+  /** Every automation, archived ones included, oldest first. */
+  const all = cache.get(
+    "all",
+    sql`SELECT ${columns} FROM automations ORDER BY created_at, id`.pipe(
       Effect.flatMap(decodeAutomations),
       Effect.orDie,
-    );
+    ),
+  );
+  const live = all.pipe(Effect.map((automations) => automations.filter((a) => !a.isArchived)));
   /** An archived automation is as good as missing: nothing runs or changes it again. */
   const get = (id: AutomationId) =>
-    sql`SELECT ${columns} FROM automations WHERE id = ${id} AND is_archived = 0`.pipe(
-      Effect.flatMap(decodeAutomations),
-      Effect.map((automations) => automations[0] ?? null),
-      Effect.orDie,
-    );
+    live.pipe(Effect.map((automations) => automations.find((a) => a.id === id) ?? null));
   /** Inserts the automation, or replaces the one with its id. */
   const save = (automation: Automation) =>
     Effect.gen(function* () {
@@ -86,34 +87,28 @@ const make = Effect.gen(function* () {
             is_startable_by_agents = excluded.is_startable_by_agents,
             result_schema = excluded.result_schema, run_queue = excluded.run_queue,
             updated_at = excluded.updated_at`;
-    }).pipe(Effect.orDie);
+    }).pipe(cache.writing, Effect.orDie);
 
   return {
-    list,
+    list: live,
     get,
     /** Includes archived automations so earlier activity can still name them. */
     listByIds: (ids: ReadonlyArray<AutomationId>) =>
       ids.length === 0
         ? Effect.succeed([])
-        : sql`SELECT ${columns} FROM automations WHERE ${inJsonList(sql, "id", ids)}`.pipe(
-            Effect.flatMap(decodeAutomations),
-            Effect.orDie,
-          ),
+        : all.pipe(Effect.map((automations) => automations.filter((a) => ids.includes(a.id)))),
     /** The non-archived subset of `ids`. */
     listLiveIds: (ids: ReadonlyArray<AutomationId>) =>
       ids.length === 0
         ? Effect.succeed([] as ReadonlyArray<AutomationId>)
-        : sql<{ readonly id: AutomationId }>`SELECT id FROM automations
-            WHERE is_archived = 0 AND ${inJsonList(sql, "id", ids)}`.pipe(
-            Effect.map((rows) => rows.map((row) => row.id)),
-            Effect.orDie,
+        : live.pipe(
+            Effect.map((automations) =>
+              automations.flatMap((a) => (ids.includes(a.id) ? [a.id] : [])),
+            ),
           ),
     /** The agent's automations, without the archived ones. */
     listForAgent: (agentId: string) =>
-      sql`SELECT ${columns} FROM automations WHERE agent_id = ${agentId} AND is_archived = 0`.pipe(
-        Effect.flatMap(decodeAutomations),
-        Effect.orDie,
-      ),
+      live.pipe(Effect.map((automations) => automations.filter((a) => a.agentId === agentId))),
     save,
     /** The automations whose schedule is due by `now`. */
     listDue: (now: DateTime.Utc) =>
@@ -136,8 +131,12 @@ const make = Effect.gen(function* () {
       sql
         .withTransaction(
           Effect.gen(function* () {
-            const current = yield* get(id);
-            if (current === null) return null;
+            const [current] = yield* sql`SELECT ${columns} FROM automations
+                WHERE id = ${id} AND is_archived = 0`.pipe(
+              Effect.flatMap(decodeAutomations),
+              Effect.orDie,
+            );
+            if (current === undefined) return null;
             const automation = yield* change(current);
             yield* save(automation);
             return automation;
@@ -146,7 +145,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.catchTags({ SqlError: Effect.die })),
     archive: (id: AutomationId, at: DateTime.Utc) =>
       sql`UPDATE automations SET is_archived = 1, updated_at = ${DateTime.formatIso(at)}
-          WHERE id = ${id}`.pipe(Effect.asVoid, Effect.orDie),
+          WHERE id = ${id}`.pipe(Effect.asVoid, cache.writing, Effect.orDie),
   };
 });
 

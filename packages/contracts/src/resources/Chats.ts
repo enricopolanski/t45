@@ -163,7 +163,7 @@ export const Chats = RpcGroup.make(
    * their conversations there, latest first.
    */
   Rpc.make("getStepChat", {
-    payload: StepChatRef,
+    payload: Schema.Struct({ stepId: StringId }),
     success: Schema.Struct({
       assistants: Schema.Array(Schema.Struct({ agentId: StringId, name: Schema.String })),
       chats: Schema.Array(

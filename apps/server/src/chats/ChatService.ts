@@ -677,7 +677,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     getStepChat: Effect.fnUntraced(function* (input: Payload<"chats.getStepChat">, member: Member) {
       const [viewerAccess, allAgents, chats] = yield* Effect.all(
         [
-          projectAccess.stepViewerAccess(member.userId, input.ticketId, input.stepId),
+          projectAccess.stepViewerAccess(member.userId, input.stepId),
           agents.listSummaries,
           origins.listOnStep(member.userId, input.stepId),
         ],

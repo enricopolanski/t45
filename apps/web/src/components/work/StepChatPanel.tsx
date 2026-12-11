@@ -33,7 +33,7 @@ export function StepChatPanel({
 }) {
   const t = useTranslation();
   const step = { ticketId, stepId };
-  const { data, error, isPending, refresh } = useApiQuery(stepChats(step));
+  const { data, error, isPending, refresh } = useApiQuery(stepChats({ stepId }));
   // The chat sent to since the panel last opened is the latest, whatever the cache holds.
   useEffect(refresh, [refresh]);
   // The conversation the member opened here, in place of the latest one.

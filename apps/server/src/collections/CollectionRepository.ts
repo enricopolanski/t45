@@ -4,13 +4,14 @@ import {
   CollectionExtension,
   CollectionLayout,
 } from "@t45/contracts/models/Collection";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
+
+import * as ReadCache from "../persistence/ReadCache.ts";
 
 const decodeCollections = Schema.decodeUnknownEffect(Schema.Array(Collection));
 const encodeCollection = Schema.encodeEffect(
@@ -37,13 +38,11 @@ export class CollectionRepository extends Context.Service<
   }
 >()("t45/collections/CollectionRepository") {}
 
-const CACHE_TTL_MS = 10_000;
-
 export const layer = Layer.effect(
   CollectionRepository,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const byId = new Map<string, { readonly value: Collection; readonly expiresAt: number }>();
+    const byId = ReadCache.make<string, Collection | null>(sql);
     const read = (where: Fragment) =>
       sql<{ readonly collection: unknown }>`SELECT jsonb_build_object(
           'id', id, 'title', title, 'fields', fields::jsonb,
@@ -63,21 +62,12 @@ export const layer = Layer.effect(
       listExtensions: (parentCollectionId) =>
         read(sql`(extension ->> 'parentCollectionId') = ${parentCollectionId}`),
       get: (collectionId) =>
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis;
-          const cached = byId.get(collectionId);
-          if (cached !== undefined && cached.expiresAt > now) return cached.value;
-          const [collection] = yield* read(sql`id = ${collectionId}`);
-          if (collection !== undefined) {
-            byId.set(collectionId, { value: collection, expiresAt: now + CACHE_TTL_MS });
-          } else {
-            byId.delete(collectionId);
-          }
-          return collection ?? null;
-        }),
+        byId.get(
+          collectionId,
+          read(sql`id = ${collectionId}`).pipe(Effect.map(([collection]) => collection ?? null)),
+        ),
       save: (collection) =>
         Effect.gen(function* () {
-          byId.delete(collection.id);
           const row = yield* encodeCollection(collection);
           yield* sql`INSERT INTO collections (id, title, fields, primary_key_field_id,
               member_user_ids, is_published, column_order, layout, created_at, updated_at, extension)
@@ -92,12 +82,7 @@ export const layer = Layer.effect(
               layout = excluded.layout,
               extension = excluded.extension,
               updated_at = excluded.updated_at`;
-          yield* sql.afterCommit(
-            Effect.sync(() => {
-              byId.delete(collection.id);
-            }),
-          );
-        }).pipe(Effect.orDie),
+        }).pipe(byId.writing, Effect.orDie),
     });
   }),
 );

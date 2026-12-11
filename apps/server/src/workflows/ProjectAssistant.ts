@@ -89,14 +89,11 @@ export const makeAccess = Effect.gen(function* () {
    * Checks whether `memberId` sees the step and returns a predicate for active candidate agents
    * using one shared ticket + project + version + step-members load instead of N per-agent reads.
    */
-  const stepViewerAccess = Effect.fnUntraced(function* (
-    memberId: string,
-    ticketId: string,
-    stepId: string,
-  ) {
-    const [ticket, member] = yield* Effect.all([tickets.get(ticketId), activeActor(memberId)], {
-      concurrency: "unbounded",
-    });
+  const stepViewerAccess = Effect.fnUntraced(function* (memberId: string, stepId: string) {
+    const [ticket, member] = yield* Effect.all(
+      [tickets.getByStepId(stepId), activeActor(memberId)],
+      { concurrency: "unbounded" },
+    );
     const step = ticket === null ? null : stepInTicket(ticket, stepId);
     if (ticket === null || step === null) return null;
     const [version, project, allMembers] = yield* Effect.all(

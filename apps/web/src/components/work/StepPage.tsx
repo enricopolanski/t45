@@ -111,10 +111,9 @@ export function StepPage({
   const t = useTranslation();
   const stepView = isStepId(stepId) ? stepViews({ stepId }) : null;
   const { data: loadedView, error: loadError, refresh } = useApiQuery(stepView);
+  // Asked for alongside the step, not after it.
   const stepChat = useApiQuery(
-    chat === undefined || loadedView === null
-      ? null
-      : stepChats({ ticketId: loadedView.ticket.id, stepId: loadedView.step.id }),
+    chat === undefined || !isStepId(stepId) ? null : stepChats({ stepId }),
   ).data;
   const canChat = (stepChat?.assistants.length ?? 0) > 0;
   const isChatOpen = canChat && chat?.isOpen === true;

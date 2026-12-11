@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
+import * as ReadCache from "../persistence/ReadCache.ts";
 import { avatarJson, setAvatar } from "./avatars.ts";
 
 const decodeUsers = Schema.decodeUnknownEffect(Schema.Array(User));
@@ -51,6 +52,7 @@ export const layer = Layer.effect(
   UserRepository,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const byId = ReadCache.make<string, User | null>(sql);
     const select = (where: Fragment) =>
       sql`SELECT ${sql.literal(COLUMNS)} FROM users WHERE ${where} ORDER BY created_at, id`.pipe(
         Effect.flatMap(decodeUsers),
@@ -59,7 +61,8 @@ export const layer = Layer.effect(
 
     return UserRepository.of({
       list: select(sql`1 = 1`),
-      get: (userId) => select(sql`id = ${userId}`).pipe(Effect.map(([user]) => user ?? null)),
+      get: (userId) =>
+        byId.get(userId, select(sql`id = ${userId}`).pipe(Effect.map(([user]) => user ?? null))),
       register: (identity) => {
         const at = encodeCreatedAt(identity.createdAt);
         return sql
@@ -79,7 +82,7 @@ export const layer = Layer.effect(
               return yield* Effect.fromNullishOr(user);
             }),
           )
-          .pipe(Effect.orDie);
+          .pipe(byId.writing, Effect.orDie);
       },
       update: (user, upload = null) =>
         Effect.gen(function* () {
@@ -87,14 +90,15 @@ export const layer = Layer.effect(
           yield* sql`UPDATE users SET role = ${row.role}, state = ${row.state}, email = ${row.email},
             display_name = ${row.displayName}, ${setAvatar(sql, user.avatar, upload)},
             updated_at = ${row.updatedAt} WHERE id = ${row.id}`;
-        }).pipe(Effect.orDie),
+        }).pipe(byId.writing, Effect.orDie),
       setLocale: (userId, locale) =>
         sql`UPDATE users SET locale = ${locale} WHERE id = ${userId}`.pipe(
           Effect.asVoid,
+          byId.writing,
           Effect.orDie,
         ),
       remove: (userId) =>
-        sql`DELETE FROM users WHERE id = ${userId}`.pipe(Effect.asVoid, Effect.orDie),
+        sql`DELETE FROM users WHERE id = ${userId}`.pipe(Effect.asVoid, byId.writing, Effect.orDie),
       avatarImage: (userId) =>
         sql<{ readonly image: Uint8Array | null }>`
           SELECT avatar_image AS image FROM users WHERE id = ${userId}
