@@ -376,11 +376,11 @@ const make = Effect.gen(function* () {
 
   /** The workflow's steps, by definition id, an active person is a member of in the project. */
   const memberOf = Effect.fnUntraced(function* (userId: string, projectId: string) {
-    return new Set(
-      (yield* activeActor(userId)) !== null
-        ? yield* projects.members.stepIdsOf(projectId, userId)
-        : [],
+    const [actor, stepIds] = yield* Effect.all(
+      [activeActor(userId), projects.members.stepIdsOf(projectId, userId)],
+      { concurrency: "unbounded" },
     );
+    return new Set(actor !== null ? stepIds : []);
   });
 
   const notify = Effect.fnUntraced(function* (input: {
@@ -632,6 +632,15 @@ const make = Effect.gen(function* () {
   const buildAutomationContext = Effect.fnUntraced(function* (work: Work, step: Step) {
     const definition = definitionOf(work, step);
     const containing = ancestorSteps(work.ticket, step);
+    const [builtInputs, fieldViews, stepComments, stepFiles] = yield* Effect.all(
+      [
+        buildInputs(work, step),
+        buildStepFieldViews(work, step),
+        tickets.comments(step.id),
+        files.forStep(step.id),
+      ],
+      { concurrency: "unbounded" },
+    );
     return {
       projectName: work.project.name,
       ticketTitle: work.ticket.title,
@@ -642,16 +651,14 @@ const make = Effect.gen(function* () {
         name: nameOf(work, parent),
         instructions: definitionOf(work, parent).instructions,
       })),
-      inputs: summarizeRecords((yield* buildInputs(work, step)).inputs, true),
-      fields: summarizeRecords(yield* buildStepFieldViews(work, step), false),
-      comments: (yield* tickets.comments(step.id)).map(({ author, body, createdAt }) => ({
+      inputs: summarizeRecords(builtInputs.inputs, true),
+      fields: summarizeRecords(fieldViews, false),
+      comments: stepComments.map(({ author, body, createdAt }) => ({
         author,
         body,
         createdAt: DateTime.formatIso(createdAt),
       })),
-      attachments: (yield* files.forStep(step.id))
-        .filter((file) => file.fieldKey !== null)
-        .map(toFile),
+      attachments: stepFiles.filter((file) => file.fieldKey !== null).map(toFile),
     };
   });
 
@@ -804,11 +811,13 @@ const make = Effect.gen(function* () {
     work: Work,
     step: Step,
   ) {
-    const agent = yield* agents.get(agentId);
+    const [agent, access, agentCaps] = yield* Effect.all(
+      [agents.get(agentId), accessOf(work, agentId), capabilities.listForAgent(agentId)],
+      { concurrency: "unbounded" },
+    );
     if (agent === null) return false;
-    const access = yield* accessOf(work, agent.id);
     return (
-      canWorkSteps(agent, yield* capabilities.listForAgent(agent.id)) &&
+      canWorkSteps(agent, agentCaps) &&
       canUse(agent, actorId) &&
       // A done step's agent reads it as people do, to answer about it.
       (canSeeStep(access, work.ticket, step) || canBrowseHistory(work, access, step))
@@ -1175,16 +1184,28 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"getProjectBoard">,
   ) {
-    const project = yield* found(projects.getByIdOrSlug(input.idOrSlug));
-    const steps = yield* memberOf(actorId, project.id);
-    // Someone who is a member of no step has no board, whatever they manage.
-    if (steps.size === 0) return yield* new NotFound();
-    if (project.workflowVersionId === null)
-      return yield* new WorkflowRefused({ reason: "not_adopted" });
-    const [open, ticketVersions, adopted] = yield* Effect.all(
-      [tickets.listOpen(project.id), versionsOf(project.workflowId), adoptedOf(project)],
+    const [project, actor] = yield* Effect.all(
+      [found(projects.getByIdOrSlug(input.idOrSlug)), activeActor(actorId)],
       { concurrency: "unbounded" },
     );
+    if (actor === null) return yield* new NotFound();
+    if (project.workflowVersionId === null) {
+      const steps = new Set(yield* projects.members.stepIdsOf(project.id, actorId));
+      if (steps.size === 0) return yield* new NotFound();
+      return yield* new WorkflowRefused({ reason: "not_adopted" });
+    }
+    const [stepIds, open, ticketVersions, adopted] = yield* Effect.all(
+      [
+        projects.members.stepIdsOf(project.id, actorId),
+        tickets.listOpen(project.id),
+        versionsOf(project.workflowId),
+        adoptedOf(project),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const steps = new Set(stepIds);
+    // Someone who is a member of no step has no board, whatever they manage.
+    if (steps.size === 0) return yield* new NotFound();
     const visible = open.filter((ticket) => {
       const current = currentStep(ticket);
       return current !== null && steps.has(current.stepDefinitionId);
@@ -1974,23 +1995,41 @@ const make = Effect.gen(function* () {
     stepId: string,
     interests?: RecordInterests,
     loadedTicket?: Ticket,
+    loadedActor?: Effect.Success<ReturnType<typeof activeActor>>,
   ) {
-    const [work, actor] = yield* Effect.all(
-      [
-        loadedTicket === undefined ? loadTicket(ticketId) : workOf(loadedTicket),
-        activeActor(actorId),
-      ],
-      { concurrency: "unbounded" },
-    ).pipe(Effect.withSpan("perf.ticketAndActor"));
+    const actorEffect =
+      loadedActor === undefined ? activeActor(actorId) : Effect.succeed(loadedActor);
+    let work: Work;
+    let actor: Effect.Success<ReturnType<typeof activeActor>>;
+    let memberSteps: Set<string>;
+    if (loadedTicket !== undefined) {
+      const [loadedWork, resolvedActor, stepIds] = yield* Effect.all(
+        [
+          workOf(loadedTicket),
+          actorEffect,
+          projects.members.stepIdsOf(loadedTicket.projectId, actorId),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(Effect.withSpan("perf.ticketAndActor"));
+      work = loadedWork;
+      actor = resolvedActor;
+      memberSteps = actor !== null ? new Set(stepIds) : new Set<string>();
+    } else {
+      const [loadedWork, resolvedActor] = yield* Effect.all([loadTicket(ticketId), actorEffect], {
+        concurrency: "unbounded",
+      }).pipe(Effect.withSpan("perf.ticketAndActor"));
+      work = loadedWork;
+      actor = resolvedActor;
+      memberSteps =
+        actor !== null
+          ? new Set(
+              yield* projects.members
+                .stepIdsOf(work.project.id, actorId)
+                .pipe(Effect.withSpan("perf.memberSteps")),
+            )
+          : new Set<string>();
+    }
     const step = stepIn(work, stepId);
-    const memberSteps =
-      actor !== null
-        ? new Set(
-            yield* projects.members
-              .stepIdsOf(work.project.id, actorId)
-              .pipe(Effect.withSpan("perf.memberSteps")),
-          )
-        : new Set<string>();
     const access = ticketAccess(memberSteps, work.version, work.ticket);
     if (step === null || access === null) return yield* new NotFound();
     const canSee = canSeeStep(access, work.ticket, step);
@@ -2066,8 +2105,8 @@ const make = Effect.gen(function* () {
         review: (canReadLive && calculated?.kind === "script" && calculated.review
           ? Effect.all(
               [
-                scripts.readReview(work.ticket, stepDef, step),
-                scripts.readItems(work.ticket, stepDef, step),
+                scripts.readReview(work.ticket, stepDef, step, work.version),
+                scripts.readItems(work.ticket, stepDef, step, work.version),
               ],
               { concurrency: "unbounded" },
             ).pipe(
@@ -2110,18 +2149,8 @@ const make = Effect.gen(function* () {
           { concurrency: "unbounded" },
         ).pipe(Effect.withSpan("perf.otherSteps")),
         assignableUserIds: (isCompleted
-          ? Effect.succeed([] as Array<string>)
-          : projects.members.listForProject(work.project.id).pipe(
-              Effect.flatMap((members) =>
-                Effect.filter(
-                  members
-                    .filter((member) => member.stepId === root.stepDefinitionId)
-                    .map((member) => member.userId),
-                  (id) => Effect.map(activeActor(id), (foundActor) => foundActor !== null),
-                  { concurrency: "unbounded" },
-                ),
-              ),
-            )
+          ? Effect.succeed([] as ReadonlyArray<string>)
+          : projects.members.activeStepUserIds(work.project.id, root.stepDefinitionId)
         ).pipe(Effect.withSpan("perf.assignableUserIds")),
         proposals: Effect.gen(function* () {
           if (visibleProposals.length === 0) return [];
@@ -3273,18 +3302,13 @@ const make = Effect.gen(function* () {
             projects.get(projectId).pipe(Effect.map((project) => [projectId, project] as const)),
           { concurrency: "unbounded" },
         ),
-        tickets.listByStepIds(stepIds),
+        tickets.listStepSummaries(stepIds),
       ],
       { concurrency: "unbounded" },
     );
     const projectById = new Map(loadedProjects);
-    const ticketByStepId = new Map<string, Ticket>();
-    for (const ticket of loadedTickets) {
-      for (const step of ticket.steps) {
-        ticketByStepId.set(step.id, ticket);
-      }
-    }
-    const versionIds = [...new Set(loadedTickets.map((ticket) => ticket.workflowVersionId))];
+    const summaryByStepId = new Map(loadedTickets.map((summary) => [summary.stepId, summary]));
+    const versionIds = [...new Set(loadedTickets.map((summary) => summary.workflowVersionId))];
     const versionById = new Map(
       yield* Effect.forEach(
         versionIds,
@@ -3299,18 +3323,18 @@ const make = Effect.gen(function* () {
     for (const notification of rows) {
       const project = projectById.get(notification.projectId) ?? null;
       if (project === null) continue;
-      const ticket =
-        notification.stepId === null ? null : (ticketByStepId.get(notification.stepId) ?? null);
-      const step = ticket?.steps.find((candidate) => candidate.id === notification.stepId);
-      const version = ticket === null ? null : (versionById.get(ticket.workflowVersionId) ?? null);
+      const summary =
+        notification.stepId === null ? null : (summaryByStepId.get(notification.stepId) ?? null);
+      const version =
+        summary === null ? null : (versionById.get(summary.workflowVersionId) ?? null);
       views.push({
         ...notification,
         projectName: project.name,
-        ticketTitle: ticket?.title ?? null,
+        ticketTitle: summary?.ticketTitle ?? null,
         stepName:
-          step === undefined || version === null
+          summary === null || summary.stepDefinitionId === null || version === null
             ? null
-            : (findStep(version.steps, step.stepDefinitionId)?.step.name ?? null),
+            : (findStep(version.steps, summary.stepDefinitionId)?.step.name ?? null),
       });
     }
     return views;
@@ -3511,16 +3535,16 @@ const make = Effect.gen(function* () {
     watchStep: (actorId: string, stepId: string) =>
       Stream.unwrap(
         Effect.map(
-          found(tickets.getByStepId(stepId)).pipe(
-            Effect.withSpan("rpc.workflows.watchStep.lookup"),
-          ),
-          (ticket) => {
+          Effect.all([found(tickets.getByStepId(stepId)), activeActor(actorId)], {
+            concurrency: "unbounded",
+          }).pipe(Effect.withSpan("rpc.workflows.watchStep.lookup")),
+          ([ticket, actor]) => {
             const interests: RecordInterests = new Map();
             const read = getStep(actorId, ticket.id, stepId, interests).pipe(
               Effect.tap((view) => PerfTrace.annotatePayloadSize(view)),
               Effect.withSpan("rpc.workflows.watchStep.refresh"),
             );
-            const initialRead = getStep(actorId, ticket.id, stepId, interests, ticket).pipe(
+            const initialRead = getStep(actorId, ticket.id, stepId, interests, ticket, actor).pipe(
               Effect.tap((view) => PerfTrace.annotatePayloadSize(view)),
               Effect.withSpan("rpc.workflows.watchStep.initial"),
             );

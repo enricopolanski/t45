@@ -38,6 +38,7 @@ import {
   type Step,
   type Ticket,
   type Workflow,
+  type WorkflowVersion,
 } from "@t45/contracts/models/Workflow";
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
 import {
@@ -157,24 +158,29 @@ export const makeScriptCalculations = Effect.gen(function* () {
     steps: ReadonlyArray<StepDefinition>,
     binding: StepCalculator,
   ) {
+    const required: Array<{
+      readonly collectionId: string;
+      readonly fields: ReadonlyArray<string>;
+    }> = [];
     for (const input of Object.values(binding.inputs)) {
       if (input.records === undefined) continue;
       const field = getInputField(steps, input);
       if (field?.type !== "records" || (input.records.includeProposals && !field.isReviewed))
         return false;
-      const collection = yield* collectionAccess.requireReadable(actorId, field.collectionId).pipe(
-        Effect.catchTags({
-          NotFound: () => Effect.succeed(null),
-          AccessDenied: () => Effect.succeed(null),
-        }),
-      );
-      if (
-        collection === null ||
-        !input.records.fields.every((id) => collection.fields.some((field) => field.id === id))
-      )
-        return false;
+      required.push({ collectionId: field.collectionId, fields: input.records.fields });
     }
-    return true;
+    if (required.length === 0) return true;
+    const readable = yield* collectionAccess.readReadable(
+      actorId,
+      required.map(({ collectionId }) => collectionId),
+    );
+    return required.every(({ collectionId, fields }) => {
+      const collection = readable.get(collectionId) ?? null;
+      return (
+        collection !== null &&
+        fields.every((id) => collection.fields.some((field) => field.id === id))
+      );
+    });
   });
 
   const validate = Effect.fnUntraced(function* (
@@ -280,16 +286,86 @@ export const makeScriptCalculations = Effect.gen(function* () {
     });
   });
 
-  const readRequest = Effect.fnUntraced(function* (ticket: Ticket, destination: StepDefinition) {
+  const readRequest = Effect.fnUntraced(function* (
+    ticket: Ticket,
+    destination: StepDefinition,
+    loadedVersion?: WorkflowVersion,
+  ) {
     const binding = destination.calculator;
     if (binding?.kind !== "script") return null;
-    const version = yield* workflows.versions.get(ticket.workflowVersionId);
+    const version = loadedVersion ?? (yield* workflows.versions.get(ticket.workflowVersionId));
     if (version === null) return null;
-    const workflow = yield* workflows.get(version.workflowId);
-    const automation = yield* automations.get(AutomationId.make(binding.id));
+    const interests = new Map<string, Set<string>>();
+    const calculation = ticket.steps.findLast(
+      ({ stepDefinitionId }) => stepDefinitionId === destination.id,
+    )?.calculation;
+    const [workflow, automation, sources] = yield* Effect.all(
+      [
+        workflows.get(version.workflowId),
+        automations.get(AutomationId.make(binding.id)),
+        Effect.forEach(
+          Object.entries(binding.inputs),
+          Effect.fnUntraced(function* ([name, input]) {
+            const source = ticket.steps.find(
+              ({ stepDefinitionId }) => stepDefinitionId === input.stepId,
+            );
+            const field = getInputField(version.steps, input);
+            if (field?.type === "records" && input.records !== undefined) {
+              const [read, itemCollection] = yield* Effect.all(
+                [
+                  readRecordInput(field.collectionId, field.id, source, input.records, interests),
+                  binding.items?.input === name
+                    ? collections.get(field.collectionId)
+                    : Effect.succeed(null),
+                ],
+                { concurrency: "unbounded" },
+              );
+              // People's entries on the step stand in for the record's values; excluded records drop out.
+              const itemFields = itemCollection?.fields ?? [];
+              const rows =
+                binding.items?.input === name
+                  ? read.flatMap((row) =>
+                      calculation?.excludedItems?.[row.key] === undefined
+                        ? [
+                            {
+                              ...row,
+                              values: withItemEdits(
+                                itemFields,
+                                row.values,
+                                withoutReadOnlyEdits(binding.items!, calculation?.items?.[row.key]),
+                              ),
+                            },
+                          ]
+                        : [],
+                    )
+                  : withCandidateNotes(
+                      withoutRemovedCandidates(read, calculation?.removedCandidates),
+                      calculation?.candidateNotes,
+                    );
+              return {
+                name,
+                label: field.label,
+                value: rows,
+                historyValue: rows.map(({ key, status }) => ({ key, status })),
+              };
+            }
+            const value = source?.values[input.fieldId] ?? null;
+            return { name, label: field?.label ?? name, value, historyValue: value };
+          }),
+          { concurrency: "unbounded" },
+        ),
+      ],
+      { concurrency: "unbounded" },
+    );
     if (workflow === null || automation === null) return null;
-    const program = yield* getProgram(automation, workflow);
-    if (program === null) return null;
+    const [program, canRead] = yield* Effect.all(
+      [
+        getProgram(automation, workflow),
+        canReadRecordInputs(workflow.creatorUserId, version.steps, binding),
+      ],
+      { concurrency: "unbounded" },
+    );
+    if (program === null || !canRead) return null;
     const { entrypoint, inputs, outputs, review } = program.calculator;
     if (
       review !== binding.review ||
@@ -299,62 +375,6 @@ export const makeScriptCalculations = Effect.gen(function* () {
       !outputs.every((name) => Object.hasOwn(binding.outputs, name))
     )
       return null;
-    if (!(yield* canReadRecordInputs(workflow.creatorUserId, version.steps, binding))) return null;
-    const interests = new Map<string, Set<string>>();
-    const calculation = ticket.steps.findLast(
-      ({ stepDefinitionId }) => stepDefinitionId === destination.id,
-    )?.calculation;
-    const sources = yield* Effect.forEach(
-      Object.entries(binding.inputs),
-      Effect.fnUntraced(function* ([name, input]) {
-        const source = ticket.steps.find(
-          ({ stepDefinitionId }) => stepDefinitionId === input.stepId,
-        );
-        const field = getInputField(version.steps, input);
-        if (field?.type === "records" && input.records !== undefined) {
-          const read = yield* readRecordInput(
-            field.collectionId,
-            field.id,
-            source,
-            input.records,
-            interests,
-          );
-          // People's entries on the step stand in for the record's values; excluded records drop out.
-          const itemFields =
-            binding.items?.input === name
-              ? ((yield* collections.get(field.collectionId))?.fields ?? [])
-              : [];
-          const rows =
-            binding.items?.input === name
-              ? read.flatMap((row) =>
-                  calculation?.excludedItems?.[row.key] === undefined
-                    ? [
-                        {
-                          ...row,
-                          values: withItemEdits(
-                            itemFields,
-                            row.values,
-                            withoutReadOnlyEdits(binding.items!, calculation?.items?.[row.key]),
-                          ),
-                        },
-                      ]
-                    : [],
-                )
-              : withCandidateNotes(
-                  withoutRemovedCandidates(read, calculation?.removedCandidates),
-                  calculation?.candidateNotes,
-                );
-          return {
-            name,
-            label: field.label,
-            value: rows,
-            historyValue: rows.map(({ key, status }) => ({ key, status })),
-          };
-        }
-        const value = source?.values[input.fieldId] ?? null;
-        return { name, label: field?.label ?? name, value, historyValue: value };
-      }),
-    );
     const request: ScriptRequest = {
       entrypoint,
       files: program.agent.files,
@@ -392,10 +412,16 @@ export const makeScriptCalculations = Effect.gen(function* () {
       .list(ticketId, destinationId, SCRIPT_RESULT_KEY, 1)
       .pipe(Effect.map(([entry]) => entry));
 
-  const read = Effect.fnUntraced(function* (ticket: Ticket, destination: StepDefinition) {
-    const request = yield* readRequest(ticket, destination);
+  const read = Effect.fnUntraced(function* (
+    ticket: Ticket,
+    destination: StepDefinition,
+    loadedVersion?: WorkflowVersion,
+  ) {
+    const [request, result] = yield* Effect.all(
+      [readRequest(ticket, destination, loadedVersion), latest(ticket.id, destination.id)],
+      { concurrency: "unbounded" },
+    );
     if (request === null) return null;
-    const result = yield* latest(ticket.id, destination.id);
     return result?.snapshot.inputRevision === request.revision ? result : null;
   });
   const readValues = (ticket: Ticket, destination: StepDefinition) =>
@@ -601,9 +627,14 @@ export const makeScriptCalculations = Effect.gen(function* () {
     ticket: Ticket,
     destination: StepDefinition,
     step: Step,
+    loadedVersion?: WorkflowVersion,
   ) {
-    const current = yield* read(ticket, destination);
-    const result = current ?? (yield* latest(ticket.id, destination.id));
+    const [request, result] = yield* Effect.all(
+      [readRequest(ticket, destination, loadedVersion), latest(ticket.id, destination.id)],
+      { concurrency: "unbounded" },
+    );
+    const current =
+      request !== null && result?.snapshot.inputRevision === request.revision ? result : null;
     if (current === null) yield* scheduleTicket(ticket.id);
     const review = result?.snapshot.review;
     const revision = result?.snapshot.inputRevision;
@@ -702,21 +733,24 @@ export const makeScriptCalculations = Effect.gen(function* () {
     ticket: Ticket,
     destination: StepDefinition,
     step: Step,
+    loadedVersion?: WorkflowVersion,
   ) {
     const binding = destination.calculator;
     const config = binding?.items;
     const input = config === undefined ? undefined : binding?.inputs[config.input];
     if (config === undefined || input?.records === undefined) return null;
-    const version = yield* workflows.versions.get(ticket.workflowVersionId);
+    const version = loadedVersion ?? (yield* workflows.versions.get(ticket.workflowVersionId));
     const field = version === null ? undefined : getInputField(version.steps, input);
     if (version === null || field?.type !== "records") return null;
-    const collection = yield* collections.get(field.collectionId);
-    if (collection === null) return null;
     const source = ticket.steps.find(({ stepDefinitionId }) => stepDefinitionId === input.stepId);
-    const linked = yield* records.listByKeys(
-      field.collectionId,
-      recordKeys(source?.values[input.fieldId]),
+    const [collection, linked] = yield* Effect.all(
+      [
+        collections.get(field.collectionId),
+        records.listByKeys(field.collectionId, recordKeys(source?.values[input.fieldId])),
+      ],
+      { concurrency: "unbounded" },
     );
+    if (collection === null) return null;
     const definitions = config.fields.flatMap((id) =>
       collection.fields.filter((definition) => definition.id === id),
     );

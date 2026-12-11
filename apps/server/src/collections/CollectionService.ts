@@ -108,7 +108,10 @@ const make = Effect.gen(function* () {
   const activeActor = yield* makeActiveActor;
   const agents = yield* AgentRepository;
 
-  const requireCapability = Effect.fnUntraced(function* (caller: Caller) {
+  const requireCapability = Effect.fnUntraced(function* (
+    caller: Caller & { readonly kind?: "user" | "agent" },
+  ) {
+    if (caller.sessionId !== undefined || caller.kind === "user") return;
     const agent = yield* agents.get(caller.id);
     if (
       agent === null ||
@@ -572,6 +575,47 @@ const make = Effect.gen(function* () {
       const actor = yield* activeActor(actorId);
       if (actor === null) return yield* new NotFound();
       return yield* find(actor, collectionId);
+    }),
+
+    /**
+     * Loads and authorizes a set of collections for `actorId` in one actor check plus parallel
+     * collection reads, returning null for any missing or unreadable collection.
+     */
+    readReadable: Effect.fnUntraced(function* (
+      actorId: string,
+      collectionIds: ReadonlyArray<string>,
+    ) {
+      const uniqueIds = [...new Set(collectionIds)];
+      if (uniqueIds.length === 0) return new Map<string, Collection | null>();
+      const [actor, loaded] = yield* Effect.all(
+        [
+          activeActor(actorId),
+          Effect.forEach(
+            uniqueIds,
+            (id) => collections.get(id).pipe(Effect.map((c) => [id, c] as const)),
+            { concurrency: "unbounded" },
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (actor === null)
+        return new Map<string, Collection | null>(uniqueIds.map((id) => [id, null]));
+      const allowed = yield* requireCapability(actor).pipe(
+        Effect.as(true),
+        Effect.catchTags({ AccessDenied: () => Effect.succeed(false) }),
+      );
+      if (!allowed) return new Map<string, Collection | null>(uniqueIds.map((id) => [id, null]));
+      const checked = yield* Effect.forEach(
+        loaded,
+        ([id, collection]) =>
+          collection === null
+            ? Effect.succeed([id, null] as const)
+            : canRead(actor, collection).pipe(
+                Effect.map((ok) => [id, ok ? collection : null] as const),
+              ),
+        { concurrency: "unbounded" },
+      );
+      return new Map<string, Collection | null>(checked);
     }),
 
     /** Whether the actor opens a file a collection's record holds. */

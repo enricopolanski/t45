@@ -14,7 +14,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
-import { AgentRepository } from "../agents/AgentRepository.ts";
 import * as ServerConfig from "../config.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 
@@ -155,14 +154,23 @@ export const layer = Layer.unwrap(
 const SESSION_TTL = Duration.days(30);
 
 /** The person or agent with the id as the actor they act as, or null when they are not active. */
+const ActiveActorRow = Schema.Struct({
+  role: Role,
+  isAgent: Schema.Boolean,
+});
+const decodeActiveActorRows = Schema.decodeUnknownEffect(Schema.Array(ActiveActorRow));
+
 export const makeActiveActor = Effect.gen(function* () {
-  const users = yield* UserRepository;
-  const agents = yield* AgentRepository;
+  const sql = yield* SqlClient.SqlClient;
   return Effect.fnUntraced(function* (id: string) {
-    const user = yield* users.get(id);
-    if (user !== null) return user.state === "active" ? { id, role: user.role } : null;
-    const agent = yield* agents.get(id);
-    return agent?.status === "active" ? { id, role: agent.role } : null;
+    const rows = yield* sql`
+      SELECT role, FALSE AS "isAgent" FROM users WHERE id = ${id} AND state = 'active'
+      UNION ALL
+      SELECT role, TRUE AS "isAgent" FROM agents WHERE id = ${id} AND status = 'active'
+      LIMIT 1`.pipe(Effect.flatMap(decodeActiveActorRows), Effect.orDie);
+    const [row] = rows;
+    if (row === undefined) return null;
+    return { id, role: row.role, kind: row.isAgent ? ("agent" as const) : ("user" as const) };
   });
 });
 

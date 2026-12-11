@@ -510,16 +510,24 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     }),
     listTargets: (member: Member) =>
       Effect.gen(function* () {
-        const available = (yield* agents.list).filter(
+        const [allAgents, memberProjects] = yield* Effect.all(
+          [agents.list, projectAccess.list(member.userId)],
+          { concurrency: "unbounded" },
+        );
+        const available = allAgents.filter(
           (agent) => canChatWithMembers(agent) && canUse(agent, member.userId),
         );
-        const scoped = yield* Effect.forEach(available, (agent) =>
-          Effect.all({
-            agent: Effect.succeed(agent),
-            requiresProject: requiresProject(agent),
-            selected: capabilities.listForAgent(agent.id),
-          }),
-        );
+        const capsByAgent = yield* capabilities.listForAgents(available.map((agent) => agent.id));
+        const scoped = available.map((agent) => {
+          const selected = capsByAgent.get(agent.id) ?? [];
+          return {
+            agent,
+            requiresProject: selected.some((capability) =>
+              capability.requiredContext?.includes("projectId"),
+            ),
+            selected,
+          };
+        });
         // An agent whose every tool works a step is chatted with on its steps only.
         const plain = scoped
           .filter(
@@ -539,7 +547,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
           .filter((entry) => entry.requiresProject)
           .map((entry) => entry.agent);
         if (assistants.length === 0) return plain;
-        const bound = (yield* projectAccess.list(member.userId)).flatMap((project) =>
+        const bound = memberProjects.flatMap((project) =>
           assistants.map((agent) => ({
             agentId: agent.id,
             name: assistants.length === 1 ? project.name : `${project.name} · ${agent.name}`,
@@ -667,17 +675,24 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       }),
 
     getStepChat: Effect.fnUntraced(function* (input: Payload<"chats.getStepChat">, member: Member) {
-      if (!(yield* projectAccess.seesStep(member.userId, input.ticketId, input.stepId)))
-        return yield* notFound();
-      const assistants = yield* Effect.filter(
-        (yield* agents.list).filter(
-          (agent) => canChatWithMembers(agent) && canUse(agent, member.userId),
-        ),
-        (agent) => projectAccess.seesStep(agent.id, input.ticketId, input.stepId),
+      const [viewerAccess, allAgents, chats] = yield* Effect.all(
+        [
+          projectAccess.stepViewerAccess(member.userId, input.ticketId, input.stepId),
+          agents.list,
+          origins.listOnStep(member.userId, input.stepId),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (viewerAccess === null) return yield* notFound();
+      const assistants = allAgents.filter(
+        (agent) =>
+          canChatWithMembers(agent) &&
+          canUse(agent, member.userId) &&
+          viewerAccess.canActiveAgentSee(agent.id),
       );
       return {
         assistants: assistants.map((agent) => ({ agentId: agent.id, name: agent.name })),
-        chats: yield* origins.listOnStep(member.userId, input.stepId),
+        chats,
       };
     }),
 

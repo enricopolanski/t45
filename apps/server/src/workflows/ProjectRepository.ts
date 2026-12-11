@@ -112,6 +112,19 @@ const make = Effect.gen(function* () {
       listForProject: (projectId: string) =>
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
             WHERE project_id = ${projectId} ORDER BY step_id, user_id`.pipe(Effect.orDie),
+      /** Active users and agents assigned to `stepId` in `projectId`, filtered in one query. */
+      activeStepUserIds: (projectId: string, stepId: string) =>
+        sql<{ readonly userId: string }>`SELECT sm.user_id AS "userId"
+            FROM step_members sm
+            WHERE sm.project_id = ${projectId} AND sm.step_id = ${stepId}
+              AND (
+                EXISTS (SELECT 1 FROM users u WHERE u.id = sm.user_id AND u.state = 'active')
+                OR EXISTS (SELECT 1 FROM agents a WHERE a.id = sm.user_id AND a.status = 'active')
+              )
+            ORDER BY sm.user_id`.pipe(
+          Effect.map((rows) => rows.map((row) => row.userId)),
+          Effect.orDie,
+        ),
       /** The definition ids of the workflow's steps `userId` is a member of in the project. */
       /** Everyone is a member of the support board's step, stored or not. */
       stepIdsOf: (projectId: string, userId: string) =>

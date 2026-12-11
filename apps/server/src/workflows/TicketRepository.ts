@@ -121,15 +121,33 @@ const make = Effect.gen(function* () {
       sql`SELECT ${sql.literal(COLUMNS)} FROM ticket_steps ts
           JOIN tickets t ON t.id = ts.ticket_id
         WHERE ts.step_id = ${stepId}`.pipe(Effect.flatMap(decodeRows), Effect.orDie, first),
-    listByStepIds: (stepIds: ReadonlyArray<string>) =>
+    listStepSummaries: (stepIds: ReadonlyArray<string>) =>
       stepIds.length === 0
-        ? Effect.succeed([] as ReadonlyArray<Ticket>)
-        : sql`SELECT DISTINCT ON (t.id) ${sql.literal(COLUMNS)} FROM ticket_steps ts
+        ? Effect.succeed(
+            [] as ReadonlyArray<{
+              readonly stepId: string;
+              readonly ticketTitle: string;
+              readonly workflowVersionId: string;
+              readonly stepDefinitionId: string | null;
+            }>,
+          )
+        : sql<{
+            readonly stepId: string;
+            readonly ticketTitle: string;
+            readonly workflowVersionId: string;
+            readonly stepDefinitionId: string | null;
+          }>`SELECT ts.step_id AS "stepId",
+              t.title AS "ticketTitle",
+              t.workflow_version_id AS "workflowVersionId",
+              (
+                SELECT s ->> 'stepDefinitionId'
+                FROM jsonb_array_elements(t.steps::jsonb) AS s
+                WHERE s ->> 'id' = ts.step_id
+                LIMIT 1
+              ) AS "stepDefinitionId"
+            FROM ticket_steps ts
             JOIN tickets t ON t.id = ts.ticket_id
-          WHERE ${inJsonList(sql, "ts.step_id", stepIds)}`.pipe(
-            Effect.flatMap(decodeRows),
-            Effect.orDie,
-          ),
+            WHERE ${inJsonList(sql, "ts.step_id", stepIds)}`.pipe(Effect.orDie),
     /** The project's tickets whose title holds `query`, newest first. */
     listForProject: (projectId: string, query: string) =>
       read(
