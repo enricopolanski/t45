@@ -18,7 +18,7 @@ export const layer = (hyperdrive: Hyperdrive, schema?: string) =>
     ...HYPERDRIVE_OPTIONS,
     schema,
     minConnections: 2,
-    maxConnections: 15,
+    maxConnections: 35,
   });
 
 /** Disposable PostgreSQL schema for an isolated benchmark attempt. */

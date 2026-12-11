@@ -47,6 +47,14 @@ export const AutomationRun = Schema.Struct({
   endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   status: RunStatus,
   latestReport: Schema.NullOr(Report),
+  /** The step's ticket title and actions when the viewer sees it; omitted otherwise. */
+  step: Schema.optionalKey(
+    Schema.Struct({
+      ticketTitle: Schema.String,
+      canRun: Schema.Boolean,
+      canStop: Schema.Boolean,
+    }),
+  ),
 });
 export type AutomationRun = typeof AutomationRun.Type;
 

@@ -148,6 +148,33 @@ const make = Effect.gen(function* () {
             FROM ticket_steps ts
             JOIN tickets t ON t.id = ts.ticket_id
             WHERE ${inJsonList(sql, "ts.step_id", stepIds)}`.pipe(Effect.orDie),
+    /**
+     * Loads tickets holding any of `stepIds` with step values/proposals/calculations stripped in
+     * SQL, for access and status checks across large lists without transferring megabytes of JSON.
+     */
+    listLightByStepIds: (stepIds: ReadonlyArray<string>) =>
+      stepIds.length === 0
+        ? Effect.succeed([] as ReadonlyArray<Ticket>)
+        : sql`SELECT t.id, t.project_id AS "projectId", t.workflow_version_id AS "workflowVersionId",
+              t.title, '' AS description, t.status, t.creator_user_id AS "creatorUserId",
+              t.created_at AS "createdAt",
+              COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                  'id', s -> 'id',
+                  'stepDefinitionId', s -> 'stepDefinitionId',
+                  'parentStepId', s -> 'parentStepId',
+                  'assignee', s -> 'assignee',
+                  'status', s -> 'status',
+                  'enteredAt', s -> 'enteredAt',
+                  'values', '{}'::jsonb
+                ))
+                FROM jsonb_array_elements(t.steps::jsonb) AS s
+              ), '[]'::jsonb)::text AS steps
+            FROM tickets t
+            WHERE t.id IN (
+              SELECT DISTINCT ts.ticket_id FROM ticket_steps ts
+              WHERE ${inJsonList(sql, "ts.step_id", stepIds)}
+            )`.pipe(Effect.flatMap(decodeRows), Effect.orDie),
     /** The project's tickets whose title holds `query`, newest first. */
     listForProject: (projectId: string, query: string) =>
       read(

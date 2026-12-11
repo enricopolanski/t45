@@ -23,11 +23,24 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import { type Agent, canUse } from "@t45/contracts/models/Agent";
-import { canAttachAgent, canWorkSteps } from "@t45/contracts/models/Workflow";
+import {
+  canAttachAgent,
+  canReadStepHistory,
+  canSeeStep,
+  canWorkSteps,
+  findStep,
+  isActionable,
+  ticketAccess,
+  type Step,
+  type Ticket,
+} from "@t45/contracts/models/Workflow";
 import * as Struct from "effect/Struct";
 import { AgentRepository } from "../agents/AgentRepository.ts";
+import { makeActiveActor } from "../auth/Authentication.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
+import { ProjectRepository } from "../workflows/ProjectRepository.ts";
+import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { ChatService } from "../chats/ChatService.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
@@ -50,7 +63,10 @@ export const layer = Automations.middleware(Authorization).toLayer(
     const chatRepository = yield* ChatRepository;
     const changes = yield* ChatEvents;
     const agents = yield* AgentRepository;
+    const activeActor = yield* makeActiveActor;
     const capabilities = yield* CapabilityRepository;
+    const projects = yield* ProjectRepository;
+    const tickets = yield* TicketRepository;
     const workflows = yield* WorkflowRepository;
     const schedules = yield* Schedules;
     const records = yield* CollectionRecordRepository;
@@ -184,20 +200,122 @@ export const layer = Automations.middleware(Authorization).toLayer(
       }).pipe(Effect.scoped);
 
     const list = Effect.gen(function* () {
-      const runs = yield* chatRepository.origins.listAutomated;
-      return (yield* automations.list).map((automation) => ({
-        ...automation,
-        runs: runs
-          .filter(({ trigger }) => trigger.automationId === automation.id)
-          .map(({ trigger, ...run }) => ({
-            ...run,
-            stepId: trigger.type === "step" ? trigger.stepId : null,
-            ranBy: "startedByActorId" in trigger ? trigger.startedByActorId : null,
-            isAutomatic: trigger.type === "step" && trigger.isAutomatic,
-            phase: trigger.type === "step" ? (trigger.phase ?? 1) : 1,
-            parentChatId: trigger.type === "agent" ? trigger.parentChatId : null,
-          })),
-      }));
+      const { id: actorId } = yield* CurrentActor;
+      const [runs, allAutomations, actor, memberships] = yield* Effect.all(
+        [
+          chatRepository.origins.listAutomated,
+          automations.list,
+          activeActor(actorId),
+          projects.members.listForUser(actorId),
+        ],
+        { concurrency: "unbounded" },
+      );
+      const stepIds = [
+        ...new Set(
+          runs.flatMap(({ trigger }) => (trigger.type === "step" ? [trigger.stepId] : [])),
+        ),
+      ];
+      const [lightTickets, allProjects] =
+        stepIds.length === 0
+          ? ([[] as ReadonlyArray<Ticket>, []] as const)
+          : yield* Effect.all([tickets.listLightByStepIds(stepIds), projects.list], {
+              concurrency: "unbounded",
+            });
+      const versionIds = [...new Set(lightTickets.map((ticket) => ticket.workflowVersionId))];
+      const versionsById = new Map(
+        yield* Effect.forEach(
+          versionIds,
+          (versionId) =>
+            workflows.versions
+              .get(versionId)
+              .pipe(Effect.map((version) => [versionId, version] as const)),
+          { concurrency: "unbounded" },
+        ),
+      );
+      const projectsById = new Map(allProjects.map((project) => [project.id, project]));
+      const memberStepsByProject = new Map<string, Set<string>>();
+      if (actor !== null) {
+        for (const row of memberships) {
+          let set = memberStepsByProject.get(row.projectId);
+          if (set === undefined) {
+            set = new Set();
+            memberStepsByProject.set(row.projectId, set);
+          }
+          set.add(row.stepId);
+        }
+      }
+      const stepInfoById = new Map<
+        string,
+        {
+          readonly ticketTitle: string;
+          readonly isRunnable: boolean;
+          readonly attachedAutomationIds: ReadonlySet<AutomationId>;
+        }
+      >();
+      for (const ticket of lightTickets) {
+        const project = projectsById.get(ticket.projectId);
+        const version = versionsById.get(ticket.workflowVersionId) ?? null;
+        if (project === undefined || version === null) continue;
+        const memberSteps = memberStepsByProject.get(project.id) ?? new Set<string>();
+        const access = ticketAccess(memberSteps, version, ticket);
+        if (access === null) continue;
+        const isOpen = ticket.status.type === "open";
+        for (const step of ticket.steps as ReadonlyArray<Step>) {
+          if (
+            !canSeeStep(access, ticket, step) &&
+            !canReadStepHistory(access, project, version, ticket, step)
+          )
+            continue;
+          const stepDef = findStep(version.steps, step.stepDefinitionId)?.step;
+          stepInfoById.set(step.id, {
+            ticketTitle: ticket.title,
+            isRunnable: isOpen && isActionable(step),
+            attachedAutomationIds: new Set(stepDef?.automationIds ?? []),
+          });
+        }
+      }
+      return allAutomations.map((automation) => {
+        const matchingRuns = runs.filter(({ trigger }) => trigger.automationId === automation.id);
+        const latestRunningStepIds = new Set<string>();
+        const seenSteps = new Set<string>();
+        for (const { trigger, status } of matchingRuns) {
+          if (trigger.type !== "step" || seenSteps.has(trigger.stepId)) continue;
+          seenSteps.add(trigger.stepId);
+          if (status === "running") latestRunningStepIds.add(trigger.stepId);
+        }
+        return {
+          ...automation,
+          runs: matchingRuns.map(({ trigger, ...run }) => {
+            const stepId = trigger.type === "step" ? trigger.stepId : null;
+            const info = stepId === null ? undefined : stepInfoById.get(stepId);
+            const canRunStep =
+              info !== undefined &&
+              info.isRunnable &&
+              info.attachedAutomationIds.has(automation.id);
+            return {
+              ...run,
+              stepId,
+              ranBy: "startedByActorId" in trigger ? trigger.startedByActorId : null,
+              isAutomatic: trigger.type === "step" && trigger.isAutomatic,
+              phase: trigger.type === "step" ? (trigger.phase ?? 1) : 1,
+              parentChatId: trigger.type === "agent" ? trigger.parentChatId : null,
+              ...(info === undefined
+                ? {}
+                : {
+                    step: {
+                      ticketTitle: info.ticketTitle,
+                      canRun: canRunStep,
+                      canStop:
+                        canRunStep &&
+                        run.status === "running" &&
+                        stepId !== null &&
+                        latestRunningStepIds.has(stepId),
+                    },
+                  }),
+            };
+          }),
+        };
+      });
     });
 
     return Automations.of({
@@ -229,15 +347,29 @@ export const layer = Automations.middleware(Authorization).toLayer(
       "automations.listForSteps": () =>
         Effect.gen(function* () {
           const { id } = yield* CurrentActor;
-          const available = new Set<string>();
-          for (const agent of yield* agents.list) {
-            if (
-              canUse(agent, id) &&
-              canWorkSteps(agent, yield* capabilities.listForAgent(agent.id))
-            )
-              available.add(agent.id);
-          }
-          return (yield* automations.list)
+          const [allAgents, allAutomations] = yield* Effect.all(
+            [agents.listSummaries, automations.list],
+            { concurrency: "unbounded" },
+          );
+          const usable = allAgents.filter(
+            (agent) => agent.status === "active" && canUse(agent, id),
+          );
+          const contextsByAgent = yield* capabilities.listRequiredContextsForAgents(
+            usable.map((agent) => agent.id),
+          );
+          const available = new Set(
+            usable
+              .filter((agent) =>
+                canWorkSteps(
+                  agent,
+                  (contextsByAgent.get(agent.id) ?? []).map((requiredContext) => ({
+                    requiredContext,
+                  })),
+                ),
+              )
+              .map((agent) => agent.id),
+          );
+          return allAutomations
             .filter((automation) => available.has(automation.agentId))
             .map(({ nextPhases = [], ...automation }) => ({
               ...Struct.pick(automation, ["id", "title", "prompt", "agentId", "firstPhaseTitle"]),

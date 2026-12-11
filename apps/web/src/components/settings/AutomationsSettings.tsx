@@ -30,7 +30,6 @@ import { agentsList, stepAutomationList } from "../../state/agents";
 import { appAtomRegistry } from "../../state/atomRegistry";
 import { apiWatch, useApiQuery } from "../../state/rpc";
 import { useSession } from "../../state/session";
-import { stepViews } from "../../state/work";
 import {
   formatDayAwareTimestamp,
   formatDurationLabel,
@@ -308,18 +307,15 @@ function AutomationRunRow({
   const now = useNowMinute();
   const { busy, act } = useAction();
   const title = runTitle(automation, run.phase);
-  const { data: view } = useApiQuery(
-    run.stepId === null ? null : stepViews({ stepId: run.stepId }),
-  );
-  const stepAutomation = view?.automations.find(({ id }) => id === automation.id) ?? null;
+  const step = run.step ?? null;
   const { label, Icon, tone } = RUN_STATUSES[run.status];
   const callOnStep = (tag: "workflows.runStepAutomation" | "workflows.stopStepAutomation") =>
-    view &&
+    run.stepId !== null &&
     void act(
       tag === "workflows.stopStepAutomation"
         ? t("Could not stop run")
         : t("Could not run automation"),
-      () => api(tag, { stepId: view.step.id, automationId: automation.id }),
+      () => api(tag, { stepId: run.stepId!, automationId: automation.id }),
     );
   const runAgain =
     run.stepId === null
@@ -327,7 +323,7 @@ function AutomationRunRow({
           void act(t("Could not run automation"), () =>
             api("automations.runNow", { id: automation.id }),
           )
-      : stepAutomation?.runLabel != null
+      : step?.canRun
         ? () => callOnStep("workflows.runStepAutomation")
         : null;
   return (
@@ -339,10 +335,10 @@ function AutomationRunRow({
           </span>
           <span className="min-w-0 font-semibold">{title}</span>
           <span className="text-xs text-muted-foreground">
-            {view ? (
+            {step !== null && run.stepId !== null ? (
               <Link
                 to="/my-work/$stepId/runs/$chatId"
-                params={{ stepId: view.step.id, chatId: run.chatId }}
+                params={{ stepId: run.stepId, chatId: run.chatId }}
                 className="hover:text-foreground hover:underline"
               >
                 #{number}
@@ -374,13 +370,13 @@ function AutomationRunRow({
         )}
       </div>
       <div className="flex min-w-0 shrink basis-45 pt-px">
-        {view && (
+        {step !== null && run.stepId !== null && (
           <Link
             to="/my-work/$stepId"
-            params={{ stepId: view.step.id }}
+            params={{ stepId: run.stepId }}
             className="inline-flex h-5.5 max-w-full items-center truncate rounded-full bg-info/8 px-2 text-xs font-medium text-info-foreground hover:underline"
           >
-            {view.ticket.title}
+            {step.ticketTitle}
           </Link>
         )}
       </div>
@@ -394,7 +390,7 @@ function AutomationRunRow({
       </div>
       <div className="flex shrink-0 basis-16 justify-end">
         {run.status === "running"
-          ? stepAutomation?.canStop && (
+          ? step?.canStop && (
               <Button
                 size="xs"
                 variant="outline"

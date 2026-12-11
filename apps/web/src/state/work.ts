@@ -11,7 +11,7 @@ export const notifications = apiQuery("notifications.list")(undefined).pipe(
 );
 
 const startable = apiQuery("workflows.listStartableProjects")(undefined);
-export const stepViews = apiWatch("workflows.watchStep", { idleTtlMs: 60_000 });
+export const stepViews = apiWatch("workflows.watchStep", { idleTtlMs: 15_000 });
 
 export const useMyWork = () => useLoaded(myWork);
 export const useStartableProjects = () => useLoaded(startable);
