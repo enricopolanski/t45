@@ -41,13 +41,23 @@ const migrations = [
 
 const migrate = Migrator.make({});
 
-/** Brings the database to this build's schema. Runs before anything else reads it. */
-export const runMigrations = Effect.gen(function* () {
-  const ran = yield* migrate({
+const apply = (entries: ReadonlyArray<(typeof migrations)[number]>) =>
+  migrate({
     loader: Migrator.fromRecord(
-      Object.fromEntries(migrations.map(([id, name, migration]) => [`${id}_${name}`, migration])),
+      Object.fromEntries(entries.map(([id, name, migration]) => [`${id}_${name}`, migration])),
     ),
   });
+
+/** SQLite backups match the initial schema. Later migrations must see their rows when they run. */
+export const initializeSqliteImport = Effect.gen(function* () {
+  const ran = yield* apply([migrations[0]]);
+  if (ran.length === 0)
+    return yield* Effect.die(new Error("SQLite import requires a fresh database or schema."));
+});
+
+/** Brings the database to this build's schema. Runs before anything else reads it. */
+export const runMigrations = Effect.gen(function* () {
+  const ran = yield* apply(migrations);
   yield* ran.length === 0
     ? Effect.logDebug("Database schema is current")
     : Effect.log("Migrated the database", {

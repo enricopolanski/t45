@@ -785,13 +785,6 @@ export const updateCaseOutputs = Effect.fnUntraced(function* (
   } satisfies BenchmarkCase;
 });
 
-/** When the recorded run started, if it is still there. */
-export const getRunStart = Effect.fnUntraced(function* (chatId: ChatId | undefined) {
-  if (chatId === undefined) return undefined;
-  const runs = yield* (yield* ChatRepository).origins.listAutomated;
-  return runs.find((run) => run.chatId === chatId)?.startedAt;
-});
-
 /** Adds the collection to those a case holds, unless it is there; secret fields can't be copied. */
 const holdCollection = Effect.fnUntraced(function* (
   collections: Array<Collection>,
@@ -818,10 +811,12 @@ export const withWholeCollections = Effect.fnUntraced(function* (
   state: State | undefined,
   ids: ReadonlyArray<string>,
   checks: ReadonlyArray<Check>,
-  runStartedAt: DateTime.Utc | undefined,
+  chatId: ChatId | undefined,
 ) {
   const previous = new Set(state?.wholeCollectionIds ?? []);
   if (ids.length === 0 && previous.size === 0) return state;
+  const runStartedAt =
+    chatId === undefined ? undefined : yield* (yield* ChatRepository).origins.startedAt(chatId);
   const workflow = state?.workflow;
   const linked =
     workflow === undefined ? null : getReplayRecordKeys(workflow.ticket, workflow.version);

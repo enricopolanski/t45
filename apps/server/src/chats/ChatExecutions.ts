@@ -1,7 +1,14 @@
 import type { AttachmentId } from "@t45/contracts/models/Attachment";
 import type { Agent } from "@t45/contracts/models/Agent";
 import { CurrentActor } from "@t45/contracts/auth/Authorization";
-import { type Chat, type ChatId, type Input, InputId, titleOf } from "@t45/contracts/models/Chat";
+import {
+  type Chat,
+  type ChatId,
+  type ChatStatus,
+  type Input,
+  InputId,
+  titleOf,
+} from "@t45/contracts/models/Chat";
 import { InputMetadata } from "@t45/contracts/resources/Chats";
 import type { SessionMessage } from "@opencode/schema/session-message";
 import {
@@ -165,15 +172,15 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
   const settleMessages = (chatId: ChatId) =>
     Effect.gen(function* () {
       const settled = yield* repository.settleMessages(chatId);
-      const sessions = new Map<string, Array<string>>();
-      for (const { sessionId, messageId } of settled) {
-        const ids = sessions.get(sessionId) ?? [];
-        ids.push(messageId);
-        sessions.set(sessionId, ids);
-      }
+      const sessions = Map.groupBy(settled, ({ sessionId }) => sessionId);
       yield* sql.afterCommit(
-        Effect.forEach(sessions, ([sessionId, messageIds]) =>
-          changes.publish({ kind: "messages", chatId, sessionId, messageIds }),
+        Effect.forEach(sessions, ([sessionId, messages]) =>
+          changes.publish({
+            kind: "messages",
+            chatId,
+            sessionId,
+            messageIds: messages.map(({ messageId }) => messageId),
+          }),
         ),
       );
     });
@@ -195,11 +202,29 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
       );
     });
 
-  const ended = (chatId: ChatId) =>
-    Effect.andThen(
-      jobs.end(chatId),
-      sql.afterCommit(clearQuestions(chatId).pipe(Effect.andThen(receiver.wake))),
+  const finish = Effect.fnUntraced(function* (
+    chatId: ChatId,
+    status: Exclude<ChatStatus, "running"> | null,
+  ) {
+    if (!(yield* jobs.finish(chatId, status, yield* nowIso))) return false;
+    yield* sql.afterCommit(clearQuestions(chatId).pipe(Effect.andThen(receiver.wake)));
+    return true;
+  });
+
+  /** Stop the whole delegation in one transaction. Capture the old fibers before releasing the
+   * chats, but never wait here for a runner that can itself be asking us to stop. */
+  const stop = Effect.fnUntraced(function* (chatId: ChatId): Effect.fn.Return<boolean> {
+    if (!(yield* finish(chatId, "interrupted"))) return false;
+    yield* settleMessages(chatId);
+    const current = yield* FiberMap.get(running, chatId);
+    yield* sql.afterCommit(
+      Option.isSome(current)
+        ? Effect.forkIn(Fiber.interrupt(current.value), scope).pipe(Effect.asVoid)
+        : dispatcher.wake,
     );
+    for (const child of yield* repository.origins.listRunningChildren(chatId)) yield* stop(child);
+    return true;
+  });
 
   /** Commits the outcome with a delivery to its parent, releasing the chat before delivery. */
   const end = (
@@ -240,8 +265,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
             yield* sql.afterCommit(publish(chatId, "inputs"));
             return yield* jobs.resume(job);
           }
-          yield* repository.setStatus(chatId, outcome, yield* nowIso);
-          yield* ended(chatId);
+          yield* finish(chatId, outcome);
         }),
       )
       .pipe(Effect.orDie);
@@ -250,29 +274,26 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
    * Only a committed result can reconcile an interrupted dispatch. Never replay a runner
    * whose tools may have taken effect. Queued work has not reached a runner and can start.
    */
-  const recover = Effect.fnUntraced(function* (stop: (chatId: ChatId) => Effect.Effect<boolean>) {
-    for (const job of yield* jobs.dispatched) {
-      const { chatId } = job;
-      yield* end(
-        job,
-        Effect.gen(function* () {
-          if (
-            requiresResult(yield* repository.origins.get(chatId)) &&
-            (yield* repository.origins.returned(chatId)) !== undefined &&
-            (yield* repository.pendingInputs(chatId)).length === 0
-          )
-            return { outcome: null };
-          for (const child of yield* repository.origins.listRunningChildren(chatId))
-            yield* stop(child);
-          return {
-            outcome: "failed" as const,
-            report:
-              "The server restarted during the run. Check its effects before running it again.",
-          };
-        }),
-      );
-    }
-  });
+  for (const job of yield* jobs.dispatched) {
+    const { chatId } = job;
+    yield* end(
+      job,
+      Effect.gen(function* () {
+        if (
+          requiresResult(yield* repository.origins.get(chatId)) &&
+          (yield* repository.origins.returned(chatId)) !== undefined &&
+          (yield* repository.pendingInputs(chatId)).length === 0
+        )
+          return { outcome: null };
+        for (const child of yield* repository.origins.listRunningChildren(chatId))
+          yield* stop(child);
+        return {
+          outcome: "failed" as const,
+          report: "The server restarted during the run. Check its effects before running it again.",
+        };
+      }),
+    );
+  }
 
   /** What a summarizer is told a run is for: its step as people read it, or its chat's title. */
   const summarizerGoalOf = Effect.fnUntraced(function* (chat: Chat, origin: ChatOrigin | null) {
@@ -639,7 +660,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
 
   return {
     deliver,
-    recover,
+    requestStop: (chatId: ChatId) => sql.withTransaction(stop(chatId)).pipe(Effect.orDie),
     filesOf,
     onEnd: Effect.fnUntraced(function* (handler: (chatId: ChatId) => Effect.Effect<void>) {
       yield* receiver.start(receive(handler));
@@ -648,18 +669,6 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
     chatForToken: Effect.fnUntraced(function* (token: string) {
       const job = tokens.get(token);
       return job !== undefined && (yield* jobs.isCurrent(job)) ? job.chatId : null;
-    }),
-    // Capture the fiber before releasing the chat so a later input's runner cannot be stopped.
-    // The runner's own tool can issue a stop, so it cannot wait here for that runner to exit.
-    stop: Effect.fnUntraced(function* (chatId: ChatId) {
-      yield* settleMessages(chatId);
-      yield* ended(chatId);
-      const current = yield* FiberMap.get(running, chatId);
-      yield* sql.afterCommit(
-        Option.isSome(current)
-          ? Effect.forkIn(Fiber.interrupt(current.value), scope).pipe(Effect.asVoid)
-          : dispatcher.wake,
-      );
     }),
     awaitStop: (chatId: ChatId) => FiberMap.remove(running, chatId),
   };

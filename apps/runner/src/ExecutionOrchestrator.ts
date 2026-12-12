@@ -22,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import type * as Redacted from "effect/Redacted";
@@ -138,45 +139,17 @@ const IGNORED = new Set([
   "session.moved",
 ]);
 
-/** What changed since the last pass and has to be fetched again: events only say where to look. */
-class PendingReads {
-  /** Each session's messages, with the message ids its events named. */
-  readonly messagesToRead = new Map<string, Set<string>>();
+const makePendingReads = (isInitial = false) => ({
+  shouldListSessions: isInitial,
+  shouldListForms: isInitial,
+  touched: new Map<string, Set<string>>(),
+});
 
-  shouldReadSessionList: boolean;
-  shouldReadQuestions: boolean;
-
-  constructor(shouldReadSessionList = false, shouldReadQuestions = false) {
-    this.shouldReadSessionList = shouldReadSessionList;
-    this.shouldReadQuestions = shouldReadQuestions;
-  }
-
-  get isEmpty() {
-    return (
-      !this.shouldReadSessionList && !this.shouldReadQuestions && this.messagesToRead.size === 0
-    );
-  }
-
-  add(event: OpenCodeEvent) {
-    const type = event.type;
-    if (type.startsWith("form.")) {
-      this.shouldReadQuestions = true;
-      return;
-    }
-    if (!type.startsWith("session.") || IGNORED.has(type)) return;
-    if (!("sessionID" in event.data) || typeof event.data.sessionID !== "string") return;
-    if (type === "session.created" || type === "session.deleted" || type === "session.renamed") {
-      this.shouldReadSessionList = true;
-      return;
-    }
-    const touched = this.messagesToRead.get(event.data.sessionID) ?? new Set<string>();
-    const id =
-      ("assistantMessageID" in event.data ? event.data.assistantMessageID : undefined) ??
-      ("inboxID" in event.data ? event.data.inboxID : undefined);
-    if (typeof id === "string") touched.add(id);
-    this.messagesToRead.set(event.data.sessionID, touched);
-  }
-}
+const makeSessionReads = (sessionID: Session.ID) => ({
+  sessionID,
+  cursor: undefined as string | undefined,
+  unfinished: new Set<string>(),
+});
 
 /**
  * Turns the events' hints into authoritative emits: the chat's sessions, each session's new or
@@ -187,14 +160,57 @@ const createOpencodeReader = (
   client: OpencodeClient,
   rootId: Session.ID,
   emit: (event: ExecutionUpdate) => Effect.Effect<void>,
-  isSummarizer: (sessionId: string) => boolean,
+  summarizer: Effect.Success<ReturnType<typeof makeSummarizer>> | null,
 ) => {
-  /** The root and every session listed since. */
-  const known = new Set<string>([rootId]);
-  /** Where paging each session's messages stood after the last read. */
-  const cursors = new Map<string, string>();
-  /** Per session, the messages still streaming, read again until they settle. */
-  const unfinished = new Map<string, Set<string>>();
+  const known = new Map<string, ReturnType<typeof makeSessionReads>>([
+    [rootId, makeSessionReads(rootId)],
+  ]);
+  // Events only name what to read. Fold repeated hints into one batch, even during a slow read.
+  const changed = Latch.makeUnsafe(true);
+  let pending = makePendingReads(true);
+  const observe = (event: OpenCodeEvent) => {
+    const { type, data } = event;
+    if (
+      "sessionID" in data &&
+      typeof data.sessionID === "string" &&
+      summarizer?.isOwn(data.sessionID)
+    )
+      return Effect.void;
+    if (type === "session.text.delta" || type === "session.reasoning.delta")
+      return emit({
+        _tag: "delta",
+        sessionId: data.sessionID,
+        messageId: data.assistantMessageID,
+        ordinal: data.ordinal,
+        kind: type === "session.text.delta" ? "text" : "reasoning",
+        delta: data.delta,
+      });
+    return Effect.sync(() => {
+      if (type.startsWith("form.")) pending.shouldListForms = true;
+      else if (
+        type === "session.created" ||
+        type === "session.deleted" ||
+        type === "session.renamed"
+      )
+        pending.shouldListSessions = true;
+      else if (
+        type.startsWith("session.") &&
+        !IGNORED.has(type) &&
+        "sessionID" in data &&
+        typeof data.sessionID === "string"
+      ) {
+        const touched = pending.touched.get(data.sessionID) ?? new Set<string>();
+        const id =
+          ("assistantMessageID" in data ? data.assistantMessageID : undefined) ??
+          ("inboxID" in data ? data.inboxID : undefined);
+        if (typeof id === "string") touched.add(id);
+        pending.touched.set(data.sessionID, touched);
+      } else if (!type.startsWith("shell.")) return;
+      // A shell event only needs the check for completion.
+      changed.openUnsafe();
+    });
+  };
+
   // Per subagent session, the background launches (by tool call) and the reports that reached
   // its parent (by message); a session the agent continues launches again.
   const launches = new Map<string, Set<string>>();
@@ -211,31 +227,30 @@ const createOpencodeReader = (
     });
     // The summarizer's sessions are the runner's, not the chat's.
     const sessions = listed.filter((info) => !isSummarizerSession(info));
-    for (const info of sessions) known.add(info.id);
+    for (const { id } of sessions) if (!known.has(id)) known.set(id, makeSessionReads(id));
     yield* emit({ _tag: "sessions", sessions });
   });
 
   /** Pages forward from where the last pass stood, and reads again what may have changed. */
   const readSession = Effect.fnUntraced(function* (
     sessionId: string,
-    touched: ReadonlySet<string>,
+    touched: ReadonlySet<string> = new Set(),
   ) {
-    const sessionID = Session.ID.make(sessionId);
+    const session = known.get(sessionId);
+    if (!session) return;
+    const { sessionID, unfinished } = session;
     const messages: Array<SessionMessage.Info> = [];
-    let cursor = cursors.get(sessionId);
     while (true) {
+      const { cursor } = session;
       const page = yield* client.message.list(
         cursor === undefined ? { sessionID, order: "asc" } : { sessionID, cursor },
       );
       messages.push(...page.data);
       if (page.cursor.next === undefined) break;
-      cursor = page.cursor.next;
+      session.cursor = page.cursor.next;
     }
-    if (cursor !== undefined) cursors.set(sessionId, cursor);
-    const pending = unfinished.get(sessionId) ?? new Set<string>();
-    unfinished.set(sessionId, pending);
     const read = new Set<string>(messages.map((message) => message.id));
-    for (const id of new Set([...pending, ...touched])) {
+    for (const id of new Set([...unfinished, ...touched])) {
       if (read.has(id)) continue;
       const message = yield* client.session.message
         .get({ sessionID, messageID: SessionMessage.ID.make(id) })
@@ -244,8 +259,8 @@ const createOpencodeReader = (
     }
     if (messages.length === 0) return;
     for (const message of messages) {
-      if (isSettled(message)) pending.delete(message.id);
-      else pending.add(message.id);
+      if (isSettled(message)) unfinished.delete(message.id);
+      else unfinished.add(message.id);
       if (message.type === "assistant") {
         for (const part of message.content) {
           if (
@@ -264,12 +279,13 @@ const createOpencodeReader = (
       }
     }
     yield* emit({ _tag: "messages", sessionId: sessionID, messages });
+    if (summarizer) yield* summarizer.observe(messages);
   });
 
   const readForms = Effect.gen(function* () {
     const forms: Array<Form.Info> = [];
-    for (const sessionId of known) {
-      forms.push(...(yield* client.session.form.list({ sessionID: sessionId })));
+    for (const { sessionID } of known.values()) {
+      forms.push(...(yield* client.session.form.list({ sessionID })));
     }
     yield* emit({ _tag: "questions", forms });
   });
@@ -279,17 +295,40 @@ const createOpencodeReader = (
    * background subagent reported.
    */
   const isDone = Effect.gen(function* () {
-    if (Object.keys(yield* client.session.active()).some((id) => !isSummarizer(id))) return false;
+    if (Object.keys(yield* client.session.active()).some((id) => !summarizer?.isOwn(id)))
+      return false;
     const shells = yield* client.shell.list({});
     if (shells.data.some((shell) => shell.status === "running")) return false;
-    for (const sessionId of known) {
-      const inbox = yield* client.session.inbox.list({ sessionID: Session.ID.make(sessionId) });
+    for (const { sessionID } of known.values()) {
+      const inbox = yield* client.session.inbox.list({ sessionID });
       if (inbox.length > 0) return false;
     }
     return [...launches].every(([child, ids]) => (reports.get(child)?.size ?? 0) >= ids.size);
   });
 
-  return { known: known as ReadonlySet<string>, readSessionList, readSession, readForms, isDone };
+  const readUntilDone = Effect.gen(function* () {
+    while (true) {
+      yield* changed.await;
+      changed.closeUnsafe();
+      const batch = pending;
+      pending = makePendingReads();
+      if (batch.shouldListSessions || [...batch.touched.keys()].some((id) => !known.has(id)))
+        yield* readSessionList;
+      for (const [id, touched] of batch.touched) yield* readSession(id, touched);
+      if (batch.shouldListForms) yield* readForms;
+      if (!(yield* isDone)) continue;
+      // Events naming OpenCode's last writes can arrive late.
+      yield* readSessionList;
+      for (const id of known.keys()) yield* readSession(id);
+      yield* readForms;
+      if (yield* isDone) {
+        const info = yield* client.session.get({ sessionID: rootId });
+        return info.outcome === "failed" ? ("failed" as const) : null;
+      }
+    }
+  });
+
+  return { observe, readUntilDone };
 };
 
 const isExecutionFailed = Schema.is(ExecutionFailed);
@@ -347,6 +386,9 @@ export class SandboxError extends Schema.TaggedError<SandboxError>()("SandboxErr
   }
 }
 
+export const attempt = <A>(operation: string, run: () => Promise<A>) =>
+  Effect.tryPromise({ try: run, catch: (cause) => new SandboxError({ operation, cause }) });
+
 /** A started sandbox: its OpenCode, and how to add files and save its disk. */
 export interface Sandbox {
   readonly opencode: OpencodeClient;
@@ -374,16 +416,27 @@ export class Sandboxes extends Context.Service<
   }
 >()("@t45/runner/ExecutionOrchestrator/Sandboxes") {}
 
+const missingQuestion = {
+  FormAlreadySettledError: () => new QuestionGone(),
+  FormNotFoundError: () => new QuestionGone(),
+  SessionNotFoundError: () => new QuestionGone(),
+};
+
+const writeFiles = (sandbox: Sandbox, files: ExecutionRequest["files"]) =>
+  Effect.forEach(Object.entries(files), ([path, content]) => sandbox.write(path, content), {
+    discard: true,
+  });
+
+const prompt = (
+  sandbox: Sandbox,
+  sessionID: Session.ID,
+  message: ExecutionRequest["messages"][number],
+) => sandbox.opencode.session.prompt({ ...message, sessionID, delivery: "queue" });
+
 /** The runner calls that drive OpenCode in the sandbox of each execution. */
 export const makeExecutions = Effect.gen(function* () {
   const { start } = yield* Sandboxes;
-  const activeExecutions = new Map<
-    string,
-    {
-      readonly opencodeClient: OpencodeClient;
-      readonly writeFiles: (files: ExecutionRequest["files"]) => Effect.Effect<void, SandboxError>;
-    }
-  >();
+  const activeExecutions = new Map<string, Sandbox>();
 
   const execute = Effect.fnUntraced(function* (
     request: ExecutionRequest,
@@ -391,7 +444,6 @@ export const makeExecutions = Effect.gen(function* () {
   ) {
     const rootId = request.rootId;
     const agent = applyCapabilities(request);
-    const mailbox = yield* Queue.unbounded<OpenCodeEvent>();
     yield* emit({ _tag: "heartbeat" }).pipe(
       Effect.repeat(Schedule.spaced("15 seconds")),
       Effect.forkScoped,
@@ -412,25 +464,11 @@ export const makeExecutions = Effect.gen(function* () {
             request.summarizerGoal,
             emit,
           );
-    const isSummarizer = (sessionId: string) => summarizer?.isOwn(sessionId) ?? false;
-    const reader = createOpencodeReader(
-      opencodeClient,
-      rootId,
-      (event) =>
-        event._tag === "messages" && summarizer !== null
-          ? Effect.andThen(emit(event), summarizer.observe(event.messages))
-          : emit(event),
-      isSummarizer,
-    );
-    let pendingReads = new PendingReads(true, true);
+    const reader = createOpencodeReader(opencodeClient, rootId, emit, summarizer);
 
-    const writeFiles = (files: ExecutionRequest["files"]) =>
-      Effect.gen(function* () {
-        for (const [path, content] of Object.entries(files)) yield* sandbox.write(path, content);
-      });
     /** Until OpenCode is done with every message; returns the rootId's outcome. */
     const startAndTrackSession = Effect.gen(function* () {
-      yield* writeFiles(request.files);
+      yield* writeFiles(sandbox, request.files);
       yield* runOpenCodeOperation(
         "create the agent session",
         opencodeClient.session.create({
@@ -452,49 +490,18 @@ export const makeExecutions = Effect.gen(function* () {
         opencodeClient.session.switchModel({ sessionID: rootId, model }),
       );
       for (const message of request.messages) {
-        yield* runOpenCodeOperation(
-          "submit the input",
-          opencodeClient.session.prompt({ ...message, sessionID: rootId, delivery: "queue" }),
-        );
+        yield* runOpenCodeOperation("submit the input", prompt(sandbox, rootId, message));
       }
       // It stops with this scope, before the disk is saved.
       if (summarizer !== null) yield* Effect.forkScoped(summarizer.run);
-      const execution = { opencodeClient, writeFiles };
-      activeExecutions.set(rootId, execution);
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          if (activeExecutions.get(rootId) === execution) activeExecutions.delete(rootId);
-        }),
+      yield* Effect.acquireRelease(
+        Effect.sync(() => activeExecutions.set(rootId, sandbox)),
+        () =>
+          Effect.sync(() => {
+            if (activeExecutions.get(rootId) === sandbox) activeExecutions.delete(rootId);
+          }),
       );
-      while (true) {
-        for (const event of yield* Queue.clear(mailbox)) pendingReads.add(event);
-        if (
-          pendingReads.shouldReadSessionList ||
-          [...pendingReads.messagesToRead.keys()].some((sessionId) => !reader.known.has(sessionId))
-        )
-          yield* reader.readSessionList;
-        for (const [sessionId, touched] of pendingReads.messagesToRead) {
-          if (reader.known.has(sessionId)) yield* reader.readSession(sessionId, touched);
-        }
-        if (pendingReads.shouldReadQuestions) yield* reader.readForms;
-        pendingReads = new PendingReads();
-        if (yield* reader.isDone) {
-          // Events naming OpenCode's last writes can arrive late.
-          yield* reader.readSessionList;
-          for (const sessionId of reader.known) yield* reader.readSession(sessionId, new Set());
-          yield* reader.readForms;
-          if (yield* reader.isDone) {
-            const info = yield* opencodeClient.session.get({ sessionID: rootId });
-            return info.outcome === "failed" ? ("failed" as const) : null;
-          }
-        }
-        // Ignored events do not need another pass; a shell event reads nothing, but `done` asks about shells.
-        while (true) {
-          const event = yield* Queue.take(mailbox);
-          pendingReads.add(event);
-          if (!pendingReads.isEmpty || event.type.startsWith("shell.")) break;
-        }
-      }
+      return yield* reader.readUntilDone;
     });
 
     // Keep the subscription alive from `server.connected` through the final reads, then close it before saving the VM.
@@ -504,25 +511,7 @@ export const makeExecutions = Effect.gen(function* () {
         if (Option.isNone(first) || first.value.type !== "server.connected")
           return yield* new StreamEndedError();
         const receive = remaining.pipe(
-          // The summarizer's own sessions never reach the chat.
-          Stream.filter(
-            (event) =>
-              !("sessionID" in event.data) ||
-              typeof event.data.sessionID !== "string" ||
-              !isSummarizer(event.data.sessionID),
-          ),
-          Stream.runForEach((event) =>
-            event.type === "session.text.delta" || event.type === "session.reasoning.delta"
-              ? emit({
-                  _tag: "delta",
-                  sessionId: event.data.sessionID,
-                  messageId: event.data.assistantMessageID,
-                  ordinal: event.data.ordinal,
-                  kind: event.type === "session.text.delta" ? "text" : "reasoning",
-                  delta: event.data.delta,
-                })
-              : Queue.offer(mailbox, event),
-          ),
+          Stream.runForEach(reader.observe),
           Effect.andThen(Effect.fail(new StreamEndedError())),
         );
         return yield* Effect.raceFirst(startAndTrackSession, receive);
@@ -562,18 +551,14 @@ export const makeExecutions = Effect.gen(function* () {
       Effect.gen(function* () {
         const execution = activeExecutions.get(rootId);
         if (execution === undefined) return;
-        yield* execution.writeFiles(files);
-        yield* execution.opencodeClient.session.prompt({
-          ...message,
-          sessionID: rootId,
-          delivery: "queue",
-        });
+        yield* writeFiles(execution, files);
+        yield* prompt(execution, rootId, message);
       }).pipe(Effect.orDie),
     cancel: ({ rootId, messageId }) =>
       Effect.suspend(() => {
         const execution = activeExecutions.get(rootId);
         if (execution === undefined) return Effect.void;
-        return execution.opencodeClient.session.inbox
+        return execution.opencode.session.inbox
           .cancel({ sessionID: rootId, inboxID: messageId })
           .pipe(Effect.orDie);
       }),
@@ -581,16 +566,14 @@ export const makeExecutions = Effect.gen(function* () {
       Effect.gen(function* () {
         const execution = activeExecutions.get(rootId);
         if (execution === undefined) return yield* new QuestionGone();
-        yield* execution.writeFiles(files).pipe(Effect.orDie);
-        yield* execution.opencodeClient.session.form
+        yield* writeFiles(execution, files).pipe(Effect.orDie);
+        yield* execution.opencode.session.form
           .reply({ sessionID: sessionId, formID: formId, answer })
           .pipe(
             Effect.catchTags(
               {
                 FormInvalidAnswerError: () => new AnswerInvalid(),
-                FormAlreadySettledError: () => new QuestionGone(),
-                FormNotFoundError: () => new QuestionGone(),
-                SessionNotFoundError: () => new QuestionGone(),
+                ...missingQuestion,
               },
               Effect.die,
             ),
@@ -600,18 +583,9 @@ export const makeExecutions = Effect.gen(function* () {
       Effect.suspend(() => {
         const execution = activeExecutions.get(rootId);
         if (execution === undefined) return new QuestionGone();
-        return execution.opencodeClient.session.form
+        return execution.opencode.session.form
           .cancel({ sessionID: sessionId, formID: formId })
-          .pipe(
-            Effect.catchTags(
-              {
-                FormAlreadySettledError: () => new QuestionGone(),
-                FormNotFoundError: () => new QuestionGone(),
-                SessionNotFoundError: () => new QuestionGone(),
-              },
-              Effect.die,
-            ),
-          );
+          .pipe(Effect.catchTags(missingQuestion, Effect.die));
       }),
   });
 });

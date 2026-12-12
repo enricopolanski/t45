@@ -13,7 +13,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
-import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 export type ChatChange = {
@@ -43,47 +42,78 @@ const MISSED: Missed = { kind: "missed" };
 /** Changes one stream holds before it drops them for `missed`. */
 const BACKLOG = 1_000;
 
-export class ChatEvents extends Context.Service<
-  ChatEvents,
-  {
-    readonly publish: (change: ChatChange) => Effect.Effect<void>;
-    readonly subscribe: (
-      accepts: (change: ChatChange) => boolean,
-    ) => Effect.Effect<Stream.Stream<ChatChange | Missed>, never, Scope.Scope>;
-  }
->()("t45/chats/ChatEvents") {}
-
 interface Subscriber {
   readonly accepts: (change: ChatChange) => boolean;
   readonly queue: Queue.Queue<ChatChange | Missed>;
 }
 
-export const layer = Layer.sync(ChatEvents, () => {
+const make = () => {
   const subscribers = new Set<Subscriber>();
-  return ChatEvents.of({
-    publish: (change) =>
+  const subscribe = Effect.fnUntraced(function* (
+    accepts: Subscriber["accepts"],
+    capacity = BACKLOG,
+  ) {
+    const queue = yield* Queue.dropping<ChatChange | Missed>(capacity);
+    const subscriber = { accepts, queue };
+    yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
-        for (const subscriber of subscribers) {
-          if (!subscriber.accepts(change) || Queue.offerUnsafe(subscriber.queue, change)) continue;
-          while (Queue.sizeUnsafe(subscriber.queue) > 0) Queue.takeUnsafe(subscriber.queue);
-          Queue.offerUnsafe(subscriber.queue, MISSED);
+        subscribers.delete(subscriber);
+        Queue.shutdownUnsafe(queue);
+      }),
+    );
+    subscribers.add(subscriber);
+    return Stream.fromQueue(queue);
+  });
+
+  return {
+    subscribe,
+    publish: (change: ChatChange) =>
+      Effect.sync(() => {
+        for (const { accepts, queue } of subscribers) {
+          if (!accepts(change) || Queue.offerUnsafe(queue, change)) continue;
+          while (Queue.sizeUnsafe(queue) > 0) Queue.takeUnsafe(queue);
+          Queue.offerUnsafe(queue, MISSED);
         }
       }),
-    subscribe: (accepts) =>
-      Effect.acquireRelease(
-        Queue.dropping<ChatChange | Missed>(BACKLOG).pipe(
-          Effect.flatMap((queue) =>
-            Effect.sync(() => {
-              const subscriber: Subscriber = { accepts, queue };
-              subscribers.add(subscriber);
-              return subscriber;
-            }),
-          ),
+    /** Subscribe before the first read. A pending reread already covers later changes. */
+    watch: <A, E, R>(accepts: Subscriber["accepts"], read: Effect.Effect<A, E, R>) =>
+      Stream.unwrap(
+        Effect.map(subscribe(accepts, 1), (events) =>
+          Stream.concat(Stream.fromEffect(read), events.pipe(Stream.mapEffect(() => read))),
         ),
-        (subscriber) =>
-          Effect.sync(() => subscribers.delete(subscriber)).pipe(
-            Effect.andThen(Queue.shutdown(subscriber.queue)),
-          ),
-      ).pipe(Effect.map((subscriber) => Stream.fromQueue(subscriber.queue))),
-  });
-});
+      ),
+    /** Coalesce bursts of progress reports into one listing per second. */
+    watchList: <A, E, R>(
+      read: Effect.Effect<A, E, R>,
+      include?: (chatId: ChatId) => Effect.Effect<boolean>,
+    ) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const events = yield* subscribe(
+            ({ kind }) =>
+              kind === "chat" || kind === "posted" || (include === undefined && kind === "deleted"),
+          );
+          const relevant =
+            include === undefined
+              ? events
+              : events.pipe(
+                  Stream.filterEffect((change) =>
+                    change.kind === "missed" ? Effect.succeed(true) : include(change.chatId),
+                  ),
+                );
+          return Stream.concat(
+            Stream.fromEffect(read),
+            relevant.pipe(
+              Stream.groupedWithin(BACKLOG, "1 second"),
+              Stream.mapEffect(() => read),
+            ),
+          );
+        }),
+      ),
+  };
+};
+
+export class ChatEvents extends Context.Service<ChatEvents, ReturnType<typeof make>>()(
+  "t45/chats/ChatEvents",
+) {}
+export const layer = Layer.sync(ChatEvents, make);

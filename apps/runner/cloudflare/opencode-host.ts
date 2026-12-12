@@ -64,7 +64,7 @@ const canRunInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
   Object.keys(agent.environment).length === 0 &&
   Object.values(agent.mcpServers).every((server) => {
     const program = programOf(server);
-    return program !== undefined && program in programs;
+    return program !== undefined && Object.hasOwn(programs, program);
   });
 
 /**
@@ -134,10 +134,7 @@ const t45Plugin = (
 });
 
 /** What an OpenCode host serves: OpenCode's HTTP API, as a container serves it on its port. */
-export interface Host {
-  readonly fetch: (request: Request) => Promise<Response>;
-  readonly close: () => Promise<void>;
-}
+export type Host = Effect.Success<ReturnType<typeof createHost>>;
 
 /**
  * Boots OpenCode for one execution on `storage`, which starts empty: a run cut short ends interrupted

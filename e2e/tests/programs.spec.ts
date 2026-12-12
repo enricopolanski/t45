@@ -229,3 +229,54 @@ test("a ticket keeps a spawned editor across views and finishes on its approved 
     { slot: "editor", execution: { id: editorId, status: "completed", output: approve.data } },
   ]);
 });
+
+test("cancelling an item closes both kinds of child without affecting another item", async ({
+  signIn,
+}) => {
+  const page = await signIn("cancellation@example.test");
+  const editor = await createEditor(page);
+  const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
+    name: "Publication",
+    edits: [
+      { type: "add_step", stepId: "drafting", parentStepId: null, index: 0, name: "Drafting" },
+    ],
+    chart: {
+      initial: "drafting",
+      states: [
+        {
+          viewId: "drafting",
+          programs: [
+            { slot: "editor", programId: editor.id, isSpawned: true },
+            { slot: "proofreader", programId: editor.id },
+          ],
+          transitions: [{ on: "complete", target: null }],
+        },
+      ],
+    },
+  });
+  const { stepId } = await openTicket(page, workflowId, "Withdrawn article");
+  const { ticket } = await rpc<{ ticket: { projectId: string } }>(page, "workflows.getStep", {
+    stepId,
+  });
+  const other = await rpc<{ stepId: string }>(page, "workflows.startTicket", {
+    projectId: ticket.projectId,
+    title: "Another article",
+  });
+  const expectChildren = async (status: string) => {
+    for (const slot of ["editor", "proofreader"])
+      await expect(page.getByText(`${slot} · ${status}`, { exact: true })).toBeVisible();
+  };
+  await page.goto(`/my-work/${stepId}`);
+  await expectChildren("Running");
+  await page.getByRole("button", { name: /Status: To do/ }).click();
+  await page.getByRole("menuitem", { name: "Cancel item" }).click();
+  await page
+    .getByRole("dialog", { name: "Cancel this item" })
+    .getByRole("button", { name: "Cancel item" })
+    .click();
+  await expectChildren("Stopped");
+  await page.reload();
+  await expectChildren("Stopped");
+  await page.goto(`/my-work/${other.stepId}`);
+  await expectChildren("Running");
+});

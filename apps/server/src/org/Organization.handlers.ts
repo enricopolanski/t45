@@ -12,14 +12,11 @@ export const layer = Organization.middleware(Authorization).toLayer(
 
     return Organization.of({
       "organization.get": () => organizations.get,
-      // Read back for where its logo is served.
       "organization.update": ({ name, avatar }) =>
         Effect.gen(function* () {
           const upload = yield* avatarUpload(avatar);
-          const organization = yield* organizations.get;
           const updatedAt = yield* DateTime.now;
-          yield* organizations.update({ ...organization, name, avatar, updatedAt }, upload);
-          return yield* organizations.get;
+          return yield* organizations.update({ name, avatar, updatedAt }, upload);
         }),
     });
   }),

@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
+import { transactionFor } from "../persistence/Transaction.ts";
 
 import * as ReadCache from "../persistence/ReadCache.ts";
 import { avatarJson, setAvatar } from "./avatars.ts";
@@ -25,6 +26,10 @@ const COLUMNS = `id, role, state, email, display_name AS "displayName",
 export class UserRepository extends Context.Service<
   UserRepository,
   {
+    /** Serializes membership decisions across people and agents, including first and last admin checks. */
+    readonly withMembershipLock: <A, E, R>(
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
     /** Oldest first. */
     readonly list: Effect.Effect<ReadonlyArray<User>>;
     readonly get: (userId: string) => Effect.Effect<User | null>;
@@ -39,7 +44,7 @@ export class UserRepository extends Context.Service<
       readonly createdAt: User["createdAt"];
     }) => Effect.Effect<User>;
     /** Writes the user, with `upload` as its new avatar image. */
-    readonly update: (user: User, upload?: Uint8Array | null) => Effect.Effect<void>;
+    readonly update: (user: User, upload?: Uint8Array | null) => Effect.Effect<User>;
     readonly setLocale: (userId: string, locale: Locale | null) => Effect.Effect<void>;
     /** Removes a declined registration after its sessions have been revoked. */
     readonly remove: (userId: string) => Effect.Effect<void>;
@@ -53,6 +58,15 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const byId = ReadCache.make<string, User | null>(sql);
+    const withMembershipLock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      transactionFor(sql)(
+        Effect.andThen(sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`, effect),
+      );
+    const savedUser = (rows: ReadonlyArray<unknown>) =>
+      decodeUsers(rows).pipe(
+        Effect.flatMap(([user]) => Effect.fromNullishOr(user)),
+        Effect.orDie,
+      );
     const select = (where: Fragment) =>
       sql`SELECT ${sql.literal(COLUMNS)} FROM users WHERE ${where} ORDER BY created_at, id`.pipe(
         Effect.flatMap(decodeUsers),
@@ -60,36 +74,30 @@ export const layer = Layer.effect(
       );
 
     return UserRepository.of({
+      withMembershipLock,
       list: select(sql`1 = 1`),
       get: (userId) =>
         byId.get(userId, select(sql`id = ${userId}`).pipe(Effect.map(([user]) => user ?? null))),
       register: (identity) => {
         const at = encodeCreatedAt(identity.createdAt);
-        return sql
-          .withTransaction(
-            Effect.gen(function* () {
-              yield* sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`;
-              const rows = yield* sql`
+        return sql`
                 INSERT INTO users (id, role, state, email, display_name, created_at,
                   updated_at)
                 SELECT ${identity.id},
                   CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'member' ELSE 'admin' END,
                   CASE WHEN EXISTS (SELECT 1 FROM users) THEN 'pending' ELSE 'active' END,
                   ${identity.email}, ${identity.displayName}, ${at}, ${at}
-                RETURNING ${sql.unsafe(COLUMNS)}
-              `;
-              const [user] = yield* decodeUsers(rows);
-              return yield* Effect.fromNullishOr(user);
-            }),
-          )
-          .pipe(byId.writing, Effect.orDie);
+                RETURNING ${sql.literal(COLUMNS)}
+              `.pipe(Effect.flatMap(savedUser), withMembershipLock, byId.writing, Effect.orDie);
       },
       update: (user, upload = null) =>
         Effect.gen(function* () {
           const row = yield* encodeUser(user);
-          yield* sql`UPDATE users SET role = ${row.role}, state = ${row.state}, email = ${row.email},
+          return yield* sql`UPDATE users SET role = ${row.role}, state = ${row.state}, email = ${row.email},
             display_name = ${row.displayName}, ${setAvatar(sql, user.avatar, upload)},
-            updated_at = ${row.updatedAt} WHERE id = ${row.id}`;
+            updated_at = ${row.updatedAt} WHERE id = ${row.id} RETURNING ${sql.literal(COLUMNS)}`.pipe(
+            Effect.flatMap(savedUser),
+          );
         }).pipe(byId.writing, Effect.orDie),
       setLocale: (userId, locale) =>
         sql`UPDATE users SET locale = ${locale} WHERE id = ${userId}`.pipe(

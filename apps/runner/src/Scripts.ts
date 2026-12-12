@@ -14,6 +14,8 @@ import * as Schema from "effect/Schema";
 
 import { mergeCapabilityFiles } from "./AgentSetup.ts";
 
+export const SCRIPT_TIMEOUT_MS = 30_000;
+
 /** A script's run: its files by absolute path, the command, and the file it must write, if any. */
 export interface Script {
   readonly files: ReadonlyArray<readonly [string, string | Uint8Array]>;

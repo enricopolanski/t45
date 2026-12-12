@@ -86,11 +86,13 @@ const start = (chart?: WorkflowChart) => {
     createdAt: at,
   };
   let snapshot: string | null = null;
+  let exits = new Map<string, "leave" | "block">();
   const visit = (id: string) => ticket.steps.findLast((step) => step.stepDefinitionId === id)!;
   const send = (input: TicketEvent) => {
     const next = advanceTicket(version, ticket, snapshot, input);
     if (!next || next.refusal) return false;
     snapshot = next.snapshot;
+    exits = next.exits;
     ticket = applyTicketEvent(ticket, input, next, at);
     for (const entry of next.entered)
       ticket = putTicketStep(ticket, {
@@ -111,6 +113,7 @@ const start = (chart?: WorkflowChart) => {
     version,
     send,
     read: () => ticket,
+    exits: () => [...exits],
     active: () => ticket.steps.filter(isLive).map((step) => step.stepDefinitionId),
     complete: (id: string) => send({ verb: "complete", step: visit(id) }),
     message: (id: string, type: string, data: Record<string, boolean> = {}) =>
@@ -162,6 +165,26 @@ describe("ticket executions", () => {
     assert.deepEqual(actor.active(), ["approval"]);
     assert.deepEqual(visible("approval"), []);
     assert.isUndefined(actor.visit("approval").message);
+  });
+
+  it("releases the old visit on self-transition and only the active one on block", () => {
+    const [draft, ...rest] = revision.states;
+    const actor = start({
+      ...revision,
+      states: [
+        { ...draft, transitions: [{ on: { message: "REDRAFT" }, target: draft.viewId }] },
+        ...rest,
+      ],
+    });
+    const first = actor.visit(draft.viewId);
+    assert.isTrue(actor.message(draft.viewId, "REDRAFT"));
+    const second = actor.visit(draft.viewId);
+    assert.notEqual(first.id, second.id);
+    assert.deepEqual(actor.exits(), [[first.id, "leave"]]);
+    assert.isTrue(actor.send({ verb: "block", step: second, reason: "Recheck" }));
+    assert.deepEqual(actor.exits(), [[second.id, "block"]]);
+    assert.isTrue(actor.send({ verb: "unblock", step: actor.visit(draft.viewId) }));
+    assert.deepEqual(actor.exits(), []);
   });
 
   it("uses the ordered shorthand, routes blocks to one region, and stops on cancellation", () => {

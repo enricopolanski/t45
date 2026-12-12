@@ -1,21 +1,15 @@
 // @effect-diagnostics globalFetch:off
-import type { ExecutionUpdate, RunnerRpcs } from "@t45/contracts/resources/Runner";
-import type * as Rpc from "effect/rpc/Rpc";
-import type * as RpcGroup from "effect/rpc/RpcGroup";
+import type { ExecutionUpdate } from "@t45/contracts/resources/Runner";
 
 import { TOOL_TOKEN_PLACEHOLDER } from "../src/AgentSetup.ts";
-
-type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
+import type { Payload } from "./protocol.ts";
 
 /** A request an agent's tools send to T45, which the execution passes to the server over its stream. */
 export type ServerRequest = Omit<
   Extract<ExecutionUpdate, { _tag: "serverRequest" }>,
   "_tag" | "requestId"
 >;
-export type ServerResponse = Omit<
-  Rpc.Payload<Rpc.ExtractTag<RunnerRpc, "respond">>,
-  "rootId" | "requestId"
->;
+export type ServerResponse = Omit<Payload<"respond">, "rootId" | "requestId">;
 
 /** Set by the connection itself, not forwarded with a request for T45. */
 const CONNECTION_HEADERS = new Set(["host", "connection", "accept-encoding"]);

@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
+import { transactionFor } from "../persistence/Transaction.ts";
 
 const decodeSkills = Schema.decodeUnknownEffect(Schema.Array(Skill));
 const encodeSkill = Schema.encodeEffect(
@@ -59,7 +60,7 @@ export const layer = Layer.effect(
             ON CONFLICT (id) DO UPDATE SET name = excluded.name,
               description = excluded.description, content = excluded.content,
               files = excluded.files, updated_at = excluded.updated_at`;
-        }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: Effect.die })),
+        }).pipe(transactionFor(sql)),
       remove: (skillId) =>
         sql`DELETE FROM skills WHERE id = ${skillId} RETURNING id`.pipe(
           Effect.map((rows) => rows.length > 0),

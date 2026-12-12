@@ -1,38 +1,38 @@
-// @effect-diagnostics globalConsole:off globalDate:off globalDateInEffect:off globalTimers:off globalFetch:off cryptoRandomUUID:off cryptoRandomUUIDInEffect:off
+// @effect-diagnostics globalConsole:off globalDate:off globalDateInEffect:off globalFetch:off cryptoRandomUUID:off cryptoRandomUUIDInEffect:off
 import { Files } from "@cloudflare/sandbox";
 import {
   ExecutionFailed,
-  ExecutionRequest,
+  type ExecutionRequest,
   ExecutionUpdate,
-  type RunnerRpcs,
 } from "@t45/contracts/resources/Runner";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient } from "effect/http";
-import type * as Rpc from "effect/rpc/Rpc";
-import type * as RpcGroup from "effect/rpc/RpcGroup";
 
 import {
   type AgentSetup,
   agentSetupFiles,
+  OPENCODE_COMMAND,
+  OPENCODE_PORT,
   secretPlaceholder,
   TOOL_TOKEN_ENV,
   TOOL_TOKEN_PLACEHOLDER,
 } from "../src/AgentSetup.ts";
 import {
+  attempt,
   connectOverHttp,
   makeExecutions,
   type Sandbox,
   SandboxError,
   Sandboxes,
 } from "../src/ExecutionOrchestrator.ts";
-import { log, toIsoTime, writeFiles } from "./container.ts";
+import { log, startContainer, stopContainer, toIsoTime, writeFiles } from "./container.ts";
 import type { OpenCodeHost } from "./opencode-worker.ts";
+import { decodeRequest, encodeRequest, type Payload } from "./protocol.ts";
 import {
   fetchServerDirectly,
   relayToServer,
@@ -40,20 +40,11 @@ import {
   type ServerResponse,
 } from "./relay.ts";
 
-type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
-type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerRpc, Tag>>;
-
-const OPENCODE_PORT = 4096;
 /** Where the agent's tools reach T45: the outbound handler sends this origin on to the server. */
 const SERVER_ORIGIN = "http://t45.internal";
 /** Cloudflare re-signs intercepted HTTPS with this authority. */
 const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-/** The largest container Cloudflare allows by default, so an agent never waits on CPU or memory. */
-const INSTANCE = { vcpu: 4, memoryMib: 12_288, diskMb: 20_000 };
-/** How long a relayed request waits for the server's answer. */
-const RELAY_TIMEOUT_MS = 10 * 60 * 1000;
-
 /** What leaves an agent's container, and which credentials go to which host. */
 type OutboundPolicy = {
   readonly rootId: string;
@@ -73,7 +64,7 @@ type OutboundPolicy = {
 type ServerConnection = {
   readonly emit: (event: ExecutionUpdate) => Effect.Effect<void>;
   readonly toolToken: string;
-  readonly pending: Map<string, (response: ServerResponse) => void>;
+  readonly pending: Map<string, Deferred.Deferred<ServerResponse>>;
 };
 
 const emptyResponse = (status: number) => ({ status, headers: {}, body: new Uint8Array() });
@@ -125,13 +116,7 @@ export class Outbound extends WorkerEntrypoint<Env, OutboundPolicy> {
     return relayToServer(request, (relayed) => execution.relay(relayed));
   }
 }
-const attempt = <A>(operation: string, run: () => Promise<A>) =>
-  Effect.tryPromise({ try: run, catch: (cause) => new SandboxError({ operation, cause }) });
 
-/** Crosses into the Durable Object as JSON, which a binding call can always carry. */
-export const ExecutionRequestJson = Schema.fromJsonString(Schema.toCodecJson(ExecutionRequest));
-const decodeRequest = Schema.decodeSync(ExecutionRequestJson);
-const encodeRequest = Schema.encodeSync(ExecutionRequestJson);
 /** One line per update, and the failure that ends an execution as its last line. */
 const ExecutionLine = Schema.fromJsonString(
   Schema.toCodecJson(Schema.Union([ExecutionUpdate, ExecutionFailed])),
@@ -147,8 +132,6 @@ export class Execution extends DurableObject<Env> {
   readonly #container: Container;
   readonly #executions;
   #server: ServerConnection | undefined;
-  /** How the execution reaches an OpenCode host, when it runs on one instead of its container. */
-  #opencodeFetch: typeof globalThis.fetch | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -165,45 +148,26 @@ export class Execution extends DurableObject<Env> {
     agent: AgentSetup,
     emit: (event: ExecutionUpdate) => Effect.Effect<void>,
   ) {
-    const container = this.#container;
-    const ctx = this.ctx;
-    const sandboxId = ctx.id.toString();
-    const isOpen = agent.permissions.network === "open";
-    const policy: OutboundPolicy = {
-      rootId: request.rootId,
-      isOpen,
-      provider: agent.provider,
-      providerKey: Redacted.value(request.providerKey),
-      hosts: agent.hosts,
-      secrets: [...agent.secrets],
-      server: request.isServerUrlReachable
-        ? { url: request.serverUrl, toolToken: Redacted.value(request.toolToken) }
-        : null,
-    };
-    const setServer = (server: ServerConnection | undefined) => {
-      this.#server = server;
-    };
-    // An agent set to run without a container gets its OpenCode from an OpenCode host, which serves
-    // OpenCode's API as a container does; the run reaches it the same way.
-    if (request.agent.isContainerless) {
-      // Bound across Workers, so the binding's type doesn't know the class.
-      const host = this.env.OPENCODE.getByName(request.rootId) as DurableObjectStub<OpenCodeHost>;
-      const setOpencode = (fetch: typeof globalThis.fetch | undefined) => {
-        this.#opencodeFetch = fetch;
+    return Effect.gen({ self: this }, function* () {
+      const sandboxId = this.ctx.id.toString();
+      const server: ServerConnection = {
+        emit,
+        toolToken: Redacted.value(request.toolToken),
+        pending: new Map(),
       };
-      return Effect.gen(function* () {
-        yield* Effect.acquireRelease(
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          this.#server = server;
+        }),
+        () =>
           Effect.sync(() => {
-            setServer({ emit, toolToken: Redacted.value(request.toolToken), pending: new Map() });
-            setOpencode(((input: RequestInfo | URL, init?: RequestInit) =>
-              host.fetch(new Request(input, init))) as typeof fetch);
+            if (this.#server === server) this.#server = undefined;
+            for (const reply of server.pending.values())
+              Deferred.doneUnsafe(reply, Effect.succeed(emptyResponse(503)));
           }),
-          () =>
-            Effect.sync(() => {
-              setServer(undefined);
-              setOpencode(undefined);
-            }),
-        );
+      );
+      if (request.agent.isContainerless) {
+        const host = this.#host(request.rootId);
         const refusal = yield* Effect.acquireRelease(
           attempt("start", () => host.start(encodeRequest(request))),
           () => Effect.promise(() => host.stop()),
@@ -229,53 +193,45 @@ export class Execution extends DurableObject<Env> {
             ),
           save: Effect.succeed(new Uint8Array()),
         } satisfies Sandbox;
-      });
-    }
-    return Effect.gen(function* () {
+      }
       // A chat that ran before has a disk, empty when it ran here: its conversation is gone.
       if (request.disk !== null)
         return yield* new ExecutionFailed({
           reason:
             "This chat can't continue on the Cloudflare runner, which starts every execution in a new sandbox.",
         });
+      const container = this.#container;
+      const isOpen = agent.permissions.network === "open";
       const startedAt = Date.now();
       yield* Effect.acquireRelease(
-        attempt("start", async () => {
-          container.start({
-            image: container.images["agent"]!,
-            enableInternet: isOpen,
-            instance: INSTANCE,
-          });
-          const outbound = ctx.exports.Outbound({ props: policy });
-          await container.interceptAllOutboundHttp(outbound);
-          // An open network goes out directly except where a credential must be added.
-          const intercepted = isOpen
-            ? [agent.provider.host, ...new Set(policy.secrets.flatMap(([, hosts]) => hosts))]
-            : ["*"];
-          for (const host of intercepted) await container.interceptOutboundHttps(host, outbound);
-          log("sandbox.start", { sandboxId, kind: "execution", startedAt: toIsoTime(startedAt) });
-        }),
+        attempt("start", async () => startContainer(container, isOpen)),
         () =>
-          Effect.promise(async () => {
-            setServer(undefined);
-            let isDestroyed = true;
-            try {
-              await container.destroy();
-            } catch (error) {
-              isDestroyed = false;
-              log("sandbox.destroy_failed", { sandboxId, error: String(error) });
-            }
-            log("sandbox.stop", {
-              sandboxId,
-              kind: "execution",
-              isDestroyed,
-              instance: INSTANCE,
-              startedAt: toIsoTime(startedAt),
-              stoppedAt: toIsoTime(Date.now()),
-            });
-          }),
+          Effect.promise(() =>
+            stopContainer(container, sandboxId, startedAt, { kind: "execution" }),
+          ),
       );
-      setServer({ emit, toolToken: Redacted.value(request.toolToken), pending: new Map() });
+      // Register destruction before configuring interception, which can fail after boot.
+      yield* attempt("configure outbound", async () => {
+        const policy: OutboundPolicy = {
+          rootId: request.rootId,
+          isOpen,
+          provider: agent.provider,
+          providerKey: Redacted.value(request.providerKey),
+          hosts: agent.hosts,
+          secrets: [...agent.secrets],
+          server: request.isServerUrlReachable
+            ? { url: request.serverUrl, toolToken: server.toolToken }
+            : null,
+        };
+        const outbound = this.ctx.exports.Outbound({ props: policy });
+        await container.interceptAllOutboundHttp(outbound);
+        // An open network goes out directly except where a credential must be added.
+        const intercepted = isOpen
+          ? [agent.provider.host, ...new Set(policy.secrets.flatMap(([, hosts]) => hosts))]
+          : ["*"];
+        for (const host of intercepted) await container.interceptOutboundHttps(host, outbound);
+        log("sandbox.start", { sandboxId, kind: "execution", startedAt: toIsoTime(startedAt) });
+      });
       // Node reads the authority from NODE_EXTRA_CA_CERTS; other programs from the system store.
       yield* attempt("trust", async () => {
         const process = await container.exec(
@@ -293,30 +249,23 @@ export class Execution extends DurableObject<Env> {
       yield* attempt("setup", () => writeFiles(files, agentSetupFiles(agent)));
       const password = crypto.randomUUID();
       yield* attempt("serve", () =>
-        container.exec(
-          [
-            "sh",
-            "-c",
-            `cd /work && exec opencode serve --hostname 0.0.0.0 --port ${OPENCODE_PORT} >/tmp/opencode-serve.log 2>&1`,
-          ],
-          {
-            env: {
-              PATH,
-              HOME: "/home/agent",
-              NO_UPDATE_NOTIFIER: "1",
-              NODE_EXTRA_CA_CERTS: CA_PATH,
-              OPENCODE_PASSWORD: password,
-              [agent.provider.keyEnv]: secretPlaceholder(agent.provider.keyEnv),
-              [TOOL_TOKEN_ENV]: TOOL_TOKEN_PLACEHOLDER,
-              ...Object.fromEntries(
-                [...agent.secrets.keys()].map((name) => [name, secretPlaceholder(name)]),
-              ),
-              ...agent.environment,
-            },
-            stdout: "ignore",
-            stderr: "ignore",
+        container.exec(["sh", "-c", OPENCODE_COMMAND], {
+          env: {
+            PATH,
+            HOME: "/home/agent",
+            NO_UPDATE_NOTIFIER: "1",
+            NODE_EXTRA_CA_CERTS: CA_PATH,
+            OPENCODE_PASSWORD: password,
+            [agent.provider.keyEnv]: secretPlaceholder(agent.provider.keyEnv),
+            [TOOL_TOKEN_ENV]: TOOL_TOKEN_PLACEHOLDER,
+            ...Object.fromEntries(
+              [...agent.secrets.keys()].map((name) => [name, secretPlaceholder(name)]),
+            ),
+            ...agent.environment,
           },
-        ),
+          stdout: "ignore",
+          stderr: "ignore",
+        }),
       );
       return {
         opencode: yield* connectOverHttp("http://opencode", Redacted.make(password), agent),
@@ -327,26 +276,31 @@ export class Execution extends DurableObject<Env> {
     });
   }
 
+  #host(rootId: string) {
+    // Bound across Workers, so the binding's type doesn't know the class.
+    return this.env.OPENCODE.getByName(rootId) as DurableObjectStub<OpenCodeHost>;
+  }
+
   /** The execution's updates, one JSON line each; cancelling the stream stops the execution. */
   execute(encoded: string): ReadableStream<Uint8Array> {
     const request = decodeRequest(encoded);
     // The tools see T45 at SERVER_ORIGIN; the request keeps the server's own address for the
     // requests that go to it directly.
     const relocated = { ...request, context: { ...request.context, serverUrl: SERVER_ORIGIN } };
+    const host = request.agent.isContainerless ? this.#host(request.rootId) : undefined;
     const encoder = new TextEncoder();
     const lines = this.#executions.execute(relocated).pipe(
-      Stream.map((update) => encodeLine(update)),
-      Stream.catch((failure) => Stream.make(encodeLine(failure))),
-      Stream.map((line) => encoder.encode(`${line}\n`)),
+      Stream.catch((failure) => Stream.make(failure)),
+      Stream.map((update) => encoder.encode(`${encodeLine(update)}\n`)),
       Stream.provide(FetchHttpClient.layer),
       // The execution's OpenCode: an OpenCode host's when it has one, else its container's.
       Stream.provideService(FetchHttpClient.Fetch, ((
         input: RequestInfo | URL,
         init?: RequestInit,
       ) =>
-        this.#opencodeFetch === undefined
-          ? this.#container.getTcpPort(OPENCODE_PORT).fetch(input, init)
-          : this.#opencodeFetch(input, init)) as typeof fetch),
+        host
+          ? host.fetch(new Request(input, init))
+          : this.#container.getTcpPort(OPENCODE_PORT).fetch(input, init)) as typeof fetch),
     );
     return Stream.toReadableStream(lines);
   }
@@ -360,12 +314,12 @@ export class Execution extends DurableObject<Env> {
   }
 
   /** The refusal's tag, or null when the answer went through. */
-  async answer(payload: Payload<"answer">) {
-    return refusalOf(await Effect.runPromiseExit(this.#executions.answer(payload)));
+  answer(payload: Payload<"answer">) {
+    return runForRefusal(this.#executions.answer(payload));
   }
 
-  async dismiss(payload: Payload<"dismiss">) {
-    return refusalOf(await Effect.runPromiseExit(this.#executions.dismiss(payload)));
+  dismiss(payload: Payload<"dismiss">) {
+    return runForRefusal(this.#executions.dismiss(payload));
   }
 
   /** Sends the agent's request to the server over the execution's stream and waits for its answer. */
@@ -379,28 +333,35 @@ export class Execution extends DurableObject<Env> {
         value.replaceAll(TOOL_TOKEN_PLACEHOLDER, server.toolToken),
       ]),
     );
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const answered = new Promise<ServerResponse>((resolve) => {
-      server.pending.set(requestId, resolve);
-      timer = setTimeout(() => resolve(emptyResponse(504)), RELAY_TIMEOUT_MS);
-    });
-    await Effect.runPromise(server.emit({ _tag: "serverRequest", requestId, ...request, headers }));
+    const reply = Deferred.makeUnsafe<ServerResponse>();
+    server.pending.set(requestId, reply);
     try {
-      return await answered;
+      return await Effect.runPromise(
+        server.emit({ _tag: "serverRequest", requestId, ...request, headers }).pipe(
+          Effect.andThen(Deferred.await(reply)),
+          Effect.timeoutOrElse({
+            duration: "10 minutes",
+            orElse: () => Effect.succeed(emptyResponse(504)),
+          }),
+        ),
+      );
     } finally {
-      clearTimeout(timer);
       server.pending.delete(requestId);
     }
   }
 
   respond({ requestId, ...response }: Omit<Payload<"respond">, "rootId">) {
-    this.#server?.pending.get(requestId)?.(response);
+    const reply = this.#server?.pending.get(requestId);
+    if (reply) Deferred.doneUnsafe(reply, Effect.succeed(response));
   }
 }
 
-const refusalOf = (exit: Exit.Exit<void, { readonly _tag: string }>) => {
-  if (Exit.isSuccess(exit)) return null;
-  const failure = Cause.findErrorOption(exit.cause);
-  if (failure._tag === "None") throw Cause.squash(exit.cause);
-  return failure.value._tag;
-};
+const runForRefusal = <E extends { readonly _tag: string }>(effect: Effect.Effect<void, E>) =>
+  Effect.runPromise(
+    effect.pipe(
+      Effect.match({
+        onSuccess: () => null,
+        onFailure: (error): E["_tag"] => error._tag,
+      }),
+    ),
+  );

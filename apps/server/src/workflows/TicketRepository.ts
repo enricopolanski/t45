@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
+import { transactionFor } from "../persistence/Transaction.ts";
 
 import { inJsonList } from "../persistence/JsonList.ts";
 
@@ -97,8 +98,7 @@ const make = Effect.gen(function* () {
   return {
     publishChange,
     watch,
-    transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
+    transaction: transactionFor(sql),
     get: (id: string) => read(sql`t.id = ${id}`).pipe(first),
     /** Writers acquire the ticket before reading its views or touching children. */
     lock: (id: string) => read(sql`t.id = ${id} FOR NO KEY UPDATE OF t`).pipe(first),
@@ -115,28 +115,6 @@ const make = Effect.gen(function* () {
         Effect.orDie,
         first,
       ),
-    listStepSummaries: (stepIds: ReadonlyArray<string>) =>
-      stepIds.length === 0
-        ? Effect.succeed(
-            [] as ReadonlyArray<{
-              readonly stepId: string;
-              readonly ticketTitle: string;
-              readonly workflowVersionId: string;
-              readonly stepDefinitionId: string | null;
-            }>,
-          )
-        : sql<{
-            readonly stepId: string;
-            readonly ticketTitle: string;
-            readonly workflowVersionId: string;
-            readonly stepDefinitionId: string | null;
-          }>`SELECT ts.step_id AS "stepId",
-              t.title AS "ticketTitle",
-              t.workflow_version_id AS "workflowVersionId",
-              ts.step_definition_id AS "stepDefinitionId"
-            FROM ticket_steps ts
-            JOIN tickets t ON t.id = ts.ticket_id
-            WHERE ${inJsonList(sql, "ts.step_id", stepIds)}`.pipe(Effect.orDie),
     /**
      * Loads tickets holding any of `stepIds` with step values/proposals/calculations stripped in
      * SQL, for access and status checks across large lists without transferring megabytes of JSON.

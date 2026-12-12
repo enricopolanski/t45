@@ -1,10 +1,8 @@
-// @effect-diagnostics globalConsole:off globalDate:off globalTimers:off
-import type { Script } from "../src/Scripts.ts";
-import type { ScriptResult } from "./calculation.ts";
+// @effect-diagnostics globalConsole:off globalDate:off
+import { SCRIPT_TIMEOUT_MS, type Script } from "../src/Scripts.ts";
 import { log, toIsoTime } from "./container.ts";
+import { MAX_STDOUT_BYTES, runWithDeadline, type ScriptResult } from "./script.ts";
 
-const MAX_STDOUT_BYTES = 1024 * 1024;
-const TIMEOUT_MS = 30_000;
 /**
  * Runs in the isolate: gives the script node's argv, collects what it prints, and imports the entry
  * module, whose top level is the script. Its files are the isolate's modules, which it reads under
@@ -62,41 +60,25 @@ export const runInIsolate = async (loader: WorkerLoader, script: Script): Promis
       ),
     },
     globalOutbound: null,
-    limits: { cpuMs: TIMEOUT_MS },
+    limits: { cpuMs: SCRIPT_TIMEOUT_MS },
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let result: ScriptResult;
-  try {
-    const expired = new Promise<ScriptResult>((resolve) => {
-      timer = setTimeout(
-        () => resolve({ reason: "The calculation did not finish within 30 seconds." }),
-        TIMEOUT_MS,
-      );
+  const answer = await runWithDeadline("isolate", async (signal) => {
+    const response = await worker.getEntrypoint().fetch("http://calculation/", {
+      signal,
+      method: "POST",
+      body: JSON.stringify({
+        entry: `./${moduleName(entry!)}`,
+        args: args.map((arg) => (arg.startsWith("/work/") ? inBundle(arg) : arg)),
+      }),
     });
-    const ran = worker
-      .getEntrypoint()
-      .fetch("http://calculation/", {
-        method: "POST",
-        body: JSON.stringify({
-          entry: `./${moduleName(entry!)}`,
-          args: args.map((arg) => (arg.startsWith("/work/") ? inBundle(arg) : arg)),
-        }),
-      })
-      .then((response) => response.json<{ stdout: string } | { reason: string }>())
-      .then((answer): ScriptResult =>
-        "reason" in answer
-          ? answer
-          : new TextEncoder().encode(answer.stdout).byteLength > MAX_STDOUT_BYTES
-            ? { reason: "The calculation printed more than 1 MiB." }
-            : { stdout: answer.stdout, output: null },
-      )
-      .catch((error: unknown): ScriptResult => ({
-        reason: `The isolate failed: ${String(error)}`,
-      }));
-    result = await Promise.race([ran, expired]);
-  } finally {
-    clearTimeout(timer);
-  }
+    return response.json<{ stdout: string } | { reason: string }>();
+  });
+  const result =
+    "reason" in answer
+      ? answer
+      : new TextEncoder().encode(answer.stdout).byteLength > MAX_STDOUT_BYTES
+        ? { reason: "The calculation printed more than 1 MiB." }
+        : { stdout: answer.stdout, output: null };
   log("isolate.stop", {
     startedAt: toIsoTime(startedAt),
     runMs: Date.now() - startedAt,

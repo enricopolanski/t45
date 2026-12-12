@@ -1,5 +1,4 @@
-import { Refused, Project } from "@t45/contracts/models/Workflow";
-import { StepHistoryAccess } from "@t45/contracts/models/Workflow";
+import { Refused, Project, StepHistoryAccess } from "@t45/contracts/models/Workflow";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,6 +6,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
+import { inJsonList } from "../persistence/JsonList.ts";
 import * as ReadCache from "../persistence/ReadCache.ts";
 import { SUPPORT_BOARD } from "./SupportBoard.ts";
 
@@ -35,7 +35,10 @@ const MEMBER_COLUMNS = `project_id AS "projectId", step_id AS "stepId", user_id 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const byId = ReadCache.make<string, Project | null>(sql);
-  const memberSteps = ReadCache.make<string, ReadonlyArray<string>>(sql);
+  const memberSteps = ReadCache.make<
+    string,
+    ReadonlyArray<Pick<StepMember, "projectId" | "stepId">>
+  >(sql);
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM projects WHERE ${where}`.pipe(
       Effect.flatMap(decodeRows),
@@ -46,9 +49,10 @@ const make = Effect.gen(function* () {
   return {
     list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
     get: (id: string) => byId.get(id, read(sql`id = ${id}`).pipe(first)),
-    getByIdOrSlug: (idOrSlug: string) =>
+    forTicketStart: (id: string) => read(sql`id = ${id} FOR SHARE`).pipe(first),
+    getByIdOrSlug: (idOrSlug: string, lock = false) =>
       read(
-        sql`id = ${idOrSlug} OR slug = ${idOrSlug} ORDER BY (id = ${idOrSlug}) DESC LIMIT 1`,
+        sql`id = ${idOrSlug} OR slug = ${idOrSlug} ORDER BY (id = ${idOrSlug}) DESC LIMIT 1 ${lock ? sql`FOR NO KEY UPDATE` : sql``}`,
       ).pipe(first),
     listForWorkflow: (workflowId: string) =>
       read(sql`workflow_id = ${workflowId} ORDER BY LOWER(name), id`),
@@ -94,30 +98,24 @@ const make = Effect.gen(function* () {
           Effect.map((rows) => rows.map((row) => row.userId)),
           Effect.orDie,
         ),
-      /** The definition ids of the workflow's steps `userId` is a member of in the project. */
-      /** Everyone is a member of the support board's step, stored or not. */
-      stepIdsOf: (projectId: string, userId: string) =>
+      /** A delegation grants only steps shared by every participant. The primary key
+       * makes each participant count once. Everyone has the support step. */
+      shared: (ids: ReadonlyArray<string>, projectId?: string) =>
         memberSteps.get(
-          `${projectId} ${userId}`,
-          sql<{ readonly stepId: string }>`SELECT step_id AS "stepId" FROM step_members
-            WHERE project_id = ${projectId} AND user_id = ${userId}`.pipe(
-            Effect.map((rows) => [
-              ...new Set([
-                ...rows.map((row) => row.stepId),
-                ...(projectId === SUPPORT_BOARD.projectId ? [SUPPORT_BOARD.stepId] : []),
-              ]),
-            ]),
+          JSON.stringify([projectId, ids]),
+          sql<
+            Pick<StepMember, "projectId" | "stepId">
+          >`SELECT project_id AS "projectId", step_id AS "stepId" FROM step_members
+              WHERE ${inJsonList(sql, "user_id", ids)} AND project_id <> ${SUPPORT_BOARD.projectId}
+              ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+              GROUP BY project_id, step_id HAVING COUNT(*) = ${ids.length}`.pipe(
+            Effect.map((rows) =>
+              ids.length && (projectId === undefined || projectId === SUPPORT_BOARD.projectId)
+                ? [...rows, { projectId: SUPPORT_BOARD.projectId, stepId: SUPPORT_BOARD.stepId }]
+                : rows,
+            ),
             Effect.orDie,
           ),
-        ),
-      listForUser: (userId: string) =>
-        sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
-            WHERE user_id = ${userId}`.pipe(
-          Effect.map((rows) => [
-            ...rows.filter((row) => row.projectId !== SUPPORT_BOARD.projectId),
-            { projectId: SUPPORT_BOARD.projectId, stepId: SUPPORT_BOARD.stepId, userId },
-          ]),
-          Effect.orDie,
         ),
       /** Adding someone who already is a member changes nothing. */
       add: (member: StepMember) =>

@@ -54,7 +54,6 @@ import {
   captureOutputChecks,
   captureStepState,
   getCaseDraft,
-  getRunStart,
   getStepOutputs,
   historyInput,
   loadStepContext,
@@ -308,21 +307,26 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
         checks: [],
       }));
 
+    const loadRun = Effect.fnUntraced(function* (taskId: string, mode: BenchmarkRun["mode"]) {
+      if (sandbox._tag === "None") return yield* refuse("The benchmark runner is unavailable.");
+      const stored = yield* repository.getTask(taskId);
+      if (stored === null) return yield* refuse("This benchmark task is unavailable.");
+      const { task, grader } = stored;
+      const rubric = task.rubric;
+      if (mode === "graders" && rubric === undefined)
+        return yield* refuse("This task has no rubric.");
+      if (mode === "candidates" && rubric !== undefined && grader === null)
+        return yield* refuse("Benchmark the graders and pin one before scoring candidates.");
+      return { task, grader, rubric, runner: sandbox.value };
+    });
+
     /**
      * Runs the attempts a running run still owes, one at a time, on its task's cases and its
      * candidates as they are now, then completes it. A run that can't continue ends interrupted.
      */
     const continueRun = Effect.fnUntraced(
       function* (run: BenchmarkRun) {
-        if (sandbox._tag === "None") return yield* refuse("The benchmark runner is unavailable.");
-        const stored = yield* repository.getTask(run.taskId);
-        if (stored === null) return yield* refuse("This benchmark task is unavailable.");
-        const { task, grader } = stored;
-        const rubric = task.rubric;
-        if (run.mode === "graders" && rubric === undefined)
-          return yield* refuse("This task has no rubric.");
-        if (run.mode === "candidates" && rubric !== undefined && grader === null)
-          return yield* refuse("Benchmark the graders and pin one before scoring candidates.");
+        const { task, grader, rubric, runner } = yield* loadRun(run.taskId, run.mode);
         const cases = new Map<string, BenchmarkCase>(
           (run.mode === "graders" ? getGraderCases(rubric!) : task.cases).map((example) => [
             example.id,
@@ -362,7 +366,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           const choice = runModel([model], available);
           if (choice !== null) keys.set(model, (yield* Random.choice(choice.keys)).secret);
         }
-        yield* sandbox.value.wakeWhileRunning;
+        yield* runner.wakeWhileRunning;
         yield* Effect.gen(function* () {
           for (const { candidateId, model, caseId } of getOwedAttempts(run)) {
             const candidate = candidates.get(candidateId)!;
@@ -617,7 +621,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
               context === undefined ? undefined : yield* captureStepState(context, checks),
               wholeCollectionIds,
               checks,
-              yield* getRunStart(source._tag === "history" ? source.chatId : undefined),
+              source._tag === "history" ? source.chatId : undefined,
             ),
             pinnedRecords,
             checks,
@@ -645,7 +649,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       "benchmarks.addFlowCases": ({ taskId, workflowId, stepId, paths }) =>
         Effect.gen(function* () {
           const task = yield* loadTask(taskId);
-          const latest = (yield* workflows.versions.listForWorkflow(workflowId)).at(-1);
+          const latest = yield* workflows.versions.latest(workflowId);
           const flow = latest === undefined ? undefined : findStep(latest.steps, stepId)?.step.flow;
           if (flow === undefined) return yield* refuse("This step has no flow.");
           const all = getFlowPaths(flow);
@@ -723,7 +727,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
                   updated.state,
                   wholeIds,
                   updated.checks,
-                  yield* getRunStart(updated.sourceChats?.[0]),
+                  updated.sourceChats?.[0],
                 );
           const state =
             pinned === undefined
@@ -812,7 +816,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             const key = `${step.workflowId}\n${step.stepId}`;
             if (!stepNames.has(key)) {
               const workflow = yield* workflows.get(step.workflowId);
-              const latest = (yield* workflows.versions.listForWorkflow(step.workflowId)).at(-1);
+              const latest = yield* workflows.versions.latest(step.workflowId);
               const found = latest === undefined ? null : findStep(latest.steps, step.stepId);
               stepNames.set(
                 key,
@@ -952,16 +956,8 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
         }),
       "benchmarks.start": ({ taskId, mode, caseIds, agentIds, automationIds = [], models }) =>
         Effect.gen(function* () {
-          if (sandbox._tag === "None") return yield* refuse("The benchmark runner is unavailable.");
           yield* refuseAgentWhileRunning;
-          const stored = yield* repository.getTask(taskId);
-          if (stored === null) return yield* refuse("This benchmark task is unavailable.");
-          const { task, grader } = stored;
-          const rubric = task.rubric;
-          if (mode === "graders" && rubric === undefined)
-            return yield* refuse("This task has no rubric.");
-          if (mode === "candidates" && rubric !== undefined && grader === null)
-            return yield* refuse("Benchmark the graders and pin one before scoring candidates.");
+          const { task, rubric } = yield* loadRun(taskId, mode);
           if (
             !distinct(agentIds) ||
             !distinct(automationIds) ||

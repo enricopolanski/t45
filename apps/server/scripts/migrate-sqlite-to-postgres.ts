@@ -22,7 +22,7 @@ import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../src/config.ts";
-import { runMigrations } from "../src/persistence/Migrations.ts";
+import { initializeSqliteImport, runMigrations } from "../src/persistence/Migrations.ts";
 import { prepareDatabase, sslOptionFor, validateSchemaName } from "../src/persistence/Postgres.ts";
 
 const BATCH_ROWS = 2_000;
@@ -402,8 +402,6 @@ const program = Effect.gen(function* () {
     },
   });
 
-  yield* runMigrations.pipe(Effect.provideService(SqlClient.SqlClient, client));
-
   const sqlite = new NodeSqlite.DatabaseSync(source, { readOnly: true });
   try {
     const existingSqliteTables = new Set(
@@ -413,20 +411,7 @@ const program = Effect.gen(function* () {
         .map((r) => String(r["name"])),
     );
 
-    // Check target is empty (other than seeded rows).
-    const [existingUsersRow] = yield* client<{ count: number }>`
-      SELECT COUNT(*)::int AS count FROM users`;
-    const [existingRecordsRow] = yield* client<{ count: number }>`
-      SELECT COUNT(*)::int AS count FROM collection_records`;
-    const existingUsers = existingUsersRow?.count ?? 0;
-    const existingRecords = existingRecordsRow?.count ?? 0;
-    if (existingUsers > 0 || existingRecords > 0) {
-      return yield* Effect.die(
-        new Error(
-          `Target schema already contains data (${existingUsers} users, ${existingRecords} records). Use a fresh database or --schema.`,
-        ),
-      );
-    }
+    yield* initializeSqliteImport.pipe(Effect.provideService(SqlClient.SqlClient, client));
 
     // Drop the trigram GIN index before loading 1M+ text rows and recreate it after for ~10x speed.
     yield* client.unsafe("DROP INDEX IF EXISTS collection_record_text_trgm");
@@ -505,30 +490,6 @@ const program = Effect.gen(function* () {
       yield* client.unsafe(
         `SELECT setval(pg_get_serial_sequence('command_log', 'id'), COALESCE((SELECT MAX(id) FROM command_log), 1), (SELECT COUNT(*) > 0 FROM command_log))`,
       );
-      yield* Console.log("Populating precomputed chat_messages usage columns...");
-      yield* client.unsafe(`
-        UPDATE chat_messages m
-        SET cost = CASE WHEN jsonb_typeof(parsed.j -> 'cost') = 'number'
-              THEN (parsed.j ->> 'cost')::double precision ELSE 0 END,
-            tokens_input = CASE WHEN jsonb_typeof(parsed.j #> '{tokens,input}') = 'number'
-              THEN (parsed.j #>> '{tokens,input}')::double precision ELSE 0 END,
-            tokens_output = CASE WHEN jsonb_typeof(parsed.j #> '{tokens,output}') = 'number'
-              THEN (parsed.j #>> '{tokens,output}')::double precision ELSE 0 END,
-            tokens_reasoning = CASE WHEN jsonb_typeof(parsed.j #> '{tokens,reasoning}') = 'number'
-              THEN (parsed.j #>> '{tokens,reasoning}')::double precision ELSE 0 END,
-            tokens_cache_read = CASE WHEN jsonb_typeof(parsed.j #> '{tokens,cache,read}') = 'number'
-              THEN (parsed.j #>> '{tokens,cache,read}')::double precision ELSE 0 END,
-            tokens_cache_write = CASE WHEN jsonb_typeof(parsed.j #> '{tokens,cache,write}') = 'number'
-              THEN (parsed.j #>> '{tokens,cache,write}')::double precision ELSE 0 END
-        FROM (
-          SELECT chat_id, session_id, message_id, json::jsonb AS j
-          FROM chat_messages
-          WHERE json LIKE '%"cost"%' OR json LIKE '%"tokens"%'
-        ) parsed
-        WHERE m.chat_id = parsed.chat_id
-          AND m.session_id = parsed.session_id
-          AND m.message_id = parsed.message_id
-      `);
     } finally {
       for (const table of TRIGGERED_TABLES) {
         yield* client.unsafe(`ALTER TABLE ${table} ENABLE TRIGGER USER`);
@@ -580,9 +541,6 @@ const program = Effect.gen(function* () {
       `Built GIN index in ${(((yield* Clock.currentTimeMillis) - indexStart) / 1000).toFixed(1)}s`,
     );
 
-    yield* Console.log("Updating planner statistics (ANALYZE)...");
-    yield* client.unsafe("ANALYZE");
-
     // Verify row counts table-by-table.
     let mismatches = 0;
     for (const spec of TABLES) {
@@ -609,6 +567,11 @@ const program = Effect.gen(function* () {
         new Error(`Verification failed with ${mismatches} table mismatches.`),
       );
     }
+    // Check counts first. Migrating project triggers may split one workflow into several versions.
+    yield* runMigrations.pipe(Effect.provideService(SqlClient.SqlClient, client));
+    yield* Console.log("Updating planner statistics (ANALYZE)...");
+    yield* client.unsafe("ANALYZE");
+
     yield* Console.log(
       `Migration complete and verified in ${(((yield* Clock.currentTimeMillis) - startedAt) / 1000).toFixed(1)}s.`,
     );

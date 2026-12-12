@@ -74,6 +74,8 @@ const asCalculator = (automation: Automation, agent: Agent) => {
 const publicProgram = ({ id, name, protocol }: Program): Program => ({ id, name, protocol });
 
 type Caller = CurrentActor["Service"];
+const canUseChart = (actor: Caller, creatorId: string) =>
+  actor.chatId === undefined || authorityIds(actor).includes(creatorId);
 const canDelegate = (actor: Caller) => hasCapability(actor, automationRunning.id);
 
 /** Existing agents, scripts and automations retain their identity and live permissions. */
@@ -116,16 +118,14 @@ export const makeCatalog = Effect.fnUntraced(function* (
     list: Effect.fnUntraced(function* (actor: Caller) {
       if (!canDelegate(actor)) return [];
       const available = (yield* repository.list)
-        .filter(
-          (definition) =>
-            actor.chatId === undefined || authorityIds(actor).includes(definition.creatorId),
-        )
+        .filter((definition) => canUseChart(actor, definition.creatorId))
         .map(publicProgram);
       const all = yield* agents.list;
       for (const agent of yield* listStandalone(actor, all))
         available.push(asAssistant(agent).program);
+      const agentsById = new Map(all.map((agent) => [agent.id, agent]));
       for (const automation of yield* automations.list) {
-        const agent = all.find((candidate) => candidate.id === automation.agentId);
+        const agent = agentsById.get(automation.agentId);
         if (!agent || !canStartAutomation(actor, automation, agent)) continue;
         available.push(asAutomation(automation).program);
         const calculator = asCalculator(automation, agent);
@@ -152,11 +152,7 @@ export const makeCatalog = Effect.fnUntraced(function* (
           : asAutomation(automation);
       }
       const definition = yield* repository.getDefinition(id);
-      if (
-        !definition ||
-        (actor.chatId !== undefined && !authorityIds(actor).includes(definition.creatorId))
-      )
-        return null;
+      if (!definition || !canUseChart(actor, definition.creatorId)) return null;
       return {
         type: "chart" as const,
         program: publicProgram(definition),

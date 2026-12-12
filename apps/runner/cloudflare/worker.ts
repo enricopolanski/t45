@@ -8,14 +8,14 @@ import { env } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Scheduler from "effect/Scheduler";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { RpcSerialization, RpcServer } from "effect/rpc";
+import { HttpRouter, HttpServer } from "effect/http";
 
-import { makeScripts, ScriptSandbox } from "../src/Scripts.ts";
-import type { ScriptResult } from "./calculation.ts";
-import { decodeLine, ExecutionRequestJson } from "./execution.ts";
+import { makeRoutes } from "../src/RunnerRpc.ts";
+import { makeScripts, type Script, ScriptSandbox } from "../src/Scripts.ts";
+import type { ScriptResult } from "./script.ts";
+import { decodeLine } from "./execution.ts";
+import { encodeRequest } from "./protocol.ts";
 import { runInIsolate, runsInIsolate } from "./isolate.ts";
 
 export { Calculation } from "./calculation.ts";
@@ -24,27 +24,26 @@ export { Execution, Outbound } from "./execution.ts";
 /** Room for a message's attachments, each up to the attachment limit. */
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
-const encodeRequest = Schema.encodeSync(ExecutionRequestJson);
+const runInSandbox = <A>(run: () => Promise<A>) =>
+  Effect.tryPromise({
+    try: run,
+    catch: (error) => new ExecutionFailed({ reason: `The sandbox failed: ${String(error)}` }),
+  });
 
 /**
  * Each script in a new isolate when it only prints, else in a new container; the binding's type
  * refers back to this module, so it is annotated.
  */
 const calculationSandbox = Layer.succeed(ScriptSandbox, {
-  run: (script) =>
-    Effect.tryPromise({
-      try: (): Promise<ScriptResult> =>
-        runsInIsolate(script)
-          ? runInIsolate(env.LOADER, script)
-          : env.CALCULATION.get(env.CALCULATION.newUniqueId()).run(script),
-      catch: (error) => new ExecutionFailed({ reason: `The sandbox failed: ${String(error)}` }),
-    }).pipe(
-      Effect.flatMap((result) =>
-        "reason" in result
-          ? Effect.fail(new ExecutionFailed({ reason: result.reason }))
-          : Effect.succeed(result),
-      ),
-    ),
+  run: Effect.fnUntraced(function* (script: Script) {
+    const result = yield* runInSandbox((): Promise<ScriptResult> =>
+      runsInIsolate(script)
+        ? runInIsolate(env.LOADER, script)
+        : env.CALCULATION.get(env.CALCULATION.newUniqueId()).run(script),
+    );
+    if ("reason" in result) return yield* new ExecutionFailed({ reason: result.reason });
+    return result;
+  }),
 });
 
 const executionOf = (rootId: string) => env.EXECUTION.getByName(rootId);
@@ -57,13 +56,12 @@ const updatesOf = (body: ReadableStream<Uint8Array>) =>
   }).pipe(
     Stream.decodeText,
     Stream.splitLines,
-    Stream.mapEffect((line) =>
-      decodeLine(line).pipe(
-        Effect.orDie,
-        Effect.flatMap((update) =>
-          update._tag === "ExecutionFailed" ? Effect.fail(update) : Effect.succeed(update),
-        ),
-      ),
+    Stream.mapEffect(
+      Effect.fnUntraced(function* (line: string) {
+        const update = yield* decodeLine(line).pipe(Effect.orDie);
+        if (update._tag === "ExecutionFailed") return yield* update;
+        return update;
+      }),
     ),
   );
 
@@ -73,12 +71,9 @@ const handlers = RunnerRpcs.toLayer(
       ...scripts,
       execute: (request) =>
         Stream.unwrap(
-          Effect.tryPromise({
-            try: (): Promise<ReadableStream<Uint8Array>> =>
-              executionOf(request.rootId).execute(encodeRequest(request)),
-            catch: (error) =>
-              new ExecutionFailed({ reason: `The sandbox failed: ${String(error)}` }),
-          }).pipe(Effect.map(updatesOf)),
+          runInSandbox((): Promise<ReadableStream<Uint8Array>> =>
+            executionOf(request.rootId).execute(encodeRequest(request)),
+          ).pipe(Effect.map(updatesOf)),
         ),
       send: (payload) => Effect.promise(() => executionOf(payload.rootId).send(payload)),
       cancel: (payload) => Effect.promise(() => executionOf(payload.rootId).cancel(payload)),
@@ -102,36 +97,13 @@ const handlers = RunnerRpcs.toLayer(
   ),
 ).pipe(Layer.provide(calculationSandbox));
 
-/** Only T45 calls the runner, with its bearer token; the body is read after the check. */
-const routes = Layer.unwrap(
-  Effect.gen(function* () {
-    const rpc = yield* RpcServer.toHttpEffect(RunnerRpcs, {
-      disableTracing: true,
-      disableFatalDefects: true,
-    });
-    return HttpRouter.add(
-      "POST",
-      "/rpc",
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        if (
-          !env.T45_RUNNER_TOKEN ||
-          request.headers.authorization !== `Bearer ${env.T45_RUNNER_TOKEN}`
-        )
-          return HttpServerResponse.empty({ status: 401 });
-        if (!(Number(request.headers["content-length"]) <= MAX_BODY_BYTES))
-          return HttpServerResponse.empty({ status: 413 });
-        return yield* rpc;
-      }),
-    );
-  }),
-);
-
 // Built at module scope with the sync scheduler, as Effect advises for Workers.
 const app = HttpRouter.toWebHandler(
-  routes.pipe(
+  makeRoutes(
+    Effect.sync(() => env.T45_RUNNER_TOKEN),
+    MAX_BODY_BYTES,
+  ).pipe(
     Layer.provide(handlers),
-    Layer.provide(RpcSerialization.layerSchemaBinary({ maxFrameSize: MAX_BODY_BYTES })),
     Layer.provide(HttpServer.layerServices),
     Layer.provideMerge(Layer.succeed(Scheduler.Scheduler, new Scheduler.MixedScheduler("sync"))),
   ),

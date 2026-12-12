@@ -1,6 +1,7 @@
 import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
 import { canChatWith, canUse, chatScope } from "@t45/contracts/models/Agent";
+import { checkResult, ResultRefused } from "@t45/contracts/models/Automation";
 import { limitRefusal } from "@t45/contracts/models/Attachment";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import {
@@ -21,9 +22,7 @@ import {
   ChatMessage,
   type ChatSession,
   type PendingInput,
-  type Question,
   type Chats,
-  type WriteRunReport,
 } from "@t45/contracts/resources/Chats";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
@@ -31,11 +30,13 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as SqlClient from "effect/sql/SqlClient";
+import { transactionFor } from "../persistence/Transaction.ts";
 
 import { makeAccess as makeProjectAccess } from "../workflows/ProjectAssistant.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
@@ -108,17 +109,7 @@ const cut = (value: unknown, key: string | undefined, cutAny: { cut: boolean }):
 };
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-/** What an agent's answer holds, as its chat keeps it. */
-const decodeAnswer = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      type: Schema.Literal("assistant"),
-      content: Schema.Array(
-        Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String) }),
-      ),
-    }),
-  ),
-);
+const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(SessionMessage.Assistant));
 const decodeWireMessage = Schema.decodeUnknownEffect(SessionMessage.Info);
 
 const readMessage = (
@@ -148,8 +139,7 @@ const readBytes = (message: ChatMessage) =>
 const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
+  const transaction = transactionFor(sql);
   const repository = yield* ChatRepository.ChatRepository;
   const disks = yield* ChatDisks;
   const automations = yield* AutomationRepository;
@@ -209,12 +199,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
           ? { ...start.origin, trigger: { ...start.origin.trigger, requiresMembership: true } }
           : start.origin,
       );
-    }
-    const payloadJson = encodePayload(post.input);
-    if (chat !== null) {
+    } else {
       const sent = yield* repository.input(post.chatId, post.inputId);
       if (sent !== null) {
-        if (encodePayload(sent.payload) !== payloadJson) {
+        if (encodePayload(sent.payload) !== encodePayload(post.input)) {
           return yield* refuse("input_conflict");
         }
         return;
@@ -232,7 +220,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
     yield* attachments.bindToChat(post.chatId, post.input.attachments, post.from);
     yield* repository.addInput(post.chatId, { inputId: post.inputId, payload: post.input, at });
-    const isNew = yield* repository.markRunning(post.chatId, at, automation?.runQueue);
+    const isNew = yield* repository.executions.enqueue(post.chatId, at, automation?.runQueue);
     if ((chat?.title ?? post.start?.title ?? null) === null) {
       const plainText = replaceComposerContextReferences(post.input.text, () => "");
       yield* repository.setTitleIfUntitled(
@@ -246,19 +234,6 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     );
   }, transaction);
 
-  /**
-   * Recorded as interrupted at once, so a server start doesn't run it again; the runs its agent
-   * started and still waits for stop with it.
-   */
-  const requestStop: (chatId: ChatId) => Effect.Effect<boolean> = Effect.fnUntraced(function* (
-    chatId: ChatId,
-  ) {
-    if (!(yield* repository.setStatus(chatId, "interrupted", yield* nowIso))) return false;
-    yield* executions.stop(chatId);
-    for (const child of yield* origins.listRunningChildren(chatId)) yield* requestStop(child);
-    return true;
-  }, transaction);
-
   /** The text of the last answer in a chat's main conversation. */
   const finalAnswer = Effect.fnUntraced(function* (chatId: ChatId) {
     const root = (yield* repository.sessions(chatId)).find(
@@ -270,7 +245,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       const message = decodeAnswer(row.json);
       if (Option.isNone(message)) continue;
       const answer = message.value.content
-        .flatMap(({ type, text }) => (type === "text" && text ? [text] : []))
+        .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
         .join("\n\n")
         .trim();
       if (answer) return answer;
@@ -298,11 +273,14 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
   const liveChat = (chatId: ChatId) =>
     repository.get(chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
+  const owns = (
+    member: Pick<Member, "userId">,
+    origin: ChatOrigin | null,
+  ): origin is Extract<ChatOrigin, { kind: "conversation" }> =>
+    origin?.kind === "conversation" && origin.ownerUserId === member.userId;
   const access = (member: Pick<Member, "userId">, chatId: ChatId) =>
     Effect.gen(function* () {
-      const origin = yield* origins.get(chatId);
-      if (origin?.kind !== "conversation" || origin.ownerUserId !== member.userId) return null;
-      return yield* repository.get(chatId);
+      return owns(member, yield* origins.get(chatId)) ? yield* repository.get(chatId) : null;
     });
   const memberChat = (member: Member, chatId: ChatId) =>
     access(member, chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
@@ -314,7 +292,8 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
   const readableChat = (member: Member, chatId: ChatId) =>
     Effect.gen(function* () {
       const origin = yield* origins.get(chatId);
-      if (origin?.kind !== "automation") return yield* memberChat(member, chatId);
+      if (origin?.kind !== "automation")
+        return owns(member, origin) ? yield* liveChat(chatId) : yield* notFound();
       const chat = yield* liveChat(chatId);
       const agent = yield* agents.get(chat.agentId);
       const { trigger } = origin;
@@ -380,23 +359,16 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       ),
     );
 
-  const questionsOf = (chatId: ChatId) =>
-    repository
-      .questions(chatId)
-      .pipe(
-        Effect.map((rows) => rows.map(({ sessionId, form }): Question => ({ sessionId, form }))),
-      );
-
   /** A question is answerable only in the VM which asked it. A stopped or lost VM has
    * no endpoint for that form, even when a client still has it open. */
   const liveQuestion = Effect.fnUntraced(function* (
     input: Payload<"chats.dismiss">,
     member: Member,
   ) {
-    const chat = yield* memberChat(member, input.chatId);
-    const origin = yield* origins.get(chat.id);
-    if (origin?.kind === "conversation" && origin.projectId !== null)
-      yield* projectAccess.load(member.userId, origin.projectId);
+    const origin = yield* origins.get(input.chatId);
+    if (!owns(member, origin)) return yield* notFound();
+    const chat = yield* liveChat(input.chatId);
+    if (origin.projectId !== null) yield* projectAccess.load(member.userId, origin.projectId);
     const asked = (yield* repository.questions(chat.id)).find(
       (question) => question.sessionId === input.sessionId && question.form.id === input.formId,
     );
@@ -422,15 +394,19 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       };
     });
 
-  yield* executions.recover(requestStop);
-
   const remove = Effect.fnUntraced(function* (chatId: ChatId) {
-    yield* requestStop(chatId);
+    yield* executions.requestStop(chatId);
     yield* repository.markDeleted(chatId, yield* nowIso);
     yield* sql.afterCommit(
       publish(chatId, "deleted").pipe(Effect.andThen(cleanup(chatId).pipe(Effect.forkIn(scope)))),
     );
   }, transaction);
+
+  // A result or report must commit before the parent observes the end of this run.
+  const requireRunning = Effect.fnUntraced(function* (chatId: ChatId) {
+    if ((yield* repository.getForUpdate(chatId))?.status !== "running")
+      return yield* refuse("not_running");
+  });
 
   return {
     report: Effect.fnUntraced(function* (chatId: ChatId, message: string) {
@@ -441,10 +417,9 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     /** Saves a running chat's report of its run, replacing the one it wrote before. */
     writeRunReport: Effect.fnUntraced(function* (
       chatId: ChatId,
-      { content, translations }: typeof WriteRunReport.payloadSchema.Type,
+      { content, translations }: Payload<"chats.writeRunReport">,
     ) {
-      if ((yield* repository.get(chatId))?.status !== "running")
-        return yield* refuse("not_running");
+      yield* requireRunning(chatId);
       const now = yield* DateTime.now;
       yield* records.save({
         collectionId: RUN_REPORTS.collectionId,
@@ -459,6 +434,19 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         updatedAt: now,
       });
       yield* sql.afterCommit(publish(chatId, "chat"));
+    }, transaction),
+    returnRunResult: Effect.fnUntraced(function* (
+      chatId: ChatId,
+      { result }: Payload<"chats.returnRunResult">,
+    ) {
+      yield* requireRunning(chatId);
+      const origin = yield* origins.get(chatId);
+      const automation =
+        origin?.kind === "automation" ? yield* automations.get(origin.trigger.automationId) : null;
+      if (automation?.resultSchema === undefined) return yield* new ResultRefused({});
+      const checked = checkResult(automation.resultSchema, result);
+      if (Result.isFailure(checked)) return yield* new ResultRefused({ mismatch: checked.failure });
+      yield* origins.saveResult(chatId, result);
     }, transaction),
     startAutomation: Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -483,7 +471,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       });
       return chatId;
     }),
-    requestStop,
+    requestStop: executions.requestStop,
     finalAnswer,
     onEnd: executions.onEnd,
     authenticateAgent: Effect.fnUntraced(function* (token: string) {
@@ -523,22 +511,9 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       }),
     access,
     subscribe: (member: Member) =>
-      Stream.unwrap(
-        Effect.gen(function* () {
-          const listed = yield* changes.subscribe(
-            (change) =>
-              change.kind === "chat" || change.kind === "posted" || change.kind === "deleted",
-          );
-          const load = repository.list(member).pipe(Effect.map((chats) => ({ chats })));
-          return Stream.concat(
-            Stream.fromEffect(load),
-            listed.pipe(
-              Stream.groupedWithin(1_000, "1 second"),
-              Stream.mapEffect(() => load),
-            ),
-          ).pipe(Stream.changesWith(Schema.toEquivalence(ChatList)));
-        }),
-      ),
+      changes
+        .watchList(repository.list(member).pipe(Effect.map((chats) => ({ chats }))))
+        .pipe(Stream.changesWith(Schema.toEquivalence(ChatList))),
 
     open: (input: Payload<"chats.watch">, member: Member) =>
       Stream.unwrap(
@@ -551,19 +526,19 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
                 ? change.sessionId === requested
                 : change.kind !== "delta" || change.event.sessionId === requested),
           );
-          const chat = yield* readableChat(member, input.chatId);
-          const sessionId = yield* sessionOf(chat, requested);
+          const { chatId } = input;
           const snapshotOf = Effect.gen(function* () {
-            const now = yield* readableChat(member, chat.id);
-            const first = yield* pageOf(chat.id, sessionId, null);
+            const now = yield* readableChat(member, chatId);
+            const sessionId = yield* sessionOf(now, requested);
+            const first = yield* pageOf(chatId, sessionId, null);
             return {
               _tag: "snapshot",
               chat: yield* openChatOf(now),
               sessions: yield* sessionsOf(now),
               messages: first.messages,
               hasEarlier: first.hasEarlier,
-              inputs: yield* inputsOf(chat.id),
-              questions: yield* questionsOf(chat.id),
+              inputs: yield* inputsOf(chatId),
+              questions: yield* repository.questions(chatId),
             } satisfies ChatEvent;
           });
           const eventsOf = (
@@ -575,19 +550,19 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
               case "deleted":
                 return Effect.fail(notFound());
               case "chat":
-                return liveChat(chat.id).pipe(
-                  Effect.flatMap((chat) => openChatOf(chat)),
+                return liveChat(chatId).pipe(
+                  Effect.flatMap(openChatOf),
                   Effect.map((now) => [{ _tag: "chat", chat: now }]),
                 );
               case "sessions":
-                return liveChat(chat.id).pipe(
+                return liveChat(chatId).pipe(
                   Effect.flatMap(sessionsOf),
                   Effect.map((sessions) => [{ _tag: "sessions", sessions }]),
                 );
               case "messages":
-                return repository.messages(chat.id, sessionId, change.messageIds).pipe(
+                return repository.messages(chatId, requested, change.messageIds).pipe(
                   Effect.flatMap((rows) =>
-                    Effect.forEach(rows, (row) => readMessage(sessionId, row)),
+                    Effect.forEach(rows, (row) => readMessage(requested, row)),
                   ),
                   Effect.map((messages) =>
                     messages.length === 0 ? [] : [{ _tag: "messages", messages }],
@@ -596,11 +571,11 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
               case "delta":
                 return Effect.succeed([change.event]);
               case "inputs":
-                return inputsOf(chat.id).pipe(Effect.map((inputs) => [{ _tag: "inputs", inputs }]));
+                return inputsOf(chatId).pipe(Effect.map((inputs) => [{ _tag: "inputs", inputs }]));
               case "posted":
                 return Effect.all([
-                  inputsOf(chat.id),
-                  liveChat(chat.id).pipe(Effect.flatMap((chat) => openChatOf(chat))),
+                  inputsOf(chatId),
+                  liveChat(chatId).pipe(Effect.flatMap(openChatOf)),
                 ]).pipe(
                   Effect.map(([inputs, now]) => [
                     { _tag: "inputs", inputs },
@@ -608,9 +583,9 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
                   ]),
                 );
               case "questions":
-                return questionsOf(chat.id).pipe(
-                  Effect.map((questions) => [{ _tag: "questions", questions }]),
-                );
+                return repository
+                  .questions(chatId)
+                  .pipe(Effect.map((questions) => [{ _tag: "questions", questions }]));
             }
           };
           return Stream.concat(
@@ -661,15 +636,13 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     send: Effect.fnUntraced(function* (input: Payload<"chats.send">, member: Member) {
       const origin = yield* origins.get(input.chatId);
       if (origin !== null) {
-        const existing = yield* memberChat(member, input.chatId);
-        if (origin.kind === "conversation" && origin.projectId !== null)
-          yield* projectAccess.load(member.userId, origin.projectId);
+        if (!owns(member, origin)) return yield* notFound();
+        const existing = yield* liveChat(input.chatId);
+        if (origin.projectId !== null) yield* projectAccess.load(member.userId, origin.projectId);
         if (
           (input.agentId !== undefined && existing.agentId !== input.agentId) ||
-          (input.projectId !== undefined &&
-            (origin.kind !== "conversation" || origin.projectId !== input.projectId)) ||
-          (input.step !== undefined &&
-            (origin.kind !== "conversation" || origin.stepId !== input.step.stepId))
+          (input.projectId !== undefined && origin.projectId !== input.projectId) ||
+          (input.step !== undefined && origin.stepId !== input.step.stepId)
         )
           return yield* refuse("id_taken");
       }
@@ -797,7 +770,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     stop: (input: Payload<"chats.stop">, member: Member) =>
       Effect.gen(function* () {
         const chat = yield* memberChat(member, input.chatId);
-        yield* requestStop(chat.id);
+        yield* executions.requestStop(chat.id);
       }),
 
     rename: (input: Payload<"chats.rename">, member: Member) =>

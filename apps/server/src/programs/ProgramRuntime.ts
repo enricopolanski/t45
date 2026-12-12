@@ -26,6 +26,7 @@ import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { transactionFor } from "../persistence/Transaction.ts";
 
 import { makeAuthority } from "../auth/Authority.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
@@ -41,11 +42,8 @@ import {
 } from "./ProgramRepository.ts";
 
 type Caller = CurrentActor["Service"];
-type WorkflowHandler = (
-  target: WorkflowTarget,
-  execution: Execution,
-  event?: ProgramEvent,
-) => Effect.Effect<void>;
+type WorkflowHandler = (delivery: Delivery) => Effect.Effect<void>;
+type TicketCall = WorkflowTarget & { executionId: string };
 type Turn =
   | { type: "start"; programId: string; input: Schema.Json; launch?: Launch }
   | { type: "send"; event: ProgramEvent }
@@ -76,8 +74,7 @@ const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   const notifications = yield* makeWorker;
   const changes = makeChanges(sql);
-  const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
+  const transaction = transactionFor(sql);
   const schedule = (effect: Effect.Effect<void>) =>
     sql.afterCommit(effect.pipe(Effect.forkIn(scope), Effect.asVoid));
 
@@ -87,7 +84,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const delivery = yield* repository.take(ticketId);
         if (!delivery) return false;
-        yield* handler(delivery.target, delivery.execution, delivery.event);
+        yield* handler(delivery);
         return true;
       }),
     );
@@ -402,31 +399,13 @@ const make = Effect.gen(function* () {
 
   const rootOf = (tree: Tree) => tree.actors.find(({ execution }) => execution.id === tree.id)!;
   const stop = (tree: Tree) => apply(tree, { type: "stop" }).pipe(Effect.orDie);
-  const stopAll = (load: Effect.Effect<ReadonlyArray<Tree>>) =>
-    load.pipe(
-      Effect.flatMap((trees) => Effect.forEach(trees, stop, { discard: true })),
-      transaction,
-    );
   const start = Effect.fnUntraced(function* (
     caller: Caller,
     turn: Extract<Turn, { type: "start" }>,
-    target?: WorkflowTarget,
+    target?: TicketCall,
   ) {
-    if (target) {
-      const existing = yield* repository.runningIn(target.ticketId, target.stepId, target.slot);
-      if (existing) {
-        const running = rootOf(existing);
-        if (
-          target.isSpawned &&
-          existing.target?.isSpawned &&
-          running.execution.programId === turn.programId
-        )
-          return running;
-        return yield* refuse("slot_taken");
-      }
-    }
     const tree: Tree = {
-      id: generateId(),
+      id: target?.executionId ?? generateId(),
       owner: authorityIds(caller),
       actors: [],
       ...(caller.chatId ? { initiatorChatId: caller.chatId } : {}),
@@ -440,7 +419,7 @@ const make = Effect.gen(function* () {
   return {
     create: catalog.create,
     list: catalog.list,
-    start: (caller: Caller, programId: string, input: Schema.Json, target?: WorkflowTarget) =>
+    start: (caller: Caller, programId: string, input: Schema.Json, target?: TicketCall) =>
       start(caller, { type: "start", programId, input }, target).pipe(publicExecution),
     /** Compatibility for triggers and callers that identify a run by its first chat. */
     runAutomation: (caller: Caller, launch: Launch, input = "") =>
@@ -450,13 +429,18 @@ const make = Effect.gen(function* () {
         input,
         launch,
       }).pipe(Effect.map((actor) => actor.chatId!)),
-    automationRun: (id: string) =>
-      repository.get(id).pipe(
-        Effect.map((tree) => {
-          const actor = tree && rootOf(tree);
-          return actor?.chatId ? { chatId: actor.chatId, status: actor.execution.status } : null;
-        }),
-      ),
+    /** A phase handoff changes the chat, but the root emits its terminal update under one stable id. */
+    awaitAutomation: (id: string) =>
+      changes
+        .watch((changed) => changed === id, repository.get(id))
+        .pipe(
+          Stream.map((tree) => {
+            const actor = tree && rootOf(tree);
+            return actor?.chatId ? { chatId: actor.chatId, status: actor.execution.status } : null;
+          }),
+          Stream.filter((run) => run?.status !== "running"),
+          Stream.runHead,
+        ),
     getExecution,
     watchExecution: (actor: Caller, id: string) =>
       changes
@@ -470,8 +454,7 @@ const make = Effect.gen(function* () {
     stop: Effect.fnUntraced(function* (actor: Caller, id: string) {
       return yield* apply(yield* owned(actor, id, true), { type: "stop" }).pipe(publicExecution);
     }, transaction),
-    stopForStep: (stepId: string) => stopAll(repository.invokedBy(stepId)),
-    stopForTicket: (ticketId: string) => stopAll(repository.forTicket(ticketId)),
+    priorCalls: repository.priorCalls,
     listForStep: (ids: ReadonlyArray<string>) =>
       Effect.map(repository.forCalls(ids), (trees) =>
         trees.map((tree) => ({
@@ -482,12 +465,13 @@ const make = Effect.gen(function* () {
       ),
     command: Effect.fnUntraced(function* (
       ticketId: string,
-      stepId: string,
-      slot: string,
+      id: string,
       event: ProgramEvent | null,
     ) {
-      const tree = yield* repository.runningIn(ticketId, stepId, slot);
-      if (!tree) return yield* refuse("not_running");
+      const tree = yield* repository.get(id, true);
+      if (tree?.target?.ticketId !== ticketId) return yield* refuse("not_running");
+      // A child can finish before the ticket consumes its queued result.
+      if (!event && rootOf(tree).execution.status !== "running") return;
       return yield* apply(tree, event ? { type: "send", event } : { type: "stop" }).pipe(
         Effect.asVoid,
       );

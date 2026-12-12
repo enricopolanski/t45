@@ -27,7 +27,6 @@ type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerR
 
 interface Execution {
   readonly request: ExecutionRequest;
-  readonly messages: Array<Message>;
   readonly events: Queue.Queue<ExecutionUpdate, Cause.Done>;
   readonly ended: Deferred.Deferred<void>;
 }
@@ -70,7 +69,7 @@ const make = () => {
       location: { directory: "/work" },
     });
     emit(execution, { _tag: "sessions", sessions: [info] });
-    for (const message of execution.messages) deliver(execution, message);
+    for (const message of execution.request.messages) deliver(execution, message);
   };
 
   const fake = {
@@ -147,7 +146,6 @@ const make = () => {
           }
           const execution: Execution = {
             request,
-            messages: [...request.messages],
             events: yield* Queue.unbounded<ExecutionUpdate, Cause.Done>(),
             ended: yield* Deferred.make<void>(),
           };
@@ -168,7 +166,6 @@ const make = () => {
         fake.sends.push(payload);
         const execution = running.get(payload.rootId);
         if (execution === undefined) return;
-        execution.messages.push(payload.message);
         deliver(execution, payload.message);
       }),
     answer: (payload) => Effect.sync(() => void fake.answers.push(payload)),

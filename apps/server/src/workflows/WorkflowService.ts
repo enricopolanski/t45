@@ -28,11 +28,7 @@ import type { Agent } from "@t45/contracts/models/Agent";
 import { canWorkSteps } from "@t45/contracts/models/Workflow";
 import type { Attachment, AttachmentId } from "@t45/contracts/models/Attachment";
 import { type CollectionRecord, pickRecordFields } from "@t45/contracts/models/Collection";
-import {
-  type Notification,
-  NotificationId,
-  type NotificationKind,
-} from "@t45/contracts/models/Notification";
+import { NotificationId, type NotificationKind } from "@t45/contracts/models/Notification";
 import { generateId } from "@t45/contracts/models/primitives";
 import { Refused as UserRefused } from "@t45/contracts/models/User";
 import {
@@ -199,14 +195,9 @@ const sameStepView = Schema.toEquivalence(StepView);
 
 type LinkedRecord = FieldView["records"][number];
 
-/** A record's values at `fieldIds`, and inside them, as a group's rows sit under its id. */
 const pickValues = (record: LinkedRecord, fieldIds: ReadonlyArray<string>): LinkedRecord => ({
   ...record,
-  values: Object.fromEntries(
-    Object.entries(record.values).filter(([path]) =>
-      fieldIds.some((id) => path === id || path.startsWith(`${id}.`)),
-    ),
-  ),
+  values: pickRecordFields(record.values, fieldIds),
 });
 
 /** The fields a records field's table and cards show of each record, with the links they open. */
@@ -232,39 +223,30 @@ const listShownFieldIds = ({ collection, recordTableColumns }: FieldView) => {
   return [...shown];
 };
 
-const summarizeFieldRecords = (views: ReadonlyArray<FieldView>): Array<FieldView> =>
-  views.map((view) => ({
-    ...view,
-    records: view.records.map((record) => pickValues(record, listShownFieldIds(view))),
-    rows: view.rows.map((row) => ({ ...row, fields: summarizeFieldRecords(row.fields) })),
-  }));
+const summarizeField = (field: FieldView, columns = listShownFieldIds(field)): FieldView => ({
+  ...field,
+  records: field.records.map((record) => pickValues(record, columns)),
+  rows: field.rows.map((row) => ({
+    ...row,
+    fields: row.fields.map((child) => summarizeField(child)),
+  })),
+});
 
-type StepRecords = Pick<
-  StepView,
-  "inputs" | "fields" | "otherSteps" | "proposals" | "calculatedReview"
->;
+type StepRecords = Pick<StepView, "inputs" | "fields" | "proposals" | "calculatedReview">;
 
-/**
- * The step with its linked records cut to what their tables and cards show; the items a
- * calculation lists stay whole, as its people fill them in.
- */
+/** Show table and card values only. Keep the items people fill in for a calculation whole. */
 const summarizeStepRecords = <V extends StepRecords>(view: V): V => {
   const itemsKey = view.calculatedReview?.items?.fieldId;
+  const columns = new Map(view.fields.map((field) => [field.key, listShownFieldIds(field)]));
   return {
     ...view,
-    inputs: view.inputs.map((input) =>
-      input.key === itemsKey ? input : summarizeFieldRecords([input])[0]!,
-    ),
-    fields: summarizeFieldRecords(view.fields),
-    otherSteps: view.otherSteps.map((other) => ({
-      ...other,
-      fields: summarizeFieldRecords(other.fields),
-    })),
+    inputs: view.inputs.map((input) => (input.key === itemsKey ? input : summarizeField(input))),
+    fields: view.fields.map((field) => summarizeField(field, columns.get(field.key))),
     proposals: view.proposals.map((proposal) => {
-      const field = view.fields.find(({ key }) => key === proposal.fieldKey);
-      return proposal.record === null || field === undefined
+      const shown = columns.get(proposal.fieldKey);
+      return proposal.record === null || shown === undefined
         ? proposal
-        : { ...proposal, record: pickValues(proposal.record, listShownFieldIds(field)) };
+        : { ...proposal, record: pickValues(proposal.record, shown) };
     }),
   };
 };
@@ -279,7 +261,6 @@ const listStepRecords = (view: StepRecords): Array<LinkedRecord> => {
   return [
     ...inFields(view.inputs),
     ...inFields(view.fields),
-    ...view.otherSteps.flatMap((other) => inFields(other.fields)),
     ...view.proposals.flatMap(({ record }) => (record === null ? [] : [record])),
   ];
 };
@@ -297,8 +278,6 @@ const isAutomationId = Schema.is(AutomationId);
 interface Request {
   readonly author: string;
   readonly isAssignee: boolean;
-  /** Whether the step or its ticket is done, so nothing on it changes. */
-  readonly isClosed: boolean;
   readonly body: string;
 }
 const requestText = (request: Request | undefined) =>
@@ -307,9 +286,6 @@ const requestText = (request: Request | undefined) =>
     : [
         `${request.author}${request.isAssignee ? ", who has this step," : ""} mentioned you in a comment on this step:`,
         request.body,
-        ...(request.isClosed
-          ? ["This step is closed: nothing on it changes any more, so answer only."]
-          : []),
         "Help them as your task says, doing what it asks or answering it, also about what they do on this step: they see the step as you do, and work on it as its instructions and fields say. The step's tools let you do what they can do. Keep to what they asked: the rest of the step, and what you can't do beyond it, is not your reply's business unless they ask. Once done, reply to them with step_comment, saying what you did, what of it is left for a person, or answering them.",
       ].join("\n\n");
 const REVIEW_INSTRUCTIONS =
@@ -553,9 +529,9 @@ const make = Effect.gen(function* () {
       ? Effect.succeed(null)
       : workflows.versions.get(project.workflowVersionId);
   /** A workflow always has a version: its first is made with it. */
-  const versionsOf = (workflowId: string) => workflows.versions.listForWorkflow(workflowId);
+  const { listForWorkflow: versionsOf } = workflows.versions;
   const latestOf = (workflowId: string) =>
-    Effect.map(versionsOf(workflowId), (versions) => versions.at(-1)!);
+    Effect.map(workflows.versions.latest(workflowId), (version) => version!);
 
   const loadTicket = (ticketId: string, lock = false) =>
     found(lock ? tickets.lock(ticketId) : tickets.get(ticketId)).pipe(Effect.flatMap(workOf));
@@ -616,27 +592,31 @@ const make = Effect.gen(function* () {
       return yield* new NotFound();
     return { ...loaded, isAutomationRun: false };
   });
-  const loadForCommand = Effect.fnUntraced(function* (actorId: string, stepId: string) {
+  const loadForCommand = Effect.fnUntraced(function* (
+    actorId: string,
+    stepId: string,
+    intent: "work" | "transition" = "work",
+  ) {
     const { work, step, isAutomationRun } = yield* loadStepFor(stepId, true);
     yield* requireSees(work, step, actorId);
-    yield* isAutomationRun ? requireWorkingStep(work, step) : requireOpen(work);
+    yield* requireOpen(work);
+    if ((isAutomationRun || intent === "work") && !isActionable(step))
+      return yield* refuse("step_not_actionable");
     return { work, step };
   });
-  const requireActionable = (step: Step) =>
-    isActionable(step)
-      ? Effect.void
-      : Effect.fail(new WorkflowRefused({ reason: "step_not_actionable" }));
   /** A done or cancelled ticket is closed for good: nothing changes it. */
   const requireOpen = (work: Work) =>
     work.ticket.status.type === "open"
       ? Effect.void
       : Effect.fail(new WorkflowRefused({ reason: "ticket_not_open" }));
-  const requireWorkingStep = (work: Work, step: Step) =>
-    Effect.andThen(requireOpen(work), requireActionable(step));
 
   /** Finds the project for someone who manages it. */
-  const loadManaged = Effect.fnUntraced(function* (actorId: string, idOrSlug: string) {
-    const project = yield* found(projects.getByIdOrSlug(idOrSlug));
+  const loadManaged = Effect.fnUntraced(function* (
+    actorId: string,
+    idOrSlug: string,
+    lock = false,
+  ) {
+    const project = yield* found(projects.getByIdOrSlug(idOrSlug, lock));
     if (!canManageProject(yield* actorOf(actorId), project))
       return yield* new WorkflowRefused({ reason: "not_project_admin" });
     return project;
@@ -930,20 +910,21 @@ const make = Effect.gen(function* () {
     yield* tickets.completedSteps.save(work.ticket.id, step.id, snapshot, [...attachments]);
   });
 
-  const { send, change, receive, requestAutomation, isStepMember } = yield* makeTicketExecution({
-    scripts,
-    memberOf,
-    actorOf,
-    canCompleteStep,
-    archiveVisit,
-    startTriggeredAutomations,
-    assigned: (work, step, by) =>
-      notify({ kind: "to_do", to: step.assignee, project: work.project, step, actorId: by }),
-    started: (work, step, by, command) => record(command, by, targetOf(work, step)),
-  });
+  const { send, change, receive, receiveProgram, requestAutomation, isStepMember } =
+    yield* makeTicketExecution({
+      scripts,
+      memberOf,
+      actorOf,
+      canCompleteStep,
+      archiveVisit,
+      startTriggeredAutomations,
+      assigned: (work, step, by) =>
+        notify({ kind: "to_do", to: step.assignee, project: work.project, step, actorId: by }),
+      started: (work, step, by, command) => record(command, by, targetOf(work, step)),
+    });
 
   const sendEvent = Effect.fnUntraced(function* (actorId: string, input: Payload<"sendEvent">) {
-    const { work, step } = yield* loadForCommand(actorId, input.stepId);
+    const { work, step } = yield* loadForCommand(actorId, input.stepId, "transition");
     yield* send(work, { verb: "message", step, by: actorId, message: input.event });
     yield* record("workflows.sendEvent", actorId, targetOf(work, step), {
       event: input.event.type,
@@ -1112,20 +1093,24 @@ const make = Effect.gen(function* () {
         const keys = recordKeys(value).filter(
           (key) => requested === undefined || requested.includes(key),
         );
-        const records = yield* Effect.forEach(keys, (key) => {
-          if (columns?.length === 0) return Effect.succeed({ key, values: {} });
-          return Effect.map(collectionRecords.get(field.collectionId, key), (record) => {
-            if (record === null) return null;
-            return {
-              key,
-              values:
-                columns === undefined ? record.values : pickRecordFields(record.values, columns),
-            };
-          });
-        });
+        const { collectionId } = field;
+        if (columns?.length === 0)
+          return { collectionId, records: keys.map((key) => ({ key, values: {} })) };
+        const records = yield* collectionRecords.listByKeys(collectionId, keys);
+        const byKey = new Map(records.map(({ key, values }) => [key, values]));
         return {
-          collectionId: field.collectionId,
-          records: records.filter((record) => record !== null),
+          collectionId,
+          records: keys.flatMap((key) => {
+            const values = byKey.get(key);
+            return values === undefined
+              ? []
+              : [
+                  {
+                    key,
+                    values: columns === undefined ? values : pickRecordFields(values, columns),
+                  },
+                ];
+          }),
         };
       }
       return value;
@@ -1253,12 +1238,11 @@ const make = Effect.gen(function* () {
       if (steps.size === 0) return yield* new NotFound();
       return yield* new WorkflowRefused({ reason: "not_adopted" });
     }
-    const [stepIds, open, ticketVersions, adopted] = yield* Effect.all(
+    const [stepIds, open, ticketVersions] = yield* Effect.all(
       [
         projectAccess.memberSteps(project.id, actorId),
         tickets.listOpenSummaries(project.id),
         versionsOf(project.workflowId),
-        adoptedOf(project),
       ],
       { concurrency: "unbounded" },
     );
@@ -1274,11 +1258,10 @@ const make = Effect.gen(function* () {
       ...visible.map((ticket) => ticket.workflowVersionId),
     ]);
     const versions = ticketVersions.filter(({ id }) => versionIds.has(id));
-    const version = yield* found(
-      Effect.succeed(
-        versions.find(({ id }) => id === (input.versionId ?? project.workflowVersionId)) ?? null,
-      ),
-    );
+    const adopted = versions.find(({ id }) => id === project.workflowVersionId) ?? null;
+    const version =
+      input.versionId === undefined ? adopted : versions.find(({ id }) => id === input.versionId);
+    if (!version) return yield* new NotFound();
     return {
       project,
       version,
@@ -1293,7 +1276,7 @@ const make = Effect.gen(function* () {
 
   /** Finds the workflow for someone who edits it; an archived workflow no longer changes. */
   const loadEditable = Effect.fnUntraced(function* (actorId: string, workflowId: string) {
-    const workflow = yield* found(workflows.get(workflowId));
+    const workflow = yield* found(workflows.lock(workflowId));
     if (!canEditWorkflow(yield* actorOf(actorId), workflow))
       return yield* refuse("not_workflow_editor");
     if (workflow.isArchived) return yield* refuse("workflow_archived");
@@ -1366,14 +1349,30 @@ const make = Effect.gen(function* () {
     if (problem) return yield* new WorkflowRefused({ reason: "invalid_chart", detail: problem });
   });
 
+  const buildDefinition = Effect.fnUntraced(function* (
+    actorId: string,
+    workflow: Workflow,
+    edits: ReadonlyArray<WorkflowEdit>,
+    chart: WorkflowVersion["chart"] | null,
+    versions: ReadonlyArray<WorkflowVersion> = [],
+  ) {
+    const steps = applyWorkflowEdits(
+      versions.at(-1)?.steps ?? [],
+      edits,
+      versions.flatMap((version) => stepIds(version.steps)),
+    );
+    if (steps === null) return yield* refuse("invalid_edit");
+    if (!hasValidInputs(steps)) return yield* refuse("invalid_input");
+    yield* validateChart(actorId, chart, steps);
+    if (!(yield* scripts.validate(steps, workflow))) return yield* refuse("invalid_calculator");
+    yield* requireAttachable(actorId, workflow, edits, steps);
+    return { steps, ...(chart ? { chart } : {}) };
+  });
+
   const createWorkflow = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"createWorkflow">,
   ) {
-    const steps = applyWorkflowEdits([], input.edits ?? [], []);
-    if (steps === null) return yield* refuse("invalid_edit");
-    if (!hasValidInputs(steps)) return yield* refuse("invalid_input");
-    yield* validateChart(actorId, input.chart, steps);
     const workflow: Workflow = {
       id: generateId(),
       name: input.name,
@@ -1381,18 +1380,16 @@ const make = Effect.gen(function* () {
       editorUserIds: [],
       isArchived: false,
     };
-    if (!(yield* scripts.validate(steps, workflow))) return yield* refuse("invalid_calculator");
-    yield* requireAttachable(actorId, workflow, input.edits ?? [], steps);
+    const definition = yield* buildDefinition(actorId, workflow, input.edits ?? [], input.chart);
     yield* workflows.save(workflow);
-    yield* bindExportTemplates(actorId, workflow.id, steps);
+    yield* bindExportTemplates(actorId, workflow.id, definition.steps);
     yield* workflows.versions.save({
       id: generateId(),
       workflowId: workflow.id,
       number: 1,
       revision: 0,
       isFrozen: false,
-      steps,
-      ...(input.chart ? { chart: input.chart } : {}),
+      ...definition,
     });
     yield* record("workflows.createWorkflow", actorId, { workflowId: workflow.id });
     return { workflowId: workflow.id };
@@ -1444,23 +1441,19 @@ const make = Effect.gen(function* () {
     const latest = versions.at(-1)!;
     if (latest.id !== read.id || latest.revision !== input.revision)
       return yield* refuse("stale_draft");
-    const steps = applyWorkflowEdits(
-      latest.steps,
-      input.edits,
-      versions.flatMap((version) => stepIds(version.steps)),
-    );
-    if (steps === null) return yield* refuse("invalid_edit");
-    if (!hasValidInputs(steps)) return yield* refuse("invalid_input");
-    if (!(yield* scripts.validate(steps, workflow))) return yield* refuse("invalid_calculator");
-    yield* requireAttachable(actorId, workflow, input.edits, steps);
-    yield* bindExportTemplates(actorId, workflow.id, steps);
-    const chart = input.chart === undefined ? latest.chart : input.chart;
-    yield* validateChart(actorId, chart, steps);
     const { chart: previous, ...base } = latest;
-    const definition = { steps, ...(chart ? { chart } : {}) };
+    const definition = yield* buildDefinition(
+      actorId,
+      workflow,
+      input.edits,
+      input.chart === undefined ? previous : input.chart,
+      versions,
+    );
+    const { steps, chart } = definition;
+    yield* bindExportTemplates(actorId, workflow.id, steps);
     const saved: WorkflowVersion =
       latest.isFrozen &&
-      (!isLayoutChangeOnly(latest.steps, steps) || !Equal.equals(previous, chart ?? undefined))
+      (!isLayoutChangeOnly(latest.steps, steps) || !Equal.equals(previous, chart))
         ? {
             id: generateId(),
             workflowId: workflow.id,
@@ -1522,11 +1515,11 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"adoptWorkflowVersion">,
   ) {
-    const project = yield* loadManaged(actorId, input.projectId);
+    const project = yield* loadManaged(actorId, input.projectId, true);
+    const workflow = yield* found(workflows.lock(project.workflowId));
     const version = yield* found(workflows.versions.get(input.versionId));
     if (version.workflowId !== project.workflowId) return yield* new NotFound();
     if (project.isArchived) return yield* refuse("project_archived");
-    const workflow = yield* found(workflows.get(project.workflowId));
     if (workflow.isArchived) return yield* refuse("workflow_archived");
     if (version.revision !== input.revision) return yield* refuse("stale_draft");
     if (version.steps.length === 0) return yield* refuse("no_steps");
@@ -1556,7 +1549,7 @@ const make = Effect.gen(function* () {
     actorId: string,
     { projectId, ...changes }: Payload<"updateProject">,
   ) {
-    const project = yield* loadManaged(actorId, projectId);
+    const project = yield* loadManaged(actorId, projectId, true);
     if (changes.stepHistoryAccess !== undefined) {
       const versions = yield* versionsOf(project.workflowId);
       if (
@@ -1596,8 +1589,9 @@ const make = Effect.gen(function* () {
   const loadMembership = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"addStepMember">,
+    lock = false,
   ) {
-    const project = yield* loadManaged(actorId, input.projectId);
+    const project = yield* loadManaged(actorId, input.projectId, lock);
     const versions = yield* versionsOf(project.workflowId);
     if (!versions.some((version) => version.steps.some((step) => step.id === input.stepId)))
       return yield* new NotFound();
@@ -1609,7 +1603,7 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"addStepMember">,
   ) {
-    const member = yield* loadMembership(actorId, input);
+    const member = yield* loadMembership(actorId, input, true);
     const participant = (yield* authority.resolve([member.userId]))?.authority[0];
     if (!participant || (participant.kind === "program" && participant.grantsOf !== participant.id))
       return yield* refuse("invalid_people_ref");
@@ -1634,7 +1628,7 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"removeStepMember">,
   ) {
-    const member = yield* loadMembership(actorId, input);
+    const member = yield* loadMembership(actorId, input, true);
     if ((yield* stepAssignments(member)).length > 0) return yield* refuse("member_assigned");
     yield* projects.members.remove(member);
     yield* record(
@@ -1661,7 +1655,7 @@ const make = Effect.gen(function* () {
   });
 
   const archiveProject = Effect.fnUntraced(function* (actorId: string, projectId: string) {
-    const project = yield* loadManaged(actorId, projectId);
+    const project = yield* loadManaged(actorId, projectId, true);
     // Checked in the archive's own transaction, so an archived project never has an open ticket.
     if ((yield* tickets.listOpen(project.id)).length > 0) return yield* refuse("open_tickets");
     yield* projects.update({ ...project, isArchived: true });
@@ -1671,7 +1665,7 @@ const make = Effect.gen(function* () {
 
   const startTicket = Effect.fnUntraced(function* (actorId: string, input: Payload<"startTicket">) {
     yield* requireChatProject(input.projectId);
-    const project = yield* found(projects.get(input.projectId));
+    const project = yield* found(projects.forTicketStart(input.projectId));
     const version = yield* adoptedOf(project);
     const refusal = ticketStartRefusal(yield* memberOf(actorId, project.id), project, version);
     const first = initialView(version);
@@ -1983,23 +1977,14 @@ const make = Effect.gen(function* () {
           ({ key }) => key === proposal.fieldKey || proposal.fieldKey.startsWith(`${key}.`),
         );
         if (matched === undefined) return [];
-        const compact = {
-          fieldKey: proposal.fieldKey,
-          value: proposal.value,
-          isDiscarded: proposal.isDiscarded,
-        };
+        const compact = Struct.pick(proposal, ["fieldKey", "value", "isDiscarded"]);
         if (!detailed.has(matched.key)) return [compact];
+        const sourceRecordKeys = getProposalSourceKeys(proposal);
         return [
           {
             ...compact,
-            id: proposal.id,
-            whyYes: proposal.whyYes,
-            whyNo: proposal.whyNo,
-            ...(proposal.score === undefined ? {} : { score: proposal.score }),
-            ...(getProposalSourceKeys(proposal).length === 0
-              ? {}
-              : { sourceRecordKeys: getProposalSourceKeys(proposal) }),
-            ...(proposal.comparison === undefined ? {} : { comparison: proposal.comparison }),
+            ...Struct.pick(proposal, ["id", "whyYes", "whyNo", "score", "comparison"]),
+            ...(sourceRecordKeys.length ? { sourceRecordKeys } : {}),
           },
         ];
       }),
@@ -2064,7 +2049,7 @@ const make = Effect.gen(function* () {
     const isOpen = work.ticket.status.type === "open";
     const isCompleted = !isLive(step);
     const stepDef = definitionOf(work, step);
-    const canReadLive = canSee && isOpen && isLive(step);
+    const canReadLive = canSee && isOpen && !isCompleted;
     const calculated = stepDef.calculator;
     const scriptFields = calculated?.kind === "script" ? Object.values(calculated.outputs) : [];
     const attachedAutomations = stepDef.automationIds;
@@ -2079,54 +2064,56 @@ const make = Effect.gen(function* () {
         other.parentStepId === null &&
         (canSeeStep(access, work.ticket, other) || canBrowseHistory(work, access, other)),
     );
-    const otherRootSteps =
-      access.type === "all"
-        ? work.ticket.steps.filter((other) => other.parentStepId === null)
-        : [root];
+    const otherRootSteps = access.type === "all" ? navSteps : [root];
 
     interests?.clear();
 
     const {
-      snapshot,
-      liveContents,
+      visit: { assignee, ...contents },
       runningStepIds,
-      historyWithAutomations,
+      activity: { history, automationById },
       review,
       associationFields,
       fileExport,
       comments,
-      otherSteps,
       assignableUserIds,
       proposals,
       stepAutomationRuns,
-      programRuns,
-      liveAutomationIds,
     } = yield* Effect.all(
       {
-        snapshot: (isCompleted ? tickets.completedSteps.get(step.id) : Effect.succeed(null)).pipe(
-          Effect.withSpan("perf.snapshot"),
-        ),
-        liveContents: (isCompleted ? Effect.succeed(null) : stepContents(work, step)).pipe(
-          Effect.withSpan("perf.liveContents"),
-        ),
+        visit: Effect.gen(function* () {
+          if (isCompleted) {
+            const snapshot = yield* tickets.completedSteps
+              .get(step.id)
+              .pipe(Effect.withSpan("perf.snapshot"));
+            return {
+              ...(snapshot ?? (yield* stepContents(work, step))),
+              programRuns: snapshot?.programRuns ?? [],
+              completedStep: snapshot === null ? ("legacy" as const) : ("snapshot" as const),
+            };
+          }
+          const [contents, programRuns] = yield* Effect.all(
+            [
+              stepContents(work, step).pipe(Effect.withSpan("perf.liveContents")),
+              programRunsFor(work, step),
+            ],
+            { concurrency: "unbounded" },
+          );
+          return { ...contents, programRuns };
+        }),
         runningStepIds: (navSteps.some((other) => other.status.type === "working")
           ? chatRepository.origins.runningStepIds(work.ticket.id)
           : Effect.succeed(new Set<string>())
         ).pipe(Effect.withSpan("perf.runningStepIds")),
-        historyWithAutomations: commandLog.listForStep(work.ticket.id, step.id).pipe(
-          Effect.flatMap((history) =>
-            automations
-              .listByIds([
-                ...new Set(
-                  history.flatMap(({ details }) =>
-                    isAutomationId(details.automationId) ? [details.automationId] : [],
-                  ),
-                ),
-              ])
-              .pipe(Effect.map((historyAutomations) => ({ history, historyAutomations }))),
-          ),
-          Effect.withSpan("perf.history"),
-        ),
+        activity: Effect.gen(function* () {
+          const history = yield* commandLog.listForStep(work.ticket.id, step.id);
+          const ids = new Set(attachedAutomations);
+          for (const { details } of history) {
+            if (isAutomationId(details.automationId)) ids.add(details.automationId);
+          }
+          const attached = yield* automations.listByIds(ids);
+          return { history, automationById: new Map(attached.map((a) => [a.id, a])) };
+        }).pipe(Effect.withSpan("perf.history")),
         review: (canReadLive && calculated?.kind === "script" && calculated.review
           ? Effect.all(
               [
@@ -2136,7 +2123,7 @@ const make = Effect.gen(function* () {
               { concurrency: "unbounded" },
             ).pipe(
               Effect.map(([result, items]) => ({
-                outputFields: Object.values(calculated.outputs),
+                outputFields: scriptFields,
                 labels: calculated.labels ?? {},
                 result,
                 ...(items === null ? {} : { items: items.view }),
@@ -2161,23 +2148,6 @@ const make = Effect.gen(function* () {
           : Effect.void
         ).pipe(Effect.withSpan("perf.fileExport")),
         comments: tickets.comments(step.id).pipe(Effect.withSpan("perf.comments")),
-        // With more than one step to switch between, each opens on its own page: the others go
-        // without their fields here.
-        otherSteps: Effect.forEach(
-          otherRootSteps,
-          (other) =>
-            (other.id === root.id || navSteps.length > 1
-              ? Effect.succeed([])
-              : buildStepFieldViews(work, other)
-            ).pipe(
-              Effect.map((fields) => ({
-                step: other,
-                name: nameOf(work, other),
-                fields,
-              })),
-            ),
-          { concurrency: "unbounded" },
-        ).pipe(Effect.withSpan("perf.otherSteps")),
         assignableUserIds: (isCompleted
           ? Effect.succeed([] as ReadonlyArray<string>)
           : projects.members.activeStepUserIds(work.project.id, root.stepDefinitionId)
@@ -2202,29 +2172,19 @@ const make = Effect.gen(function* () {
           });
           const loadedByCollection = new Map(
             yield* Effect.forEach(
-              [...keysByCollection],
-              ([collectionId, keys]) =>
-                Effect.all(
+              keysByCollection,
+              Effect.fnUntraced(function* ([collectionId, keys]) {
+                const [collection, records] = yield* Effect.all(
                   [
                     collections.get(collectionId),
                     collectionRecords.listByKeys(collectionId, [...keys]),
                   ],
                   { concurrency: "unbounded" },
-                ).pipe(
-                  Effect.flatMap(([collection, records]) =>
-                    collection === null
-                      ? Effect.succeed([collectionId, new Map()] as const)
-                      : recordViews(records, collection.fields).pipe(
-                          Effect.map(
-                            (views) =>
-                              [
-                                collectionId,
-                                new Map(views.map((view) => [view.key, view])),
-                              ] as const,
-                          ),
-                        ),
-                  ),
-                ),
+                );
+                const views =
+                  collection === null ? [] : yield* recordViews(records, collection.fields);
+                return [collectionId, new Map(views.map((view) => [view.key, view]))] as const;
+              }),
               { concurrency: "unbounded" },
             ),
           );
@@ -2237,31 +2197,29 @@ const make = Effect.gen(function* () {
             return { ...proposal, record };
           });
         }).pipe(Effect.withSpan("perf.proposals")),
-        programRuns: isCompleted ? Effect.succeed([]) : programRunsFor(work, step),
         stepAutomationRuns: stepRuns(work, step).pipe(Effect.withSpan("perf.stepRuns")),
-        liveAutomationIds: automations
-          .listLiveIds(attachedAutomations)
-          .pipe(Effect.withSpan("perf.liveAutomationIds")),
       },
       { concurrency: "unbounded" },
     );
 
-    const { assignee, ...contents } = snapshot ?? liveContents ?? (yield* stepContents(work, step));
     const stepNavigation = navSteps.map((other) => ({
       id: other.id,
       name: nameOf(work, other),
       status: other.status.type,
       isAutomationRunning: other.status.type === "working" && runningStepIds.has(other.id),
     }));
-    const { history, historyAutomations } = historyWithAutomations;
+    const runsByAutomation = Map.groupBy(
+      stepAutomationRuns.toReversed(),
+      ({ trigger }) => trigger.automationId,
+    );
     const isRunnable = isOpen && isActionable(step);
-    const liveAutomationSet = new Set(liveAutomationIds);
-    const operations = operationsFor(work.version, work.ticket, step);
+    const operations = isRunnable
+      ? operationsFor(work.version, work.ticket, step)
+      : { messages: [], canComplete: false };
     return {
       ...contents,
-      programRuns: snapshot?.programRuns ?? programRuns,
-      messages: isRunnable ? operations.messages : [],
-      canComplete: isRunnable && operations.canComplete && (yield* canCompleteStep(actorId)),
+      messages: operations.messages,
+      canComplete: operations.canComplete && (yield* canCompleteStep(actorId)),
       // Comments go on after the step is done, so they are never part of its snapshot.
       comments,
       ...(fileExport === undefined ? {} : { fileExport }),
@@ -2273,13 +2231,12 @@ const make = Effect.gen(function* () {
       ticket: work.ticket,
       projectName: work.project.name,
       stepNavigation,
-      ...(isCompleted
-        ? { completedStep: snapshot === null ? ("legacy" as const) : ("snapshot" as const) }
-        : {}),
-      otherSteps,
+      otherSteps: otherRootSteps.map((step) => ({ step, name: nameOf(work, step), fields: [] })),
       assignableUserIds,
       history: history.map(({ details, ...entry }) => {
-        const automation = historyAutomations.find(({ id }) => id === details.automationId);
+        const automation = isAutomationId(details.automationId)
+          ? automationById.get(details.automationId)
+          : undefined;
         return {
           ...entry,
           fieldKey: typeof details.fieldKey === "string" ? details.fieldKey : null,
@@ -2296,28 +2253,26 @@ const make = Effect.gen(function* () {
       proposals,
       // A completed step read through history access lists its runs, without running any.
       automations: attachedAutomations.map((id) => {
-        const canRun = isRunnable && liveAutomationSet.has(id);
-        // A step's runs are all started on it.
-        const runs = stepAutomationRuns
-          .flatMap(({ trigger, ...run }) =>
-            trigger.type === "step" && trigger.automationId === id
-              ? [
-                  {
-                    ...run,
-                    ranBy: trigger.startedByActorId,
-                    isAutomatic: trigger.isAutomatic,
-                    phase: trigger.phase ?? 1,
-                  },
-                ]
-              : [],
-          )
-          .toReversed();
+        const isLive = automationById.get(id)?.isArchived === false;
+        const canRun = isRunnable && isLive;
+        const runs = (runsByAutomation.get(id) ?? []).flatMap(({ trigger, ...run }) =>
+          trigger.type === "step"
+            ? [
+                {
+                  ...run,
+                  ranBy: trigger.startedByActorId,
+                  isAutomatic: trigger.isAutomatic,
+                  phase: trigger.phase ?? 1,
+                },
+              ]
+            : [],
+        );
         return {
           id,
           runs,
           runLabel: canRun ? (runs.length === 0 ? ("Run" as const) : ("Run again" as const)) : null,
           canStop: canRun && runs[0]?.status === "running",
-          isMentionable: liveAutomationSet.has(id) && triggerOf(work, step, id) === "mention",
+          isMentionable: isLive && triggerOf(work, step, id) === "mention",
         };
       }),
     };
@@ -2330,13 +2285,14 @@ const make = Effect.gen(function* () {
     keys: ReadonlyArray<string>,
   ) {
     yield* collectionAccess.requireReadable(actorId, field.collectionId);
-    for (const key of keys) {
-      if ((yield* collectionRecords.get(field.collectionId, key)) === null)
-        return yield* new WorkflowRefused({
-          reason: "invalid_field_value",
-          detail: `Collection ${field.collectionId} has no record ${key}: save it with the collection tools first.`,
-        });
-    }
+    const records = yield* collectionRecords.listByKeys(field.collectionId, keys);
+    const found = new Set(records.map(({ key }) => key));
+    const missing = keys.find((key) => !found.has(key));
+    if (missing !== undefined)
+      return yield* new WorkflowRefused({
+        reason: "invalid_field_value",
+        detail: `Collection ${field.collectionId} has no record ${missing}: save it with the collection tools first.`,
+      });
   });
 
   const getAssociationSource = (work: Work, step: Step, fieldKey: string) => {
@@ -2368,11 +2324,12 @@ const make = Effect.gen(function* () {
         const collection = yield* collections.get(collectionId);
         if (collection === null) return [];
         const title = resolveRecordDisplay(collection).title?.id;
-        const records = yield* collectionRecords.listByKeys(collectionId, source.keys);
+        // Register before reading so a change during the query schedules a fresh snapshot.
         interests?.set(
           collectionId,
           new Set([...(interests.get(collectionId) ?? []), ...source.keys]),
         );
+        const records = yield* collectionRecords.listByKeys(collectionId, source.keys);
         const labels = new Map(
           records.map((record) => {
             const value = title === undefined ? undefined : record.values[title];
@@ -2450,7 +2407,6 @@ const make = Effect.gen(function* () {
     input: Payload<"setStepField">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireWorkingStep(work, step);
     yield* guardCalculatedField(work, step, input.fieldKey);
     const field = yield* resolveField(work, step, input.fieldKey);
     let associated = step;
@@ -2479,7 +2435,6 @@ const make = Effect.gen(function* () {
     input: Payload<"setRecordAssociation">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
     const field = yield* resolveField(work, step, input.fieldKey);
     const allowed = getAssociationSource(work, step, input.fieldKey)?.keys;
     if (
@@ -2525,7 +2480,6 @@ const make = Effect.gen(function* () {
     input: Payload<"removeAssociatedRecord">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
     const field = yield* resolveField(work, step, input.fieldKey);
     if (field.type !== "records" || getAssociationSource(work, step, input.fieldKey) === null)
       return yield* refuse("invalid_field_value");
@@ -2548,7 +2502,6 @@ const make = Effect.gen(function* () {
     input: Payload<"proposeStepField">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireWorkingStep(work, step);
     yield* guardCalculatedField(work, step, input.fieldKey);
     const field = yield* resolveField(work, step, input.fieldKey);
     const inputs = stepInputFields(work.version.steps, work.ticket, definitionOf(work, step));
@@ -2615,7 +2568,6 @@ const make = Effect.gen(function* () {
         },
   ) {
     const { work, step } = yield* loadForCommand(actorId, request.input.stepId);
-    yield* requireActionable(step);
     const decisions =
       request.command === "workflows.reviewProposals"
         ? request.input
@@ -2652,7 +2604,6 @@ const make = Effect.gen(function* () {
     input: Payload<"setProposalFilters">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireWorkingStep(work, step);
     const field = yield* resolveField(work, step, input.fieldKey);
     const refusal = proposalFiltersRefusal(step, field, input.fieldKey, input.filters);
     if (refusal !== null)
@@ -2684,11 +2635,10 @@ const make = Effect.gen(function* () {
     input: Payload<"setCalculatedStepRow">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
     const definition = definitionOf(work, step);
     if (definition.calculator?.kind !== "script" || !definition.calculator.review)
       return yield* new NotFound();
-    const result = yield* scripts.read(work.ticket, definition);
+    const result = yield* scripts.read(work.ticket, definition, work.version);
     const review = result?.snapshot.review;
     if (review === undefined) return yield* refuse("calculation_pending");
     if (result?.snapshot.inputRevision !== input.revision)
@@ -2715,7 +2665,6 @@ const make = Effect.gen(function* () {
     recordKey: string,
   ) {
     const { work, step } = yield* loadForCommand(actorId, stepId);
-    yield* requireActionable(step);
     const items = yield* scripts.readItems(work.ticket, definitionOf(work, step), step);
     if (items === null || !items.keys.includes(recordKey)) return yield* new NotFound();
     return { work, step, items, calculation: { rows: {}, ...step.calculation } };
@@ -2806,7 +2755,6 @@ const make = Effect.gen(function* () {
     },
   ) {
     const loaded = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(loaded.step);
     const items = yield* scripts.readItems(
       loaded.work.ticket,
       definitionOf(loaded.work, loaded.step),
@@ -2879,11 +2827,10 @@ const make = Effect.gen(function* () {
         message: "Approving a calculation requires review permission.",
       });
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
     const definition = definitionOf(work, step);
     if (definition.calculator?.kind !== "script" || !definition.calculator.review)
       return yield* new NotFound();
-    const result = yield* scripts.read(work.ticket, definition);
+    const result = yield* scripts.read(work.ticket, definition, work.version);
     if (result?.snapshot.inputRevision !== input.revision)
       return yield* refuse("calculation_changed");
     if (!result.snapshot.review?.canApprove) return yield* refuse("calculation_not_ready");
@@ -2913,7 +2860,6 @@ const make = Effect.gen(function* () {
     input: Payload<"confirmRecordEntry">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
     const definition = definitionOf(work, step);
     const reviewed = withConfirmedRecordEntry(definition.fields, step, input);
     if (typeof reviewed === "string")
@@ -2934,7 +2880,7 @@ const make = Effect.gen(function* () {
   }, transaction);
 
   const markStepDone = Effect.fnUntraced(function* (actorId: string, stepId: string) {
-    const { work, step } = yield* loadForCommand(actorId, stepId);
+    const { work, step } = yield* loadForCommand(actorId, stepId, "transition");
     yield* send(work, { verb: "complete", by: actorId, step });
     const entered = step.parentStepId === null ? currentStep(work.ticket) : null;
     const nextStepId =
@@ -2979,13 +2925,13 @@ const make = Effect.gen(function* () {
   }, transaction);
 
   const blockStep = Effect.fnUntraced(function* (actorId: string, input: Payload<"blockStep">) {
-    const { work, step } = yield* loadForCommand(actorId, input.stepId);
+    const { work, step } = yield* loadForCommand(actorId, input.stepId, "transition");
     yield* send(work, { verb: "block", by: actorId, step, reason: input.reason });
     yield* record("workflows.blockStep", actorId, targetOf(work, step));
   }, transaction);
 
   const unblockStep = Effect.fnUntraced(function* (actorId: string, stepId: string) {
-    const { work, step } = yield* loadForCommand(actorId, stepId);
+    const { work, step } = yield* loadForCommand(actorId, stepId, "transition");
     yield* send(work, { verb: "unblock", by: actorId, step });
     yield* record("workflows.unblockStep", actorId, targetOf(work, step));
   }, transaction);
@@ -3025,7 +2971,6 @@ const make = Effect.gen(function* () {
       yield* requestRun(work, step, actorId, automationId, {
         author: author.displayName,
         isAssignee: step.assignee === actorId,
-        isClosed: false,
         body: input.body,
       });
     }
@@ -3036,7 +2981,6 @@ const make = Effect.gen(function* () {
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
     const { fieldKey } = input;
-    yield* requireWorkingStep(work, step);
     const field = yield* resolveField(work, step, fieldKey);
     if (field.type !== "file") {
       return yield* new WorkflowRefused({
@@ -3069,7 +3013,6 @@ const make = Effect.gen(function* () {
     input: Payload<"exportStepResult">,
   ) {
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
     const definition = definitionOf(work, step);
     const calculator = definition.calculator;
     if (calculator?.exportTemplateId === undefined) return yield* new NotFound();
@@ -3146,79 +3089,28 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const describe = Effect.fnUntraced(function* (rows: ReadonlyArray<Notification>) {
-    if (rows.length === 0) return [] as Array<NotificationView>;
-    const projectIds = [...new Set(rows.map((notification) => notification.projectId))];
-    const stepIds = [
-      ...new Set(
-        rows.flatMap((notification) => (notification.stepId === null ? [] : [notification.stepId])),
-      ),
-    ];
-    const [loadedProjects, loadedTickets] = yield* Effect.all(
-      [
-        Effect.forEach(
-          projectIds,
-          (projectId) =>
-            projects.get(projectId).pipe(Effect.map((project) => [projectId, project] as const)),
-          { concurrency: "unbounded" },
-        ),
-        tickets.listStepSummaries(stepIds),
-      ],
-      { concurrency: "unbounded" },
-    );
-    const projectById = new Map(loadedProjects);
-    const summaryByStepId = new Map(loadedTickets.map((summary) => [summary.stepId, summary]));
-    const versionIds = [...new Set(loadedTickets.map((summary) => summary.workflowVersionId))];
-    const versionById = new Map(
-      yield* Effect.forEach(
-        versionIds,
-        (versionId) =>
-          workflows.versions
-            .get(versionId)
-            .pipe(Effect.map((version) => [versionId, version] as const)),
-        { concurrency: "unbounded" },
-      ),
-    );
-    const views: Array<NotificationView> = [];
-    for (const notification of rows) {
-      const project = projectById.get(notification.projectId) ?? null;
-      if (project === null) continue;
-      const summary =
-        notification.stepId === null ? null : (summaryByStepId.get(notification.stepId) ?? null);
-      const version =
-        summary === null ? null : (versionById.get(summary.workflowVersionId) ?? null);
-      views.push({
-        ...notification,
-        projectName: project.name,
-        ticketTitle: summary?.ticketTitle ?? null,
-        stepName:
-          summary === null || summary.stepDefinitionId === null || version === null
-            ? null
-            : (findStep(version.steps, summary.stepDefinitionId)?.step.name ?? null),
-      });
-    }
-    return views;
-  });
-
   const listNotifications = Effect.fnUntraced(function* (actorId: string) {
-    const [unread, list] = yield* Effect.all(
-      [notifications.unreadCount(actorId), notifications.list(actorId, NOTIFICATIONS_LIMIT)],
-      { concurrency: "unbounded" },
-    );
-    return {
-      unread,
-      notifications: yield* describe(list),
-    };
+    const rows = yield* notifications.list(actorId, NOTIFICATIONS_LIMIT);
+    const versions = new Map<string, WorkflowVersion | null>();
+    const views: NotificationView[] = [];
+    for (const { unread: _unread, workflowVersionId, stepDefinitionId, ...notice } of rows) {
+      let stepName = null;
+      if (workflowVersionId && stepDefinitionId) {
+        if (!versions.has(workflowVersionId))
+          versions.set(workflowVersionId, yield* workflows.versions.get(workflowVersionId));
+        const version = versions.get(workflowVersionId);
+        if (version) stepName = findStep(version.steps, stepDefinitionId)?.step.name ?? null;
+      }
+      views.push({ ...notice, stepName });
+    }
+    return { unread: rows[0]?.unread ?? 0, notifications: views };
   });
-
   const markNotificationRead = Effect.fnUntraced(function* (
     actorId: string,
     notificationId: string,
   ) {
-    if ((yield* notifications.get(notificationId, actorId)) === null) return yield* new NotFound();
-    yield* notifications.markRead({ id: notificationId, userId: actorId, at: yield* DateTime.now });
+    if (!(yield* notifications.markRead(notificationId, actorId))) return yield* new NotFound();
   });
-
   const memberDeactivated = Effect.fnUntraced(function* (userId: string) {
     const all = yield* projects.list;
     for (const project of all) {
@@ -3236,7 +3128,7 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"runStepAutomation">,
   ) {
-    const loaded = yield* loadForCommand(actorId, input.stepId);
+    const loaded = yield* loadForCommand(actorId, input.stepId, "transition");
     if (!definitionOf(loaded.work, loaded.step).automationIds.includes(input.automationId))
       return yield* new NotFound();
     return loaded;
@@ -3299,10 +3191,12 @@ const make = Effect.gen(function* () {
   const listTickets = Effect.fnUntraced(function* (actorId: string, input: Payload<"listTickets">) {
     yield* requireChatProject(input.projectId);
     const { project, steps } = yield* projectAccess.load(actorId, input.projectId);
-    const versions = yield* versionsOf(project.workflowId);
+    const versions = new Map(
+      (yield* versionsOf(project.workflowId)).map((version) => [version.id, version]),
+    );
     const visible = (yield* tickets.listForProject(project.id, input.query ?? "")).flatMap(
       (ticket) => {
-        const version = versions.find(({ id }) => id === ticket.workflowVersionId);
+        const version = versions.get(ticket.workflowVersionId);
         const access = version === undefined ? null : ticketAccess(steps, version, ticket);
         return access === null ? [] : [visibleTicket(ticket, access)];
       },
@@ -3364,27 +3258,9 @@ const make = Effect.gen(function* () {
   yield* chats.onEnd((chatId) =>
     programs.chatEnded(chatId).pipe(Effect.andThen(runEnded(chatId, null))),
   );
-  yield* programs.onWorkflowEvent((target, execution, message) =>
-    transaction(
-      Effect.gen(function* () {
-        const work = yield* loadTicket(target.ticketId, true);
-        if (work.ticket.status.type !== "open") return;
-        const step = target.isSpawned
-          ? work.ticket.steps.findLast((visit) =>
-              Object.hasOwn(visit.programCalls ?? {}, target.slot),
-            )
-          : stepIn(work, target.stepId);
-        if (!step || step.programCalls?.[target.slot] !== execution.id) return;
-        const reply = {
-          by: null,
-          slot: target.slot,
-          isOutcome: message === undefined,
-          message: message ?? { type: execution.status, data: execution.output ?? null },
-        };
-        if (target.isSpawned) yield* receive(work, { verb: "spawned", ...reply });
-        else if (isActionable(step)) yield* receive(work, { verb: "child", step, ...reply });
-      }),
-    ).pipe(
+  yield* programs.onWorkflowEvent((delivery) =>
+    loadTicket(delivery.target.ticketId, true).pipe(
+      Effect.flatMap((work) => receiveProgram(work, delivery)),
       Effect.catch((error) => Effect.logWarning("Workflow declined a program event", { error })),
     ),
   );

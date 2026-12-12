@@ -19,19 +19,17 @@ import { type NetworkBuilder, NetworkPolicy, Sandbox as Microvm } from "microsan
 import {
   type AgentSetup,
   agentSetupFiles,
+  OPENCODE_COMMAND,
+  OPENCODE_PORT,
   secretPlaceholder,
   TOOL_TOKEN_ENV,
   TOOL_TOKEN_PLACEHOLDER,
 } from "./AgentSetup.ts";
-import { connectOverHttp, SandboxError, Sandboxes } from "./ExecutionOrchestrator.ts";
-import { type Script, ScriptSandbox } from "./Scripts.ts";
-
-type Agent = AgentSetup;
+import { attempt, connectOverHttp, SandboxError, Sandboxes } from "./ExecutionOrchestrator.ts";
+import { SCRIPT_TIMEOUT_MS, type Script, ScriptSandbox } from "./Scripts.ts";
 
 /** Built by `image/build-local.sh`. */
 const IMAGE = "t45-agent:dev";
-
-const GUEST_PORT = 4096;
 
 const LIMITS = { cpus: 2, memoryMib: 2048, diskMib: 4096 };
 
@@ -45,8 +43,28 @@ const STALE = ["/work/.opencode/skills", CAPABILITIES_DIR];
 /** The SDK types its network setter loosely; this is what it hands the callback. */
 type NetworkSettings = InstanceType<typeof NetworkBuilder>;
 
-const sdk = <A>(operation: string, run: () => Promise<A>) =>
-  Effect.tryPromise({ try: run, catch: (cause) => new SandboxError({ operation, cause }) });
+type VmBuilder = ReturnType<typeof Microvm.builder>;
+
+/** Microsandbox removes a VM if the runner dies. An execution also stops it before archiving its disk. */
+const createVm = (name: string, configure: (builder: VmBuilder) => VmBuilder) =>
+  Effect.acquireRelease(
+    Effect.gen(function* () {
+      const vm = yield* attempt("create", () => {
+        const builder = Microvm.builder(name)
+          .image(IMAGE)
+          .pullPolicy("if-missing")
+          .user("agent")
+          .security("restricted")
+          .ephemeral(true);
+        return configure(builder).create();
+      });
+      return { vm, remove: yield* Effect.cached(attempt("remove", () => vm.destroy())) };
+    }),
+    ({ remove }) =>
+      remove.pipe(
+        Effect.catch((error) => Effect.logWarning("Removing a VM failed", { name, error })),
+      ),
+  );
 
 /**
  * Outbound denied but for the provider on 443, or the public internet with DNS through the host,
@@ -56,11 +74,9 @@ const sdk = <A>(operation: string, run: () => Promise<A>) =>
  */
 const sandboxNetwork =
   (
-    providerKey: Redacted.Redacted,
-    agent: Agent,
+    { providerKey, serverUrl, toolToken }: ExecutionRequest,
+    agent: AgentSetup,
     hostPort: number,
-    serverUrl: string,
-    toolToken: Redacted.Redacted,
     secretValues: ReadonlyMap<string, Redacted.Redacted>,
   ) =>
   (settings: NetworkSettings) => {
@@ -118,42 +134,33 @@ const sandboxNetwork =
         ),
       );
     }
-    return configured.portBind("127.0.0.1", hostPort, GUEST_PORT).tls((tls) => tls);
+    return configured.portBind("127.0.0.1", hostPort, OPENCODE_PORT).tls((tls) => tls);
   };
 
 /** As root, making its folders. */
 const write = (vm: Microvm, target: string, content: string | Uint8Array) => {
   const fs = vm.fs();
-  return sdk("mkdir", () => fs.mkdir(target.slice(0, target.lastIndexOf("/")))).pipe(
-    Effect.andThen(sdk("write", () => fs.write(target, content))),
+  return attempt("mkdir", () => fs.mkdir(target.slice(0, target.lastIndexOf("/")))).pipe(
+    Effect.andThen(attempt("write", () => fs.write(target, content))),
   );
 };
 
 /** A script in a new VM without network, removed once it has run. */
 const runScript = Effect.fn("SandboxManager.runScript")(
   function* ({ files, command: [program, ...args], outputPath }: Script) {
-    const vm = yield* Effect.acquireRelease(
-      sdk("create", () =>
-        Microvm.builder(`calculation-${generateId()}`)
-          .image(IMAGE)
-          .pullPolicy("if-missing")
-          .user("agent")
-          .security("restricted")
-          .cpus(1)
-          .memory(512)
-          .ephemeral(true)
-          .network((settings) =>
-            settings.policyFromBuilder(
-              NetworkPolicy.builder().defaultEgress("deny").defaultIngress("deny"),
-            ),
-          )
-          .create(),
-      ),
-      (vm) => sdk("remove", () => vm.destroy()).pipe(Effect.catch(Effect.logWarning)),
+    const { vm } = yield* createVm(`calculation-${generateId()}`, (builder) =>
+      builder
+        .cpus(1)
+        .memory(512)
+        .network((settings) =>
+          settings.policyFromBuilder(
+            NetworkPolicy.builder().defaultEgress("deny").defaultIngress("deny"),
+          ),
+        ),
     );
     for (const [path, content] of files) yield* write(vm, path, content);
-    const ran = yield* sdk("run script", () =>
-      vm.execWith(program, (exec) => exec.args(args).cwd("/work").timeout(30_000)),
+    const ran = yield* attempt("run script", () =>
+      vm.execWith(program, (exec) => exec.args(args).cwd("/work").timeout(SCRIPT_TIMEOUT_MS)),
     );
     if (!ran.success)
       return yield* new ExecutionFailed({
@@ -185,9 +192,9 @@ const runScript = Effect.fn("SandboxManager.runScript")(
 
 const writeAgentSetup = Effect.fn("SandboxManager.writeAgentSetup")(function* (
   vm: Microvm,
-  agent: Agent,
+  agent: AgentSetup,
 ) {
-  const cleared = yield* sdk("setup", () =>
+  const cleared = yield* attempt("setup", () =>
     vm.execWith("rm", (exec) => exec.args(["-rf", ...STALE]).user("root")),
   );
   if (!cleared.success) {
@@ -207,9 +214,10 @@ const freePort = NodeSocketServer.make({ host: "127.0.0.1", port: 0 }).pipe(
  * for the agent, and the execution's connection to it once it has booted.
  */
 const start = Effect.fn("SandboxManager.start")(function* (
-  { rootId, disk: saved, serverUrl, toolToken, providerKey }: ExecutionRequest,
-  agent: Agent,
+  request: ExecutionRequest,
+  agent: AgentSetup,
 ) {
+  const { rootId } = request;
   const runnerPort = yield* Config.Port("T45_RUNNER_PORT");
   const secretValues = new Map<string, Redacted.Redacted>();
   for (const name of agent.secrets.keys()) {
@@ -253,41 +261,22 @@ const start = Effect.fn("SandboxManager.start")(function* (
     }).pipe(Effect.mapError((cause) => new SandboxError({ operation: "disk", cause })));
 
   const hostPort = yield* freePort;
-  const disk = yield* prepareDisk(saved);
-  const { vm, remove } = yield* Effect.acquireRelease(
-    Effect.gen(function* () {
-      const vm = yield* sdk("create", () =>
-        // The port keeps one runner's VMs apart from another's on the same machine.
-        Microvm.builder(`vm-${runnerPort}-${rootId}`)
-          .image(IMAGE)
-          .pullPolicy("if-missing")
-          .user("agent")
-          .security("restricted")
-          .cpus(LIMITS.cpus)
-          .memory(LIMITS.memoryMib)
-          .rootDisk((root) => root.disk(disk.file).format("raw").fstype("ext4"))
-          // Removed by microsandbox once it stops, including when this runner dies.
-          .ephemeral(true)
-          .replace()
-          .network(sandboxNetwork(providerKey, agent, hostPort, serverUrl, toolToken, secretValues))
-          .create(),
-      );
-      return { vm, remove: yield* Effect.cached(sdk("remove", () => vm.destroy())) };
-    }),
-    ({ remove }) =>
-      remove.pipe(
-        Effect.catch((error) => Effect.logWarning("Removing a VM failed", { rootId, error })),
-      ),
+  const disk = yield* prepareDisk(request.disk);
+  // The port keeps one runner's VMs apart from another's on the same machine.
+  const { vm, remove } = yield* createVm(`vm-${runnerPort}-${rootId}`, (builder) =>
+    builder
+      .cpus(LIMITS.cpus)
+      .memory(LIMITS.memoryMib)
+      .rootDisk((root) => root.disk(disk.file).format("raw").fstype("ext4"))
+      .replace()
+      .network(sandboxNetwork(request, agent, hostPort, secretValues)),
   );
   yield* writeAgentSetup(vm, agent);
   const password = Redacted.make(Base64Url.encode(yield* random.randomBytes(24)));
-  yield* sdk("serve", () =>
+  yield* attempt("serve", () =>
     vm.execDetachedWith("sh", (exec) =>
       exec
-        .args([
-          "-c",
-          `cd /work && exec opencode serve --hostname 0.0.0.0 --port ${GUEST_PORT} >/tmp/opencode-serve.log 2>&1`,
-        ])
+        .args(["-c", OPENCODE_COMMAND])
         .env("OPENCODE_PASSWORD", Redacted.value(password))
         .envs(agent.environment),
     ),
@@ -308,7 +297,7 @@ export const layer = Layer.mergeAll(
       // Not the layer's own scope: each VM and its disk go when their execution ends.
       Effect.map(Context.omit(Scope.Scope)),
       Effect.map((context) => ({
-        start: (request: ExecutionRequest, agent: Agent) =>
+        start: (request: ExecutionRequest, agent: AgentSetup) =>
           start(request, agent).pipe(Effect.provideContext(context)),
       })),
     ),

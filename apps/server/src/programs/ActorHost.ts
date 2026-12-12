@@ -1,5 +1,7 @@
 import {
   ActorHost,
+  methodOf,
+  toJson,
   type ActorId,
   type HostSnapshot,
   type Transport,
@@ -13,7 +15,7 @@ import {
 export const openActor = (
   implementation: Parameters<typeof ActorHost.start>[0],
   id: ActorId<string>,
-  saved: string | null | undefined,
+  saved: string | HostSnapshot | null | undefined,
   now = 0,
 ) => {
   const sent: Wire[] = [];
@@ -23,7 +25,7 @@ export const openActor = (
       sent.push(wire);
     },
     schedule: () => {
-      throw new Error("Program charts have no timers.");
+      throw new Error("This actor has no timer provider.");
     },
     defect: (message) => {
       throw new Error(message);
@@ -32,14 +34,31 @@ export const openActor = (
   const host =
     saved == null
       ? ActorHost.start(implementation, id, transport)
-      : ActorHost.restore(implementation, id, transport, JSON.parse(saved) as HostSnapshot);
+      : ActorHost.restore(
+          implementation,
+          id,
+          transport,
+          typeof saved === "string" ? (JSON.parse(saved) as HostSnapshot) : saved,
+        );
+  const receive = (wire: Wire) => {
+    host.receive(wire);
+    return sent.splice(0);
+  };
   return {
     waits: (handle: string) => host.waits(handle),
-    receive: (wire: Wire) => {
-      host.receive(wire);
-      return sent.splice(0);
+    receive,
+    invoke: (method: string, argument: unknown) => {
+      const handle = id.key + ":" + host.snapshot().turn;
+      return receive({
+        t: "invoke",
+        method,
+        argument: toJson(methodOf(implementation.definition, method).schemas.argument, argument),
+        handle,
+        key: handle,
+        replyTo: { kind: "void" },
+      });
     },
-    turn: () => host.snapshot().turn,
+    pending: () => host.pendingCalls(),
     snapshot: () => JSON.stringify(host.snapshot()),
   };
 };

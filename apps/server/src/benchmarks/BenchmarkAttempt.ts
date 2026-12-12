@@ -13,6 +13,7 @@ import {
   type BenchmarkCase,
   type Check,
   createReplayTicket,
+  isolateReplayTicket,
   getOutputFields,
   getRecordOutputFields,
   getReplayRecordKeys,
@@ -37,6 +38,7 @@ import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
@@ -153,7 +155,7 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
     const ticket =
       workflow.execution === undefined
         ? createReplayTicket(workflow.ticket, workflow.version, workflow.stepId)
-        : workflow.ticket;
+        : isolateReplayTicket(workflow.ticket);
     const target = ticket === null ? null : stepInTicket(ticket, workflow.stepId);
     if (ticket === null || target === null)
       return yield* Effect.die(new Error("The benchmark step could not be created."));
@@ -453,8 +455,7 @@ const evaluate = Effect.fnUntraced(function* (
       break;
     case "stepField":
     case "stepStatus": {
-      const ticket = yield* (yield* TicketRepository).get(check.ticketId);
-      const step = ticket === null ? null : stepInTicket(ticket, check.stepId);
+      const step = yield* readStep(check.ticketId, check.stepId);
       actual = check._tag === "stepField" ? step?.values[check.fieldId] : step?.status.type;
       if (check._tag === "stepField" && step !== null && version !== undefined) {
         const definition = findStep(version.steps, step.stepDefinitionId)?.step;
@@ -568,24 +569,31 @@ const readSavedRecords = Effect.fnUntraced(function* (job: SandboxJob) {
 });
 
 export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
-  const { example, model } = job;
   const seeded = yield* seed(job);
-  const repository = yield* ChatRepository;
-  const events = yield* (yield* ChatEvents).subscribe((change) => change.kind === "chat");
-  const workflow = seeded.workflow;
-  if ("automation" in job)
-    return {
-      ...(yield* runAutomation(
-        job.automation.automation.id,
-        example.checks,
-        workflow!,
-        model,
-        events,
-      )),
-      ...(yield* readSavedRecords(job)),
-    } satisfies SandboxResult;
-  const { configuration } = job;
+  const result =
+    "automation" in job
+      ? yield* runAutomation(job.automation.automation.id, seeded.workflow!, job.model)
+      : yield* runAgent(job, seeded);
+  const messages = result.transcript.map(({ message }) => message);
+  return {
+    ...result,
+    transcript: encodeTranscript(result.transcript),
+    ...(yield* readSavedRecords(job)),
+    checks:
+      result.measurement.failure === null
+        ? yield* Effect.forEach(job.example.checks, (check) =>
+            evaluate(check, messages, result.answer, seeded.workflow?.version),
+          )
+        : [],
+  } satisfies SandboxResult;
+});
 
+const runAgent = Effect.fnUntraced(function* (
+  { configuration, example, model }: Exclude<SandboxJob, { automation: unknown }>,
+  seeded: Effect.Success<ReturnType<typeof seed>>,
+) {
+  const repository = yield* ChatRepository;
+  const { workflow } = seeded;
   const text =
     seeded.handoff === undefined
       ? seeded.text
@@ -623,15 +631,13 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
       uploader: workflow === undefined ? BENCHMARK_USER : null,
     },
   );
-  const settled = yield* Effect.repeat(
-    repository.get(chatId).pipe(
-      Effect.filterOrElse(
-        (chat) => chat?.status !== "running",
-        () => Stream.runHead(events).pipe(Effect.as(null)),
-      ),
-    ),
-    { until: (chat) => chat !== null },
-  );
+  const settled = yield* (yield* ChatEvents)
+    .watch((change) => change.kind === "chat" && change.chatId === chatId, repository.get(chatId))
+    .pipe(
+      Stream.filter((chat) => chat?.status !== "running"),
+      Stream.runHead,
+      Effect.map(Option.getOrNull),
+    );
   const elapsedMs = (yield* Clock.currentTimeMillis) - start;
   const chat = yield* readChat(chatId);
   const outcome =
@@ -650,7 +656,7 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
           : null;
   return {
     answer: chat.answer,
-    transcript: encodeTranscript(chat.transcript),
+    transcript: chat.transcript,
     measurement: {
       model: chat.model,
       cost: yield* repository.measurement(chatId),
@@ -659,21 +665,9 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
       ...(failure === null ? {} : { rootSessionId: chat.rootId }),
     },
     ...(outcome === undefined ? {} : { outcome }),
-    ...(yield* readSavedRecords(job)),
     ...(failure?.startsWith(RUNNER_LOST_REPORT) === true ? { isRunnerLost: true } : {}),
-    checks:
-      failure === null
-        ? yield* Effect.forEach(example.checks, (check) =>
-            evaluate(
-              check,
-              chat.transcript.map(({ message }) => message),
-              chat.answer,
-              workflow?.version,
-            ),
-          )
-        : [],
-  } satisfies SandboxResult;
-}, Effect.scoped);
+  };
+});
 
 /**
  * Starts the automation on the case's step as a person does, so each phase gets the real prompt
@@ -681,10 +675,8 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
  */
 const runAutomation = Effect.fnUntraced(function* (
   automationId: AutomationId,
-  checks: ReadonlyArray<Check>,
   workflow: NonNullable<NonNullable<BenchmarkCase["state"]>["workflow"]>,
   model: string,
-  events: Stream.Stream<unknown>,
 ) {
   const repository = yield* ChatRepository;
   const start = yield* Clock.currentTimeMillis;
@@ -701,21 +693,18 @@ const runAutomation = Effect.fnUntraced(function* (
   if (refusal !== null)
     return {
       answer: "",
-      transcript: encodeTranscript([]),
+      transcript: [],
       measurement: { model: null, cost: 0, elapsedMs: 0, failure: refusal },
-      checks: [],
-    } satisfies SandboxResult;
+    };
   // A phase appears running until its parent consumes the outcome, including any next phase.
   const reference = { ticketId: workflow.ticket.id, stepId: workflow.stepId };
-  const settled = yield* Effect.repeat(
-    repository.origins.listByTrigger(reference).pipe(
-      Effect.filterOrElse(
-        (runs) => runs.every(({ status }) => status !== "running"),
-        () => Stream.runHead(events).pipe(Effect.as(null)),
-      ),
-    ),
-    { until: (runs) => runs !== null },
-  );
+  const settled = yield* (yield* ChatEvents)
+    .watch((change) => change.kind === "chat", repository.origins.listByTrigger(reference))
+    .pipe(
+      Stream.filter((runs) => runs.every(({ status }) => status !== "running")),
+      Stream.runHead,
+      Effect.map(Option.getOrNull),
+    );
   const elapsedMs = (yield* Clock.currentTimeMillis) - start;
   const runs = yield* Effect.forEach(settled ?? [], (run) =>
     Effect.map(readChat(run.chatId), (chat) => ({
@@ -753,11 +742,10 @@ const runAutomation = Effect.fnUntraced(function* (
   );
   const answer = runs.at(-1)?.chat.answer ?? "";
   const failing = unfinished ?? errored;
-  const costs = yield* Effect.forEach(runs, ({ run }) => repository.measurement(run.chatId));
-  const cost = costs.reduce((total, each) => total + each, 0);
+  const cost = runs.reduce((total, { run }) => total + run.cost, 0);
   return {
     answer,
-    transcript: encodeTranscript(transcript),
+    transcript,
     measurement: {
       model: runs.at(-1)?.chat.model ?? null,
       cost,
@@ -768,12 +756,12 @@ const runAutomation = Effect.fnUntraced(function* (
     ...(unfinished?.run.latestReport?.message.startsWith(RUNNER_LOST_REPORT) === true
       ? { isRunnerLost: true }
       : {}),
-    phases: runs.map(({ run, phase, chat }, index) => ({
+    phases: runs.map(({ run, phase, chat }) => ({
       phase,
       agentId: run.agentId,
       rootSessionId: chat.rootId,
       status: run.status,
-      cost: costs[index]!,
+      cost: run.cost,
       ...(run.endedAt === null
         ? {}
         : {
@@ -782,16 +770,5 @@ const runAutomation = Effect.fnUntraced(function* (
       answer: chat.answer,
     })),
     ...(outcome === undefined ? {} : { outcome }),
-    checks:
-      failure === null
-        ? yield* Effect.forEach(checks, (check) =>
-            evaluate(
-              check,
-              transcript.map(({ message }) => message),
-              answer,
-              workflow.version,
-            ),
-          )
-        : [],
-  } satisfies SandboxResult;
+  };
 });

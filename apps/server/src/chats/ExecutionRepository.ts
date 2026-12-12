@@ -1,4 +1,4 @@
-import type { ChatId } from "@t45/contracts/models/Chat";
+import type { ChatId, ChatStatus } from "@t45/contracts/models/Chat";
 import type { RunQueue } from "@t45/contracts/models/Automation";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -21,9 +21,12 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   return {
     /** Subsequent inputs belong to the same execution until it commits its last input. */
-    enqueue: (chatId: ChatId, queue?: RunQueue) =>
-      sql`INSERT INTO chat_executions (chat_id, queue_name, max_runs, state)
-        VALUES (${chatId}, ${queue?.name ?? null}, ${queue?.maxRuns ?? null}, 'queued')
+    enqueue: (chatId: ChatId, at: string, queue?: RunQueue) =>
+      sql`WITH posted AS (
+        UPDATE chats SET status = 'running', updated_at = ${at} WHERE id = ${chatId} RETURNING id
+      )
+      INSERT INTO chat_executions (chat_id, queue_name, max_runs, state)
+        SELECT id, ${queue?.name ?? null}, ${queue?.maxRuns ?? null}, 'queued' FROM posted
         ON CONFLICT (chat_id) DO NOTHING RETURNING id`.pipe(
         Effect.map((rows) => rows.length > 0),
         Effect.orDie,
@@ -66,11 +69,18 @@ export const make = Effect.gen(function* () {
       ),
     dispatched: sql<Execution>`SELECT id::text, chat_id AS "chatId" FROM chat_executions
       WHERE state = 'dispatched' ORDER BY chat_executions.id`.pipe(Effect.orDie),
-    remove: (chatId: ChatId) =>
-      sql`DELETE FROM chat_executions WHERE chat_id = ${chatId}`.pipe(Effect.asVoid, Effect.orDie),
-    /** A run's outcome commits even when its parent is unavailable. */
-    end: (chatId: ChatId) =>
-      sql`INSERT INTO chat_ends (chat_id) VALUES (${chatId})`.pipe(Effect.asVoid, Effect.orDie),
+    /** Only the first terminal transition releases capacity and owes a delivery to the parent. */
+    finish: (chatId: ChatId, status: Exclude<ChatStatus, "running"> | null, at: string) =>
+      sql`WITH finished AS (
+        UPDATE chats SET status = ${status}, updated_at = ${at}
+        WHERE id = ${chatId} AND status = 'running' RETURNING id
+      ), released AS (
+        DELETE FROM chat_executions WHERE chat_id IN (SELECT id FROM finished)
+      )
+      INSERT INTO chat_ends (chat_id) SELECT id FROM finished RETURNING id`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      ),
     hasPendingEnd: (chatId: ChatId) =>
       sql`SELECT 1 FROM chat_ends WHERE chat_id = ${chatId} LIMIT 1`.pipe(
         Effect.map((rows) => rows.length > 0),

@@ -19,7 +19,7 @@ import { isSettled } from "@t45/contracts/resources/Runner";
 import type { Agent } from "@t45/contracts/models/Agent";
 import { ReplayPosition } from "@t45/contracts/models/Benchmark";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
-import type { AutomationId, RunQueue } from "@t45/contracts/models/Automation";
+import type { AutomationId } from "@t45/contracts/models/Automation";
 import {
   Chat,
   type ChatId,
@@ -30,6 +30,7 @@ import {
   Report,
 } from "@t45/contracts/models/Chat";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -257,7 +258,7 @@ const makeOrigins = Effect.gen(function* () {
      * the committed ticket even for an automation started by entry into a new view. */
     recordPosition: (chatId: ChatId, ticketId: string) =>
       sql`UPDATE chat_origins o SET trigger = o.trigger || jsonb_build_object('position',
-          jsonb_build_object('execution', t.execution,
+          jsonb_build_object('execution', COALESCE(t.execution::jsonb #>> '{node,state}', t.execution),
             'stepCount', jsonb_array_length(t.steps::jsonb),
             'active', (SELECT jsonb_object_agg(s ->> 'id', s -> 'status')
               FROM jsonb_array_elements(t.steps::jsonb) AS s
@@ -281,6 +282,13 @@ const makeOrigins = Effect.gen(function* () {
       ),
     returned,
     result: (chatId: ChatId) => returned(chatId).pipe(Effect.map((value) => value ?? null)),
+    startedAt: (chatId: ChatId) =>
+      sql<{ startedAt: string }>`SELECT c.created_at AS "startedAt"
+        FROM chat_origins o JOIN chats c ON c.id = o.chat_id
+        WHERE o.chat_id = ${chatId} AND o.trigger IS NOT NULL`.pipe(
+        Effect.map(([row]) => (row === undefined ? undefined : DateTime.makeUnsafe(row.startedAt))),
+        Effect.orDie,
+      ),
     /** Every automation run, on a step or not, newest first. */
     listAutomated: sql`SELECT ${runColumns}
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
@@ -417,35 +425,6 @@ const make = Effect.gen(function* () {
         Effect.asVoid,
         Effect.orDie,
       ),
-    /** A post either queues an execution or joins one already in progress. */
-    markRunning: (chatId: ChatId, at: string, queue?: RunQueue) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* sql`UPDATE chats SET status = 'running', updated_at = ${at}
-          WHERE id = ${chatId}`;
-            return yield* executions.enqueue(chatId, queue);
-          }),
-        )
-        .pipe(Effect.orDie),
-    /**
-     * Moves a chat whose execution is owed to `status`, and its latest activity to `at` when
-     * given; false when nothing changed, as for a chat a stop already ended.
-     */
-    setStatus: (chatId: ChatId, status: Exclude<ChatStatus, "running"> | null, at: string | null) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            const rows = yield* sql`UPDATE chats SET status = ${status},
-            updated_at = COALESCE(${at}, updated_at)
-          WHERE id = ${chatId} AND status = 'running'
-          RETURNING id`;
-            if (rows.length === 0) return false;
-            yield* executions.remove(chatId);
-            return true;
-          }),
-        )
-        .pipe(Effect.orDie),
     /** All chats waiting for a runner or using one. */
     owed: sql<{ readonly id: ChatId }>`SELECT id FROM chats
         WHERE deleted_at IS NULL AND status = 'running' ORDER BY id`.pipe(
@@ -542,9 +521,10 @@ const make = Effect.gen(function* () {
         .withTransaction(
           Effect.gen(function* () {
             const written: Array<string> = [];
+            let inputsTaken = false;
             // Only the status: a chat's reports grow with its run, and this runs per runner update.
             const [chat] = yield* sql<{ readonly status: string | null }>`SELECT status FROM chats
-              WHERE id = ${chatId} AND deleted_at IS NULL`;
+              WHERE id = ${chatId} AND deleted_at IS NULL FOR UPDATE`;
             const isRunning = chat?.status === "running";
             for (const message of messages) {
               const usage = usageOf(message);
@@ -567,14 +547,10 @@ const make = Effect.gen(function* () {
                   tokens_cache_write = excluded.tokens_cache_write
                   WHERE chat_messages.json IS DISTINCT FROM excluded.json
                 RETURNING message_id AS id`;
-              if (changed.length > 0) written.push(message.id);
+              if (changed.length === 0) continue;
+              written.push(message.id);
+              if (message.type === "user" && isInputMessage(chatId, message.id)) inputsTaken = true;
             }
-            const inputsTaken = messages.some(
-              (message) =>
-                message.type === "user" &&
-                written.includes(message.id) &&
-                isInputMessage(chatId, message.id),
-            );
             return { messageIds: written, inputsTaken };
           }),
         )

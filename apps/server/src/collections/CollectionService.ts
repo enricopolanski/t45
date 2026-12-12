@@ -32,7 +32,6 @@ import {
   secretMask,
 } from "@t45/contracts/models/Field";
 import { resolveRecordSearch } from "@t45/contracts/models/Layout";
-import { AttachmentId } from "@t45/contracts/models/Attachment";
 import {
   COLLECTIONS_CAPABILITY_ID,
   DOCUMENT_EXTRACTION_CAPABILITY_ID,
@@ -45,13 +44,12 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 
 import { hasCapability, resolveAuthority } from "@t45/contracts/models/Participant";
 import { currentAuthority } from "../auth/Authority.ts";
-import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
+import { AttachmentRepository, isAttachmentId } from "../attachments/AttachmentRepository.ts";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { CollectionRecordRepository } from "./CollectionRecordRepository.ts";
@@ -63,7 +61,6 @@ type Payload<Tag extends string> = Rpc.Payload<
 >;
 
 const SEARCH_LIMIT = 25;
-const isAttachmentId = Schema.is(AttachmentId);
 
 const withCategoryFilter = (collection: Collection, { categoryFieldId }: CollectionExtension) => {
   const search = collection.layout?.search;
@@ -126,11 +123,6 @@ const make = Effect.gen(function* () {
       ? Effect.succeed(collection)
       : collections.get(collection.extension.parentCollectionId);
 
-  const canRead = Effect.fnUntraced(function* (caller: Caller, target: Collection) {
-    const collection = yield* accessCollection(target);
-    return collection !== null && canReadRecords(caller, collection);
-  });
-
   const visible = Effect.fnUntraced(function* (caller: Caller) {
     yield* requireCapability(caller);
     const all = yield* collections.list;
@@ -144,22 +136,26 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const find = Effect.fnUntraced(function* (caller: Caller, collectionId: string) {
+  const find = Effect.fnUntraced(function* (
+    caller: Caller,
+    collectionId: string,
+    access: "read" | "write" = "read",
+  ) {
     yield* requireCapability(caller);
     const collection = yield* collections.get(collectionId);
-    if (collection === null || !(yield* canRead(caller, collection))) return yield* new NotFound();
-    return collection;
-  });
-
-  const requireWritable = Effect.fnUntraced(function* (caller: Caller, collectionId: string) {
-    const collection = yield* find(caller, collectionId);
+    if (!collection) return yield* new NotFound();
     const owner = yield* accessCollection(collection);
-    if (owner === null || !canEditRecords(caller, owner))
+    if (!owner || !canReadRecords(caller, owner)) return yield* new NotFound();
+    if (access === "write" && !canEditRecords(caller, owner))
       return yield* new AccessDenied({ message: "You can only read this collection's records." });
     return collection;
   });
 
-  const viewsOf = (batch: ReadonlyArray<CollectionRecord>) => {
+  const viewsOf = (records: ReadonlyArray<CollectionRecord>, fields?: ReadonlyArray<string>) => {
+    const batch =
+      fields === undefined
+        ? records
+        : records.map((record) => ({ ...record, values: pickRecordFields(record.values, fields) }));
     const idsByRecord = batch.map((record) => Object.values(record.values).filter(isAttachmentId));
     const allIds = [...new Set(idsByRecord.flat())];
     return files.forIds(allIds).pipe(
@@ -248,23 +244,14 @@ const make = Effect.gen(function* () {
 
   /** Adds each record or replaces the one with its key, all in one transaction. */
   const saveRecords = Effect.fnUntraced(function* (caller: Caller, input: Payload<"saveRecords">) {
-    const collection = yield* requireWritable(caller, input.collectionId);
+    const collection = yield* find(caller, input.collectionId, "write");
     const prepared: Array<{ key: string; values: FieldValues }> = [];
     for (const given of input.records) {
       const values = Object.fromEntries(
-        Object.entries(given).flatMap(([key, value]) =>
-          holdsData(value)
-            ? [
-                [
-                  key,
-                  typeof value === "string" && key === collection.primaryKeyFieldId
-                    ? value.trim()
-                    : value,
-                ],
-              ]
-            : [],
-        ),
+        Object.entries(given).filter(([, value]) => holdsData(value)),
       );
+      const primary = values[collection.primaryKeyFieldId];
+      if (typeof primary === "string") values[collection.primaryKeyFieldId] = primary.trim();
       const problem = recordProblem(collection, values);
       if (problem !== null)
         return yield* new Refused({ reason: "invalid_record", detail: problem });
@@ -281,12 +268,12 @@ const make = Effect.gen(function* () {
     const saved = yield* records.transaction(
       Effect.forEach(prepared, ({ key, values }) =>
         Effect.gen(function* () {
-          const before = yield* records.get(collection.id, key);
-          const relinked = relinkProblem(collection.fields, before?.values ?? {}, values);
+          const before = (yield* records.get(collection.id, key))?.values ?? {};
+          const relinked = relinkProblem(collection.fields, before, values);
           if (relinked !== null)
             return yield* new Refused({ reason: "invalid_link", detail: relinked });
-          yield* settleFiles(collection, caller.id, before?.values ?? {}, values);
-          const { held, secrets } = yield* splitSecrets(collection, before?.values ?? {}, values);
+          yield* settleFiles(collection, caller.id, before, values);
+          const { held, secrets } = yield* splitSecrets(collection, before, values);
           const now = yield* DateTime.now;
           const saved = yield* records.save({
             collectionId: collection.id,
@@ -471,16 +458,8 @@ const make = Effect.gen(function* () {
         { ...search, offset: input.offset ?? 0, limit: limit + 1 },
         input.filterChoices ?? [],
       );
-      const fieldIds = input.recordFields;
-      const pageRecords = found
-        .slice(0, limit)
-        .map((record) =>
-          fieldIds === undefined
-            ? record
-            : { ...record, values: pickRecordFields(record.values, fieldIds) },
-        );
       return {
-        records: yield* viewsOf(pageRecords),
+        records: yield* viewsOf(found.slice(0, limit), input.recordFields),
         hasMore: found.length > limit,
         matchCount,
         totalCount,
@@ -497,14 +476,7 @@ const make = Effect.gen(function* () {
       if (field?.type !== "url" && field?.type !== "text")
         return yield* new Refused({ reason: "invalid_page_field" });
       const found = yield* records.listByPages(collection.id, field.id, input.urls.map(pageOf));
-      const fieldIds = input.recordFields;
-      const viewed = yield* viewsOf(
-        found.map((record) =>
-          fieldIds === undefined
-            ? record
-            : { ...record, values: pickRecordFields(record.values, fieldIds) },
-        ),
-      );
+      const viewed = yield* viewsOf(found, input.recordFields);
       return input.urls.map((url) => ({
         url,
         records: viewed.filter((record, index) => {
@@ -538,7 +510,7 @@ const make = Effect.gen(function* () {
      * collection or a ticket's step links it, so no link is left without its record.
      */
     deleteRecord: Effect.fnUntraced(function* (caller: Caller, input: Payload<"deleteRecord">) {
-      const collection = yield* requireWritable(caller, input.collectionId);
+      const collection = yield* find(caller, input.collectionId, "write");
       yield* records.transaction(
         Effect.gen(function* () {
           const record = yield* records.get(collection.id, input.key);
@@ -595,35 +567,17 @@ const make = Effect.gen(function* () {
     ) {
       const uniqueIds = [...new Set(collectionIds)];
       if (uniqueIds.length === 0) return new Map<string, Collection | null>();
-      const [actor, loaded] = yield* Effect.all(
-        [
-          activeActor(actorId),
-          Effect.forEach(
-            uniqueIds,
-            (id) => collections.get(id).pipe(Effect.map((c) => [id, c] as const)),
-            { concurrency: "unbounded" },
-          ),
-        ],
-        { concurrency: "unbounded" },
-      );
-      if (actor === null)
-        return new Map<string, Collection | null>(uniqueIds.map((id) => [id, null]));
-      const allowed = yield* requireCapability(actor).pipe(
-        Effect.as(true),
-        Effect.catchTags({ AccessDenied: () => Effect.succeed(false) }),
-      );
-      if (!allowed) return new Map<string, Collection | null>(uniqueIds.map((id) => [id, null]));
+      const actor = yield* activeActor(actorId);
       const checked = yield* Effect.forEach(
-        loaded,
-        ([id, collection]) =>
-          collection === null
-            ? Effect.succeed([id, null] as const)
-            : canRead(actor, collection).pipe(
-                Effect.map((ok) => [id, ok ? collection : null] as const),
-              ),
+        uniqueIds,
+        (id) =>
+          (actor === null
+            ? Effect.succeed(null)
+            : find(actor, id).pipe(Effect.orElseSucceed(() => null))
+          ).pipe(Effect.map((collection) => [id, collection] as const)),
         { concurrency: "unbounded" },
       );
-      return new Map<string, Collection | null>(checked);
+      return new Map(checked);
     }),
 
     /** Whether the actor opens a file a collection's record holds. */

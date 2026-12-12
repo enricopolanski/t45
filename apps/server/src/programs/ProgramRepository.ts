@@ -78,9 +78,6 @@ export const makeProgramRepository = Effect.gen(function* () {
       Effect.orDie,
     );
   const first = Effect.map((trees: ReadonlyArray<Tree>) => trees[0] ?? null);
-  const inView = (ticketId: string, stepId: string) =>
-    sql`ticket_id = ${ticketId} AND (step_id = ${stepId} OR is_spawned)`;
-
   const save = (tree: Tree) => {
     const running = tree.actors.filter(({ execution }) => execution.status === "running");
     const chats = running.flatMap(({ chatId }) => (chatId === undefined ? [] : [chatId]));
@@ -114,11 +111,23 @@ export const makeProgramRepository = Effect.gen(function* () {
     save,
     forChat: (chatId: ChatId) => read(sql`running AND chat_ids ? ${chatId}`, true),
     forCalls: (ids: ReadonlyArray<string>) => read(inJsonList(sql, "id", ids)),
-    runningIn: (ticketId: string, stepId: string, slot: string) =>
-      read(sql`running AND slot = ${slot} AND ${inView(ticketId, stepId)}`, true).pipe(first),
-    invokedBy: (stepId: string) =>
-      read(sql`running AND step_id = ${stepId} AND NOT is_spawned`, true),
-    forTicket: (ticketId: string) => read(sql`running AND ticket_id = ${ticketId}`, true),
+    /** Adopt pre-actor calls once, including a result already taken from the outbox this turn. */
+    priorCalls: (id: string, delivering?: string) =>
+      sql<{
+        priorId: string;
+        stepId: string;
+        slot: string;
+        isSpawned: boolean;
+      }>`SELECT id AS "priorId", step_id AS "stepId", slot, is_spawned AS "isSpawned"
+        FROM program_executions WHERE ticket_id = ${id} AND (
+          running OR (
+            (id = ${delivering ?? null} OR id IN (
+              SELECT message::jsonb #>> '{execution,id}' FROM program_deliveries WHERE ticket_id = ${id}
+            )) AND NOT jsonb_path_exists(state::jsonb,
+              '$.actors[*].execution ? (@.id == $id && @.status == "stopped")',
+              jsonb_build_object('id', id))
+          )
+        ) ORDER BY running DESC`.pipe(Effect.orDie),
     pendingScripts: read(sql`pending_scripts`),
     enqueue: (message: Delivery) =>
       sql`INSERT INTO program_deliveries (ticket_id, message) VALUES (${message.target.ticketId}, ${encodeDelivery(message)})`.pipe(

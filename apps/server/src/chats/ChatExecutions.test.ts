@@ -322,7 +322,7 @@ describe("a server start", () => {
         payload: { text: "Sort the files.", attachments: [] },
         at,
       });
-      yield* repository.markRunning(chatId, at);
+      yield* repository.executions.enqueue(chatId, at);
 
       const started = yield* Layer.build(
         Layer.fresh(WorkflowService.layer.pipe(Layer.provideMerge(ChatService.layer))),

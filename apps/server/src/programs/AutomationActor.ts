@@ -16,11 +16,13 @@ const Visit = Actor.define("visit", {
   make: { stepId: Schema.String },
   methods: {
     run: { argument: { automationId: AutomationId, entries: Schema.Array(AutomationId) } },
+    reset: {},
     abandon: { argument: { handle: Schema.String } },
   },
 });
 
 /** One call per running phase. The actor remembers the entry runs still owed a successful end. */
+const initial = { remaining: [], hasStarted: false };
 const visit = Actor.implement(Visit)({
   state: Schema.Struct({ remaining: Schema.Array(AutomationId), hasStarted: Schema.Boolean }),
   calls: { phase: Call.many(RunPhase), joined: Call.many(Joined) },
@@ -33,13 +35,17 @@ const visit = Actor.implement(Visit)({
         do: [request.phase({ automationId, phase: 1 })],
       };
     },
+    reset: ({ calls, interrupt }) => ({
+      state: initial,
+      do: Object.values(calls.phase).map((call) => interrupt(call)),
+    }),
     abandon: ({ argument, calls, interrupt }) => {
       const call = calls.phase[argument.handle];
       return call ? [interrupt(call)] : [];
     },
   },
   on: {
-    start: () => ({ state: { remaining: [], hasStarted: false } }),
+    start: () => ({ state: initial }),
     response: {
       phase: ({ state, response, request, trigger }) => {
         if (response._tag !== "Success") return [];
@@ -70,22 +76,14 @@ const commandsOf = (sent: ReadonlyArray<Wire>) => {
 
 export const openAutomation = (stepId: string, saved: string | null | undefined) => {
   const host = openActor(visit, Actor.idFor(Visit)({ stepId }), saved);
-  const invoke = (method: "run" | "abandon", argument: unknown) => {
-    const handle = stepId + ":" + host.turn();
-    return host.receive({
-      t: "invoke",
-      handle,
-      key: handle,
-      method,
-      argument,
-      replyTo: { kind: "void" },
-    });
-  };
   return {
     run: (automationId: AutomationId, entries: ReadonlyArray<AutomationId>) =>
-      commandsOf(invoke("run", { automationId, entries })).phase!,
+      commandsOf(host.invoke("run", { automationId, entries })).phase!,
+    reset: () => {
+      host.invoke("reset", undefined);
+    },
     abandon: (handle: string) => {
-      invoke("abandon", { handle });
+      host.invoke("abandon", { handle });
     },
     end: (handle: string, value: typeof Outcome.Type) => {
       if (!host.waits(handle)) return null;

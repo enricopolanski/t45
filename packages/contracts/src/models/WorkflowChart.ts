@@ -1,21 +1,21 @@
 import * as Equal from "effect/Equal";
 import * as Result from "effect/Result";
-import type * as Schema from "effect/Schema";
+import * as Schema from "effect/Schema";
 import type * as DateTime from "effect/DateTime";
 import { initialTransition, setup, transition } from "xstate";
 
 import { acceptsValue, type Program } from "./Program.ts";
 import { checkValue } from "./Protocol.ts";
 import { restoreSnapshot, snapshotOf } from "./Statechart.ts";
-import type {
-  Binding,
-  WorkflowChart,
+import {
+  type Binding,
+  type WorkflowChart,
   WorkflowMessage,
-  WorkflowState,
-  WorkflowTransition,
+  type WorkflowState,
+  type WorkflowTransition,
 } from "./WorkflowDefinition.ts";
 import {
-  type Step,
+  Step,
   type StepDefinition,
   type Ticket,
   type WorkflowVersion,
@@ -226,29 +226,30 @@ export const protocolProblem = (chart: WorkflowChart, catalog: ReadonlyArray<Pro
   return null;
 };
 
-export type TicketEvent =
-  | { readonly verb: "start" }
-  | { readonly verb: "cancel"; readonly reason: string | undefined }
-  | {
-      readonly verb:
-        | "changed"
-        | "confirmed"
-        | "calculated"
-        | "recorded"
-        | "assigned"
-        | "complete"
-        | "unblock"
-        | "run"
-        | "stop";
-      readonly step: Step;
-    }
-  | { readonly verb: "block"; readonly step: Step; readonly reason: string }
-  | { readonly verb: "message"; readonly step: Step; readonly message: WorkflowMessage }
-  | (({ readonly verb: "child"; readonly step: Step } | { readonly verb: "spawned" }) & {
-      readonly slot: string;
-      readonly message: WorkflowMessage;
-      readonly isOutcome: boolean;
-    });
+const reply = { slot: Schema.String, message: WorkflowMessage, isOutcome: Schema.Boolean };
+export const TicketEvent = Schema.Union([
+  Schema.Struct({ verb: Schema.Literal("start") }),
+  Schema.Struct({ verb: Schema.Literal("cancel"), reason: Schema.UndefinedOr(Schema.String) }),
+  Schema.Struct({
+    verb: Schema.Literals([
+      "changed",
+      "confirmed",
+      "calculated",
+      "recorded",
+      "assigned",
+      "complete",
+      "unblock",
+      "run",
+      "stop",
+    ]),
+    step: Step,
+  }),
+  Schema.Struct({ verb: Schema.Literal("block"), step: Step, reason: Schema.String }),
+  Schema.Struct({ verb: Schema.Literal("message"), step: Step, message: WorkflowMessage }),
+  Schema.Struct({ verb: Schema.Literal("child"), step: Step, ...reply }),
+  Schema.Struct({ verb: Schema.Literal("spawned"), ...reply }),
+]);
+export type TicketEvent = typeof TicketEvent.Type;
 
 type Action = {
   readonly type: "enter" | "leave" | "complete" | "accept" | "block" | "unblock" | "tryComplete";
@@ -531,6 +532,13 @@ export const advanceTicket = (
   const completed = new Set(
     changes.filter((change) => change.type === "complete").map((change) => change.viewId),
   );
+  // Resolve a visit once, before a self-transition can enter the same view again.
+  const exits = new Map<string, "leave" | "block">();
+  for (const { type, viewId } of changes) {
+    if (type !== "leave" && type !== "block") continue;
+    const visit = ticket.steps.findLast((step) => step.stepDefinitionId === viewId);
+    if (visit && isLive(visit)) exits.set(visit.id, type);
+  }
   // Check the source configuration. Closing a parent would otherwise mark unfinished children as left.
   const unfinished = ticket.steps.some(
     (step) =>
@@ -563,6 +571,7 @@ export const advanceTicket = (
       return [{ stepId: source.id, slot, event }];
     }),
     changes,
+    exits,
     entered,
     status,
     completed,
@@ -583,19 +592,15 @@ export const applyTicketEvent = (
     const step = input.step;
     ticket = putTicketStep(ticket, "message" in input ? { ...step, message: input.message } : step);
   }
-  const updates = new Map(turn.changes.map((action) => [action.viewId, action.type]));
-  const leaving = new Set(
-    turn.changes.filter((action) => action.type === "leave").map((action) => action.viewId),
-  );
   return {
     ...ticket,
     status: turn.status,
     steps: ticket.steps.map((step): Step => {
       if (!isLive(step) || input.verb === "cancel") return step;
-      const action = updates.get(step.stepDefinitionId);
+      const exit = turn.exits.get(step.id);
       if (turn.completed.has(step.stepDefinitionId))
         return { ...step, status: { type: "completed", at } };
-      if (leaving.has(step.stepDefinitionId))
+      if (exit === "leave")
         return {
           ...step,
           status: {
@@ -604,9 +609,10 @@ export const applyTicketEvent = (
             ...(step.status.type === "blocked" ? { blockedReason: step.status.reason } : {}),
           },
         };
-      if (action === "block" && input.verb === "block")
+      if (exit === "block" && input.verb === "block")
         return { ...step, status: { type: "blocked", at, reason: input.reason.trim() } };
-      if (action === "unblock") return { ...step, status: { type: "working", at } };
+      if (input.verb === "unblock" && step.id === input.step.id)
+        return { ...step, status: { type: "working", at } };
       return step;
     }),
   };

@@ -13,6 +13,7 @@ import {
   Step,
   Refused,
   findStep,
+  stepInTicket,
   putTicketStep,
   stepEntryRefusal,
   stepCompletionRefusal,
@@ -22,7 +23,6 @@ import {
   isActionable,
 } from "@t45/contracts/models/Workflow";
 import {
-  advanceTicket,
   applyTicketEvent,
   readBinding,
   type TicketEvent,
@@ -34,6 +34,8 @@ import * as Option from "effect/Option";
 import { AttachmentRepository, isAttachmentId } from "../attachments/AttachmentRepository.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatService } from "../chats/ChatService.ts";
+import { openTicket, type TicketActor } from "./TicketActor.ts";
+import type { Delivery } from "../programs/ProgramRepository.ts";
 import { ProgramRuntime } from "../programs/ProgramRuntime.ts";
 import { makeAutomationActors } from "./AutomationActorRepository.ts";
 import type { makeScriptCalculations } from "./ScriptCalculations.ts";
@@ -123,7 +125,7 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
     const definition = findStep(work.version.steps, step.stepDefinitionId)!.step;
     const binding = definition.calculator;
     if (binding?.kind === "script") {
-      const result = yield* scripts.read(work.ticket, definition);
+      const result = yield* scripts.read(work.ticket, definition, work.version);
       if (result === null) return yield* refuse("calculation_pending");
       if (binding.review) {
         if (by !== null && !canReviewStep(yield* actorOf(by)))
@@ -213,11 +215,16 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
       yield* started(work, step, event.by, event.command);
     }
     if (parent !== null || completed === null || definition.calculator?.kind !== "script") return;
-    const values = yield* scripts.readValues(work.ticket, definition);
+    const values = yield* scripts.readValues(work.ticket, definition, work.version);
     if (values !== null)
       putStep(work, { ...step, values: applyScriptResultValues(step.values, values) });
   });
-  const invoke = Effect.fnUntraced(function* (work: Work, step: Step, event: Event) {
+  const invoke = Effect.fnUntraced(function* (
+    work: Work,
+    step: Step,
+    event: Event,
+    ticket: TicketActor,
+  ) {
     if (!isActionable(step)) return;
     if (event.verb !== "unblock") {
       const skippedAutomations = yield* startTriggeredAutomations(work, step, "step_entry");
@@ -226,28 +233,61 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
     for (const program of callsOnEntry(work, step.stepDefinitionId)) {
       if (event.verb === "unblock" && program.isSpawned && step.programCalls?.[program.slot])
         continue;
-      if (step.assignee === null || !(yield* isStepMember(work, step, step.assignee)))
-        return yield* refuse("invalid_program");
-      const actor = yield* actorOf(step.assignee);
-      const input = readBinding(program.input, step);
-      const execution = yield* programs
-        .start(actor, program.programId, input, {
-          ticketId: work.ticket.id,
-          stepId: step.id,
-          slot: program.slot,
-          isSpawned: program.isSpawned ?? false,
-        })
-        .pipe(Effect.mapError(() => refuse("invalid_program")));
-      step = { ...step, programCalls: { ...step.programCalls, [program.slot]: execution.id } };
+      const target = { stepId: step.id, slot: program.slot, isSpawned: program.isSpawned ?? false };
+      const call = ticket.attach(target);
+      if (call.started) {
+        if (step.assignee === null || !(yield* isStepMember(work, step, step.assignee)))
+          return yield* refuse("invalid_program");
+        yield* programs
+          .start(
+            yield* actorOf(step.assignee),
+            program.programId,
+            readBinding(program.input, step),
+            {
+              ...target,
+              ticketId: work.ticket.id,
+              executionId: call.id,
+            },
+          )
+          .pipe(Effect.mapError(() => refuse("invalid_program")));
+      }
+      step = { ...step, programCalls: { ...step.programCalls, [program.slot]: call.id } };
     }
     putStep(work, step);
   });
 
+  const restore = Effect.fnUntraced(function* (work: Work, delivering?: string) {
+    const { ticket, version } = work;
+    const actor = openTicket(version, ticket, yield* tickets.getExecution(ticket.id));
+    if (actor.legacy && ticket.steps.some((step) => step.programCalls)) {
+      for (const call of yield* programs.priorCalls(ticket.id, delivering)) {
+        const step = ticket.steps.findLast((visit) =>
+          call.isSpawned
+            ? Object.hasOwn(visit.programCalls ?? {}, call.slot)
+            : visit.id === call.stepId,
+        );
+        if (
+          step?.programCalls?.[call.slot] === call.priorId &&
+          (call.isSpawned || isActionable(step))
+        )
+          actor.attach(call);
+      }
+    }
+    return actor;
+  });
+
   /** The row lock spans the read, the pure macrostep, and all transactional effects. */
-  const decide = Effect.fnUntraced(function* (work: Work, event: TicketEvent) {
+  const decide = Effect.fnUntraced(function* (
+    work: Work,
+    event: TicketEvent,
+    received?: TicketActor,
+  ) {
     if (event.verb === "block" && !event.reason.trim()) return yield* refuse("reason_required");
-    const snapshot = event.verb === "start" ? null : yield* tickets.getExecution(work.ticket.id);
-    const turn = advanceTicket(work.version, work.ticket, snapshot, event);
+    const actor =
+      received ??
+      (event.verb === "start" ? openTicket(work.version, work.ticket, null) : yield* restore(work));
+    const { turn, commands, invalid } = actor.dispatch(event);
+    if (invalid) return yield* refuse("invalid_program");
     if (!turn)
       return yield* refuse(
         work.ticket.status.type !== "open"
@@ -257,7 +297,7 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
             : "step_not_actionable",
       );
     if (turn.refusal) return yield* refuse(turn.refusal);
-    return turn;
+    return { actor, turn, commands };
   });
 
   const requestAutomation = Effect.fnUntraced(function* (
@@ -277,9 +317,9 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
     return stopped;
   });
 
-  const send = Effect.fnUntraced(function* (work: Work, event: Event) {
-    const turn = yield* decide(work, event);
-    if (event.verb === "start") yield* tickets.insert(work.ticket, turn.snapshot);
+  const send = Effect.fnUntraced(function* (work: Work, event: Event, received?: TicketActor) {
+    const { actor, turn, commands } = yield* decide(work, event, received);
+    if (event.verb === "start") yield* tickets.insert(work.ticket, actor.snapshot());
     const next = applyTicketEvent(work.ticket, event, turn, yield* DateTime.now);
     const updated: Work = { ...work, ticket: next };
     const requester =
@@ -290,18 +330,28 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
       const completed = yield* completionOf(updated, liveStepOf(updated, viewId), event.by);
       putStep(updated, completed);
     }
-    for (const { stepId, slot, event } of turn.commands)
+    for (const { id, event } of commands)
       yield* programs
-        .command(work.ticket.id, stepId, slot, event)
+        .command(work.ticket.id, id, event)
         .pipe(Effect.mapError(() => refuse("invalid_program")));
-    if (turn.status.type !== "open") yield* programs.stopForTicket(next.id);
-    for (const action of turn.changes) {
-      if (action.type !== "leave" && action.type !== "block") continue;
-      const visit = liveStepOf(updated, action.viewId);
-      yield* stopStepRuns(work, visit, undefined, event.verb === "complete" ? requester : null);
-      if (turn.status.type === "open") yield* programs.stopForStep(visit.id);
-      yield* visits.remove(visit.id);
-      if (action.type === "leave" && event.verb !== "cancel") yield* archiveVisit(updated, visit);
+    for (const [stepId, exit] of turn.exits) {
+      const visit = stepInTicket(updated.ticket, stepId)!;
+      const stopped = yield* stopStepRuns(
+        work,
+        visit,
+        undefined,
+        event.verb === "complete" ? requester : null,
+      );
+      if (exit === "leave") {
+        yield* visits.remove(visit.id);
+        if (event.verb !== "cancel") yield* archiveVisit(updated, visit);
+      } else if (stopped.length) {
+        // Unblocking reuses this visit. Keep Shem's turn so a delayed result cannot
+        // close the next call at the same address.
+        const phases = yield* visits.get(visit.id);
+        phases.reset();
+        yield* visits.save(work.ticket.id, visit.id, phases);
+      }
     }
     const views = turn.entered.map(({ viewId }) => findStep(work.version.steps, viewId)!.step);
     const refusal = stepEntryRefusal(work.version.steps, updated.ticket, views);
@@ -309,10 +359,10 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
     for (const { viewId, blockedReason } of turn.entered)
       yield* enter(updated, event, viewId, blockedReason);
     for (const { viewId } of turn.entered)
-      yield* invoke(updated, liveStepOf(updated, viewId), event);
+      yield* invoke(updated, liveStepOf(updated, viewId), event, actor);
     if (event.verb === "unblock")
-      yield* invoke(updated, liveStepOf(updated, event.step.stepDefinitionId), event);
-    yield* tickets.update(updated.ticket, turn.snapshot);
+      yield* invoke(updated, liveStepOf(updated, event.step.stepDefinitionId), event, actor);
+    yield* tickets.update(updated.ticket, actor.snapshot());
     yield* scripts.schedule(updated.ticket.id, updated.version.steps);
     work.ticket = updated.ticket;
     return turn;
@@ -324,21 +374,32 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
     event:
       | (Extract<TicketEvent, { verb: "child" | "spawned" }> & { by: string | null })
       | { verb: "calculated"; step: Step; by: null },
-  ) =>
-    send(work, event).pipe(
+    actor?: TicketActor,
+  ) => {
+    const received = actor?.snapshot();
+    return send(work, event, actor).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
-          if (event.verb === "spawned") return yield* tickets.publishChange(work.ticket.id);
+          if (event.verb === "spawned") return yield* tickets.update(work.ticket, received!);
           yield* Effect.logWarning("Workflow retained the result after a refused transition", {
             error,
           });
           const step =
             event.verb === "child" ? { ...event.step, message: event.message } : event.step;
-          yield* send(work, { verb: "recorded", step, by: event.by });
+          const retry = received ? openTicket(work.version, work.ticket, received) : undefined;
+          yield* send(work, { verb: "recorded", step, by: event.by }, retry);
         }),
       ),
       Effect.asVoid,
     );
+  };
+
+  const receiveProgram = Effect.fnUntraced(function* (work: Work, delivery: Delivery) {
+    if (work.ticket.status.type !== "open") return;
+    const actor = yield* restore(work, delivery.execution.id);
+    const reply = actor.reply(delivery);
+    if (reply) yield* receive(work, { ...reply, by: null }, actor);
+  });
 
   const change = (
     work: Work,
@@ -347,5 +408,5 @@ export const makeTicketExecution = Effect.fnUntraced(function* ({
     verb: "changed" | "assigned" | "confirmed" = "changed",
   ) => send(work, { verb, by, step });
 
-  return { send, change, receive, requestAutomation, isStepMember };
+  return { send, change, receive, receiveProgram, requestAutomation, isStepMember };
 });

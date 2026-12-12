@@ -120,6 +120,7 @@ it("replays the recorded review visit with completed and blocked regions intact"
     assignee: null,
     status: { type: "completed", at } as const,
     values: { verdict: id },
+    programCalls: { followup: `live-${id}` },
   });
   const ticket: Ticket = {
     id: "ticket",
@@ -147,7 +148,10 @@ it("replays the recorded review visit with completed and blocked regions intact"
     replay.steps.map((step) => step.id),
     ["parent", "passed", "approver", "recorded"],
   );
-  assert.deepEqual(replay.steps[1], ticket.steps[1]);
+  assert.deepEqual(replay.steps[1]!.values, ticket.steps[1]!.values);
+  assert.deepEqual(replay.steps[1]!.status, ticket.steps[1]!.status);
+  assert.isTrue(replay.steps.every((step) => step.programCalls === undefined));
+  assert.equal(ticket.steps[1]!.programCalls?.["followup"], "live-passed");
   assert.deepEqual(replay.steps[2]!.status, blocked);
   assert.deepEqual(replay.steps[3]!.status, working);
   assert.deepEqual(replay.steps[3]!.values, {});

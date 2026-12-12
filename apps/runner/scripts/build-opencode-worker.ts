@@ -39,7 +39,8 @@ const trimCatalog = (file: string) => {
   const start = source.indexOf(CATALOG);
   if (start < 0) return;
   let end = start + CATALOG.length;
-  while (source[end] !== "`") end += source[end] === "\\" ? 2 : 1;
+  while (end < source.length && source[end] !== "`") end += source[end] === "\\" ? 2 : 1;
+  if (end >= source.length) throw new Error("OpenCode's model catalog is unterminated.");
   const literal = source.slice(start + CATALOG.length - 1, end + 1);
   // A template literal without substitutions: its value is the catalog's JSON.
   if (/(^|[^\\])\$\{/u.test(literal)) throw new Error("OpenCode's model catalog changed form.");

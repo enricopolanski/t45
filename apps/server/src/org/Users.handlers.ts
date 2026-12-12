@@ -2,7 +2,6 @@ import { Authorization } from "@t45/contracts/auth/Authorization";
 import { Users } from "@t45/contracts/resources/Users";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
-import * as SqlClient from "effect/sql/SqlClient";
 
 import { CurrentUser } from "../auth/Authorization.ts";
 import { avatarUpload } from "./avatars.ts";
@@ -15,7 +14,6 @@ export const layer = Users.middleware(Authorization).toLayer(
     const service = yield* UserService;
     const users = yield* UserRepository;
     const workflows = yield* WorkflowService;
-    const sql = yield* SqlClient.SqlClient;
 
     const ownUser = Effect.gen(function* () {
       const { id: userId } = yield* CurrentUser;
@@ -36,18 +34,11 @@ export const layer = Users.middleware(Authorization).toLayer(
           const { id: userId } = yield* CurrentUser;
           yield* users.setLocale(userId, locale);
         }),
-      "users.approve": (request) => service.approve(request),
-      "users.decline": (request) => service.decline(request),
-      "users.changeRole": (request) => service.changeRole(request),
-      // Workflows can refuse the deactivation, which rolls it back; the member's revoked sessions
-      // are announced only once it all commits.
-      "users.deactivate": (request) =>
-        service.deactivate(request).pipe(
-          Effect.tap(() => workflows.memberDeactivated(request.userId)),
-          sql.withTransaction,
-          Effect.catchTags({ SqlError: Effect.die }),
-        ),
-      "users.reactivate": (request) => service.reactivate(request),
+      "users.approve": service.approve,
+      "users.decline": service.decline,
+      "users.changeRole": service.changeRole,
+      "users.deactivate": (request) => service.deactivate(request, workflows.memberDeactivated),
+      "users.reactivate": service.reactivate,
       "users.signOutElsewhere": () =>
         Effect.gen(function* () {
           const { id: userId, sessionId } = yield* CurrentUser;

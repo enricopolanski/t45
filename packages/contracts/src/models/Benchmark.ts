@@ -2,6 +2,7 @@ import { Session } from "@opencode/schema/session";
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { AttachmentId, ChatContextId } from "./Attachment.ts";
 import { AutomationId, Handoff } from "./Automation.ts";
@@ -259,6 +260,12 @@ export const BenchmarkCase = Schema.Struct({
 });
 export type BenchmarkCase = typeof BenchmarkCase.Type;
 
+/** An isolated replay keeps visit history, but no addresses into the source program runtime. */
+export const isolateReplayTicket = (ticket: Ticket): Ticket => ({
+  ...ticket,
+  steps: ticket.steps.map((step) => Struct.omit(step, ["programCalls"])),
+});
+
 /** Enters the recorded step anew in the isolated ticket. IDs remain stable for prompts and checks. */
 export function createReplayTicket(
   ticket: Ticket,
@@ -310,7 +317,7 @@ export function createReplayTicket(
       }),
     );
   }
-  return { ...ticket, status: { type: "open" }, steps } satisfies Ticket;
+  return isolateReplayTicket({ ...ticket, status: { type: "open" }, steps });
 }
 
 export function getReplayRecordKeys(ticket: Ticket, version: WorkflowVersion) {

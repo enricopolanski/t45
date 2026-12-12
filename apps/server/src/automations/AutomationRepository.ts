@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as SqlClient from "effect/sql/SqlClient";
+import { transactionFor } from "../persistence/Transaction.ts";
 
 import * as ReadCache from "../persistence/ReadCache.ts";
 
@@ -97,45 +98,33 @@ const make = Effect.gen(function* () {
     id: AutomationId,
     run: (current: Automation) => Effect.Effect<A, E, R>,
   ) =>
-    sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const [current] = yield* sql`SELECT ${columns} FROM automations
+    transactionFor(sql)(
+      Effect.gen(function* () {
+        const [current] = yield* sql`SELECT ${columns} FROM automations
         WHERE id = ${id} AND is_archived = 0 FOR UPDATE`.pipe(
-            Effect.flatMap(decodeAutomations),
-            Effect.orDie,
-          );
-          return current === undefined ? null : yield* run(current);
-        }),
-      )
-      .pipe(Effect.catchTags({ SqlError: Effect.die }));
+          Effect.flatMap(decodeAutomations),
+          Effect.orDie,
+        );
+        return current === undefined ? null : yield* run(current);
+      }),
+    );
 
   return {
     list: live,
     get,
     /** Includes archived automations so earlier activity can still name them. */
-    listByIds: (ids: ReadonlyArray<AutomationId>) =>
-      ids.length === 0
+    listByIds: (ids: ReadonlySet<AutomationId>) =>
+      ids.size === 0
         ? Effect.succeed([])
-        : all.pipe(Effect.map((automations) => automations.filter((a) => ids.includes(a.id)))),
-    /** The non-archived subset of `ids`. */
-    listLiveIds: (ids: ReadonlyArray<AutomationId>) =>
-      ids.length === 0
-        ? Effect.succeed([] as ReadonlyArray<AutomationId>)
-        : live.pipe(
-            Effect.map((automations) =>
-              automations.flatMap((a) => (ids.includes(a.id) ? [a.id] : [])),
-            ),
-          ),
+        : all.pipe(Effect.map((automations) => automations.filter((a) => ids.has(a.id)))),
     /** The agent's automations, without the archived ones. */
     listForAgent: (agentId: string) =>
       live.pipe(Effect.map((automations) => automations.filter((a) => a.agentId === agentId))),
     save,
-    /** The automations whose schedule is due by `now`. */
+    /** The scheduler loads each current definition under its row lock. */
     listDue: (now: DateTime.Utc) =>
-      sql`SELECT ${columns} FROM automations
+      sql<{ readonly id: AutomationId }>`SELECT id FROM automations
           WHERE is_archived = 0 AND schedule_authority IS NOT NULL AND next_run_at <= ${DateTime.formatIso(now)}`.pipe(
-        Effect.flatMap(decodeAutomations),
         Effect.orDie,
       ),
     /** When the earliest schedule runs next, if any does. */

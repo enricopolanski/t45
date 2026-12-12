@@ -1,24 +1,20 @@
 import {
   AccessDenied,
   AdminOnly as AdminOnlyMiddleware,
-  type AuthSessionId,
   Authorization as AuthorizationMiddleware,
   CurrentActor,
 } from "@t45/contracts/auth/Authorization";
 import { benchmarking } from "@t45/capabilities/benchmarking";
 import { automationRunning } from "@t45/capabilities/automation-running";
 import { hasCapability, isPerson } from "@t45/contracts/models/Participant";
-import type { Role } from "@t45/contracts/models/User";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
-import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Cookies from "effect/http/Cookies";
-import * as Headers from "effect/http/Headers";
+import type * as Headers from "effect/http/Headers";
 import { RpcSchema } from "effect/rpc";
 
 import { CommandLogRepository, performedBy } from "../persistence/CommandLogRepository.ts";
@@ -90,58 +86,18 @@ export const Authorization = {
       const sessions = yield* UserService;
       const log = yield* CommandLogRepository;
       const bearerActor = yield* makeBearerActor;
-      const SESSION_CACHE_TTL_MS = 10_000;
-      const sessionCache = new Map<
-        string,
-        {
-          readonly actor: {
-            readonly id: string;
-            readonly role: Role;
-            readonly sessionId: AuthSessionId;
-          };
-          readonly expiresAt: number;
-        }
-      >();
-      const revokedSubscription = yield* sessions.subscribeRevocations;
-      yield* PubSub.take(revokedSubscription).pipe(
-        Effect.tap((revokedId) =>
-          Effect.sync(() => {
-            for (const [token, entry] of sessionCache) {
-              if (entry.actor.sessionId === revokedId) sessionCache.delete(token);
-            }
-          }),
-        ),
-        Effect.forever,
-        Effect.forkScoped,
-      );
-      const authenticate = (headers: Headers.Headers) =>
-        Effect.gen(function* () {
-          const startedAt = performance.now();
-          // TODO: Why is this defaulted to an empty string?
-          const cookie = Option.getOrElse(Headers.get(headers, "cookie"), () => "");
-          const token = Cookies.parseHeader(cookie)[SESSION_COOKIE_NAME];
-          if (token === undefined) return yield* denied;
-          const now = yield* Clock.currentTimeMillis;
-          const cached = sessionCache.get(token);
-          if (cached !== undefined && cached.expiresAt > now) {
-            return { actor: cached.actor, cached: true, authMs: performance.now() - startedAt };
-          }
-          const session = yield* sessions.authenticate(token).pipe(
-            Effect.catchTags({
-              SessionInvalidError: () => denied,
-            }),
-          );
-          if (session.state !== "active") return yield* denied;
-          const actor = { id: session.userId, role: session.role, sessionId: session.sessionId };
-          sessionCache.set(token, {
-            actor,
-            expiresAt: Math.min(
-              now + SESSION_CACHE_TTL_MS,
-              DateTime.toEpochMillis(session.expiresAt),
-            ),
-          });
-          return { actor, cached: false, authMs: performance.now() - startedAt };
-        });
+      const authenticate = Effect.fnUntraced(function* (headers: Headers.Headers) {
+        const startedAt = performance.now();
+        const token = headers.cookie && Cookies.parseHeader(headers.cookie)[SESSION_COOKIE_NAME];
+        if (!token) return yield* denied;
+        // A revocation may have committed on another host. Read the current grant for each RPC.
+        const session = yield* sessions
+          .authenticate(token)
+          .pipe(Effect.catchTags({ SessionInvalidError: () => denied }));
+        if (session.state !== "active") return yield* denied;
+        yield* Effect.annotateCurrentSpan("perf.auth_ms", performance.now() - startedAt);
+        return { id: session.userId, role: session.role, sessionId: session.sessionId };
+      });
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
         if (headers.authorization !== undefined) {
           if (RpcSchema.isStreamSchema(rpc.successSchema)) return Effect.fail(denied);
@@ -170,13 +126,7 @@ export const Authorization = {
               // Held streams keep their initial authorization; subscribe before authenticating
               // so a concurrent revocation cannot be missed.
               const revoked = yield* sessions.subscribeRevocations;
-              const { actor: currentUser } = yield* authenticate(headers).pipe(
-                Effect.tap(({ cached, authMs }) =>
-                  Effect.all([
-                    PerfTrace.annotate("perf.auth_ms", authMs),
-                    PerfTrace.annotate("perf.auth_cached", cached),
-                  ]),
-                ),
+              const currentUser = yield* authenticate(headers).pipe(
                 Effect.withSpan(`rpc.${rpc._tag}.auth`),
               );
               const revocation = PubSub.take(revoked).pipe(
@@ -189,9 +139,7 @@ export const Authorization = {
               );
             })
           : Effect.gen(function* () {
-              const { actor: currentUser, cached, authMs } = yield* authenticate(headers);
-              yield* PerfTrace.annotate("perf.auth_ms", authMs);
-              yield* PerfTrace.annotate("perf.auth_cached", cached);
+              const currentUser = yield* authenticate(headers);
               const result = yield* effect.pipe(Effect.provideService(CurrentActor, currentUser));
               yield* PerfTrace.annotatePayloadSize(result);
               return result;

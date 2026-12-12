@@ -19,6 +19,9 @@ const findProvider = (model: string) => {
   return PROVIDERS[provider];
 };
 
+export const OPENCODE_PORT = 4096;
+export const OPENCODE_COMMAND = `cd /work && exec opencode serve --hostname 0.0.0.0 --port ${OPENCODE_PORT} >/tmp/opencode-serve.log 2>&1`;
+
 /** T45's MCP programs read the tool token from it; inside the VM it holds a placeholder. */
 export const TOOL_TOKEN_ENV = "T45_TOOL_TOKEN";
 

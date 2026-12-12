@@ -11,7 +11,14 @@ import { inJsonList } from "../persistence/JsonList.ts";
 const decodeCapabilities = Schema.decodeUnknownEffect(
   Schema.Array(Schema.fromJsonString(Capability)),
 );
-const decodeRequiredContext = Schema.decodeUnknownEffect(Schema.Array(Schema.String));
+const decodeContexts = Schema.decodeUnknownEffect(
+  Schema.Array(
+    Schema.Struct({
+      agentId: Schema.String,
+      contexts: Schema.Array(Schema.Array(Schema.String)),
+    }),
+  ),
+);
 const encodeCapability = Schema.encodeEffect(Schema.fromJsonString(Capability));
 
 export class CapabilityRepository extends Context.Service<
@@ -56,29 +63,17 @@ export const layer = Layer.effect(
       listRequiredContextsForAgents: (agentIds) =>
         agentIds.length === 0
           ? Effect.succeed(new Map())
-          : sql<{ readonly agentId: string; readonly requiredContext: unknown }>`
-              SELECT ac.agent_id AS "agentId",
-                     COALESCE(c.definition::jsonb -> 'requiredContext', '[]'::jsonb) AS "requiredContext"
+          : sql`SELECT ac.agent_id AS "agentId",
+                     jsonb_agg(COALESCE(c.definition::jsonb -> 'requiredContext', '[]'::jsonb)
+                       ORDER BY c.id) AS contexts
               FROM agent_capabilities ac
               JOIN capabilities c ON c.id = ac.capability_id
               WHERE ${inJsonList(sql, "ac.agent_id", agentIds)}
-              ORDER BY ac.agent_id, c.id`.pipe(
-              Effect.flatMap((rows) =>
-                Effect.forEach(rows, (row) =>
-                  decodeRequiredContext(row.requiredContext).pipe(
-                    Effect.map((requiredContext) => [row.agentId, requiredContext] as const),
-                  ),
-                ),
+              GROUP BY ac.agent_id ORDER BY ac.agent_id`.pipe(
+              Effect.flatMap(decodeContexts),
+              Effect.map(
+                (rows) => new Map(rows.map(({ agentId, contexts }) => [agentId, contexts])),
               ),
-              Effect.map((entries) => {
-                const byAgent = new Map<string, Array<ReadonlyArray<string>>>();
-                for (const [agentId, requiredContext] of entries) {
-                  const list = byAgent.get(agentId);
-                  if (list === undefined) byAgent.set(agentId, [requiredContext]);
-                  else list.push(requiredContext);
-                }
-                return byAgent as ReadonlyMap<string, ReadonlyArray<ReadonlyArray<string>>>;
-              }),
               Effect.orDie,
             ),
       save,

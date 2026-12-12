@@ -1,12 +1,15 @@
 import { Agent, Refused } from "@t45/contracts/models/Agent";
 import { AgentSummary } from "@t45/contracts/resources/Agents";
+import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
+import { transactionFor } from "../persistence/Transaction.ts";
 
+import { jsonList } from "../persistence/JsonList.ts";
 import * as ReadCache from "../persistence/ReadCache.ts";
 
 const decodeAgents = Schema.decodeUnknownEffect(Schema.Array(Agent));
@@ -30,11 +33,11 @@ export class AgentRepository extends Context.Service<
     readonly listSummaries: Effect.Effect<ReadonlyArray<AgentSummary>>;
     readonly get: (id: string) => Effect.Effect<Agent | null>;
     readonly save: (agent: Agent) => Effect.Effect<void, Refused>;
-    /** Reads the agent and writes its change in one transaction; null when there is none. */
-    readonly modify: (
+    /** Locks the agent before reading its setup and applying a change. */
+    readonly modify: <E, R>(
       id: string,
-      change: (current: Agent) => Effect.Effect<Agent, Refused>,
-    ) => Effect.Effect<Agent | null, Refused>;
+      change: (current: Agent) => Effect.Effect<Agent, E, R>,
+    ) => Effect.Effect<Agent, NotFound | Refused | E, R>;
   }
 >()("t45/agents/AgentRepository") {}
 
@@ -97,15 +100,16 @@ export const layer = Layer.effect(
             is_containerless = excluded.is_containerless, is_published = excluded.is_published,
             status = excluded.status, role = excluded.role, updated_at = excluded.updated_at`;
         yield* sql`DELETE FROM agent_skills WHERE agent_id = ${agent.id}`;
-        for (const skillId of new Set(agent.skills)) {
-          yield* sql`INSERT INTO agent_skills (agent_id, skill_id) VALUES (${agent.id}, ${skillId})`;
-        }
+        if (agent.skills.length)
+          yield* sql`INSERT INTO agent_skills (agent_id, skill_id)
+            SELECT ${agent.id}, value FROM jsonb_array_elements_text(${jsonList([...new Set(agent.skills)])}::jsonb)`;
         yield* sql`DELETE FROM agent_capabilities WHERE agent_id = ${agent.id}`;
-        for (const capabilityId of new Set(agent.capabilities)) {
+        if (agent.capabilities.length)
           yield* sql`INSERT INTO agent_capabilities (agent_id, capability_id)
-            VALUES (${agent.id}, ${capabilityId})`;
-        }
-      }).pipe(byId.writing, sql.withTransaction, Effect.catchTags({ SqlError: Effect.die }));
+            SELECT ${agent.id}, value FROM jsonb_array_elements_text(${jsonList([...new Set(agent.capabilities)])}::jsonb)`;
+      }).pipe(byId.writing);
+
+    const transaction = transactionFor(sql);
 
     return AgentRepository.of({
       list: read(sql`1 = 1`),
@@ -125,15 +129,17 @@ export const layer = Layer.effect(
       ),
       get: (agentId) =>
         byId.get(agentId, read(sql`id = ${agentId}`).pipe(Effect.map(([agent]) => agent ?? null))),
-      save,
+      save: (agent) => transaction(save(agent)),
       modify: (id, change) =>
         Effect.gen(function* () {
+          // Read the joins after acquiring the lock, so they see a concurrent edit that just committed.
+          yield* sql`SELECT id FROM agents WHERE id = ${id} FOR UPDATE`;
           const [current] = yield* read(sql`id = ${id}`);
-          if (current === undefined) return null;
+          if (current === undefined) return yield* new NotFound();
           const agent = yield* change(current);
-          yield* save(agent);
+          if (agent !== current) yield* save(agent);
           return agent;
-        }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: Effect.die })),
+        }).pipe(transaction),
     });
   }),
 );
