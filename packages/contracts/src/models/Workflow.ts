@@ -1,5 +1,4 @@
 import * as Schema from "effect/Schema";
-import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Struct from "effect/Struct";
@@ -1246,23 +1245,6 @@ export const stepsAssignedUnder = (ticket: Ticket, stepDefinitionId: string, use
 export const putTicketStep = (ticket: Ticket, step: Step): Ticket => {
   const index = ticket.steps.findIndex((candidate) => candidate.id === step.id);
   return { ...ticket, steps: index < 0 ? [...ticket.steps, step] : ticket.steps.with(index, step) };
-};
-
-/** Completing a child leaves its parent active; completing a root advances or finishes the ticket. */
-export const completeTicketStep = (
-  ticket: Ticket,
-  definitions: ReadonlyArray<StepDefinition>,
-  step: Step,
-  at: DateTime.Utc,
-) => {
-  const completed = putTicketStep(ticket, { ...step, status: { type: "completed", at } });
-  if (step.parentStepId !== null) return { ticket: completed, next: null };
-  const index = definitions.findIndex((definition) => definition.id === step.stepDefinitionId);
-  const next = index < 0 ? null : (definitions[index + 1] ?? null);
-  return {
-    ticket: next === null ? { ...completed, status: { type: "done" as const } } : completed,
-    next,
-  };
 };
 
 /**

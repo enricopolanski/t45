@@ -20,8 +20,6 @@ import {
   isLayoutChangeOnly,
   mentions,
   setLayouts,
-  completeTicketStep,
-  currentStep,
   hasValidInputs,
   occupiedStep,
   stepInputFields,
@@ -39,7 +37,6 @@ import {
   getComparisonRefusal,
   reviewEntryValues,
   withEditedStepValues,
-  putTicketStep,
   stepCompletionRefusal,
   stepEntryRefusal,
   withOpenCandidates,
@@ -285,36 +282,6 @@ describe("provided inputs", () => {
     };
     assert.equal(at(withDocuments), null);
     assert.equal(at({ [notes.id]: "Some notes" }), "step_incomplete");
-  });
-});
-
-describe("ticket progression", () => {
-  it("completing a child leaves its parent active; the last root finishes the ticket", () => {
-    const childDefinition = definition("child01");
-    const child = {
-      ...step,
-      id: "childstep01",
-      stepDefinitionId: childDefinition.id,
-      parentStepId: step.id,
-    };
-    const withChild = putTicketStep(ticket, child);
-    const completedChild = completeTicketStep(withChild, [root], child, at);
-    assert.equal(currentStep(completedChild.ticket)?.id, step.id);
-    assert.equal(completedChild.ticket.status.type, "open");
-    assert.equal(completedChild.next, null);
-    const completedRoot = completeTicketStep(completedChild.ticket, [root], step, at);
-    assert.equal(completedRoot.ticket.status.type, "done");
-    assert.equal(currentStep(completedRoot.ticket), null);
-  });
-
-  it("completing a root leaves the ticket open for the next root", () => {
-    const next = definition("next001");
-    const result = completeTicketStep(ticket, [root, next], step, at);
-    assert.equal(result.ticket.status.type, "open");
-    assert.equal(result.ticket.steps[0]?.status.type, "completed");
-    assert.equal(result.next?.id, next.id);
-    const entered = { ...step, id: "nextstep01", stepDefinitionId: next.id };
-    assert.equal(currentStep(putTicketStep(result.ticket, entered)), entered);
   });
 });
 
