@@ -3,22 +3,21 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 /**
- * What happens to a chat or benchmark run that was running when its instance stopped: the instance
- * starts again, then continues it or settles it as interrupted.
+ * The instance host schedules wakeups and determines whether a benchmark can resume.
+ * Chat recovery is independent of the host.
  */
 export class Restarts extends Context.Service<
   Restarts,
   {
     /** Makes sure the instance starts again, should it stop while a chat runs. */
     readonly whileRunning: Effect.Effect<void>;
-    /** Whether a chat or benchmark run found running at start runs again, or ends as interrupted. */
+    /** Whether to continue a benchmark after a restart. */
     readonly continuesRunning: boolean;
   }
 >()("t45/chats/Restarts") {}
 
 /**
- * Whoever runs a Node server starts it again: a chat continues from its saved disk, a benchmark
- * run with the attempts it has not recorded.
+ * Whoever runs a Node server starts it again. A benchmark can run any unrecorded attempts.
  */
 export const layerNode = Layer.succeed(Restarts, {
   whileRunning: Effect.void,

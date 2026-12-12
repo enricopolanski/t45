@@ -1,7 +1,12 @@
+import { replaySnapshot } from "@t45/contracts/models/WorkflowChart";
 import type { SessionMessage } from "@opencode/schema/session-message";
 import { isBrowserCapability, replayBrowser } from "@t45/capabilities/browser-replay";
 import { parseModelReference } from "@t45/contracts/models/Agent";
-import { AutomationId, formatHandoff } from "@t45/contracts/models/Automation";
+import {
+  AutomationId,
+  automationParticipantId,
+  formatHandoff,
+} from "@t45/contracts/models/Automation";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import type { ChatAttachment } from "@t45/contracts/models/Attachment";
 import {
@@ -139,13 +144,16 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
     yield* (yield* AgentRepository).save({
       ...agent,
       creatorUserId: null,
-      ...(automation === undefined ? {} : { isPublished: true }),
+      isPublished: true,
     });
 
   const state = example.state;
   let workflow = state?.workflow;
   if (workflow !== undefined) {
-    const ticket = createReplayTicket(workflow.ticket, workflow.version, workflow.stepId);
+    const ticket =
+      workflow.execution === undefined
+        ? createReplayTicket(workflow.ticket, workflow.version, workflow.stepId)
+        : workflow.ticket;
     const target = ticket === null ? null : stepInTicket(ticket, workflow.stepId);
     if (ticket === null || target === null)
       return yield* Effect.die(new Error("The benchmark step could not be created."));
@@ -171,8 +179,26 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
       return yield* Effect.die(new Error("An automation runs only on a recorded step."));
     // It runs only when started on the step, as a person starts it.
     yield* (yield* AutomationRepository).save({
-      ...Struct.omit(automation.automation, ["schedule", "nextRunAt", "webhookToken"]),
+      ...Struct.omit(automation.automation, [
+        "schedule",
+        "scheduleAuthority",
+        "nextRunAt",
+        "webhookToken",
+      ]),
       isArchived: false,
+    });
+  } else if ("configuration" in job) {
+    // A standalone agent replay uses a local automation with the recorded step's identity.
+    const now = yield* DateTime.now;
+    yield* (yield* AutomationRepository).save({
+      id: workflow?.automationId ?? BENCHMARK_AUTOMATION,
+      title: example.title,
+      prompt: example.input || example.title,
+      agentId: job.configuration.agent.id,
+      isArchived: false,
+      isStartableByAgents: false,
+      createdAt: now,
+      updatedAt: now,
     });
   }
   const collections = yield* CollectionRepository;
@@ -194,8 +220,15 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
     )
       yield* records.save(record);
 
-  if (workflow !== undefined) {
-    const users = yield* UserRepository;
+  const users = yield* UserRepository;
+  if (workflow === undefined) {
+    yield* users.register({
+      id: BENCHMARK_USER,
+      email: `${BENCHMARK_USER}@benchmark.invalid`,
+      displayName: BENCHMARK_USER,
+      createdAt: yield* DateTime.now,
+    });
+  } else {
     const actors = new Set([
       ...(automation === undefined ? [] : [BENCHMARK_USER]),
       workflow.workflow.creatorUserId,
@@ -224,8 +257,13 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
       if (!agentIds.has(userId))
         yield* projects.members.add({ projectId: workflow.project.id, stepId, userId });
     const target = stepInTicket(workflow.ticket, workflow.stepId);
-    // Whoever starts the automation must see its step, as each phase agent must.
-    const members = automation === undefined ? agentIds : [...agentIds, BENCHMARK_USER];
+    // Give each candidate access to this one view in the disposable project.
+    const members = new Set(agentIds);
+    if (automation) {
+      members.add(BENCHMARK_USER);
+      if (automation.automation.requiresMembership)
+        members.add(automationParticipantId(automation.automation.id));
+    }
     if (target !== null)
       for (const userId of members)
         yield* projects.members.add({
@@ -233,14 +271,13 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
           stepId: topLevelStep(workflow.ticket, target).stepDefinitionId,
           userId,
         });
-    yield* (yield* TicketRepository).insert(workflow.ticket);
   }
 
   const attachments = yield* AttachmentRepository;
   const tickets = yield* TicketRepository;
   let ticket = workflow?.ticket;
   let text = example.input;
-  let handoff = example.handoff;
+  const handoff = example.handoff && { ...example.handoff };
   const files: Array<ChatAttachment> = [];
   for (const { upload, bytes, sourceId, contextId, step: location, stepOnly } of example.files ??
     []) {
@@ -276,12 +313,12 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
     // The recorded documents get new IDs here, so the text naming them follows, the handoff too.
     if (sourceId !== undefined) {
       text = text.replaceAll(sourceId, file.id);
-      if (handoff !== undefined)
-        handoff = { ...handoff, answer: handoff.answer.replaceAll(sourceId, file.id) };
+      if (handoff) handoff.answer = handoff.answer.replaceAll(sourceId, file.id);
     }
     if (!stepOnly) files.push({ ...upload, id: file.id, name: file.name, contextId });
   }
-  if (ticket !== undefined && ticket !== workflow?.ticket) yield* tickets.update(ticket);
+  if (ticket !== undefined && workflow !== undefined)
+    yield* tickets.insert(ticket, workflow.execution ?? replaySnapshot(workflow.version, ticket));
   return { text, handoff, files, workflow };
 });
 
@@ -587,15 +624,12 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
     },
   );
   const settled = yield* Effect.repeat(
-    repository
-      .get(chatId)
-      .pipe(
-        Effect.flatMap((chat) =>
-          chat?.status === "running"
-            ? Stream.runHead(events).pipe(Effect.as(null))
-            : Effect.succeed(chat),
-        ),
+    repository.get(chatId).pipe(
+      Effect.filterOrElse(
+        (chat) => chat?.status !== "running",
+        () => Stream.runHead(events).pipe(Effect.as(null)),
       ),
+    ),
     { until: (chat) => chat !== null },
   );
   const elapsedMs = (yield* Clock.currentTimeMillis) - start;
@@ -671,18 +705,15 @@ const runAutomation = Effect.fnUntraced(function* (
       measurement: { model: null, cost: 0, elapsedMs: 0, failure: refusal },
       checks: [],
     } satisfies SandboxResult;
-  // A phase's end starts the next in the transaction that ends it, so no gap reads as settled.
+  // A phase appears running until its parent consumes the outcome, including any next phase.
   const reference = { ticketId: workflow.ticket.id, stepId: workflow.stepId };
   const settled = yield* Effect.repeat(
-    repository.origins
-      .listByTrigger(reference)
-      .pipe(
-        Effect.flatMap((runs) =>
-          runs.some(({ status }) => status === "running")
-            ? Stream.runHead(events).pipe(Effect.as(null))
-            : Effect.succeed(runs),
-        ),
+    repository.origins.listByTrigger(reference).pipe(
+      Effect.filterOrElse(
+        (runs) => runs.every(({ status }) => status !== "running"),
+        () => Stream.runHead(events).pipe(Effect.as(null)),
       ),
+    ),
     { until: (runs) => runs !== null },
   );
   const elapsedMs = (yield* Clock.currentTimeMillis) - start;

@@ -73,9 +73,9 @@ const Collections = CollectionService.layer.pipe(Layer.provideMerge(CollectionRe
 export const dependencies = (executionModel?: ExecutionModel) =>
   Layer.effect(UserService, UserService.make).pipe(
     Layer.provide(Authentication.layer),
+    Layer.provideMerge(Schedules.layer),
     Layer.provideMerge(WorkflowService.layer),
     Layer.provideMerge(Collections),
-    Layer.provideMerge(Schedules.layer),
     Layer.provideMerge(BenchmarkRepository.layer),
     Layer.provideMerge(storeWithChats(executionModel)),
   );

@@ -17,8 +17,9 @@ import {
 import { ChatSummary } from "@t45/contracts/resources/Chats";
 import { isSettled } from "@t45/contracts/resources/Runner";
 import type { Agent } from "@t45/contracts/models/Agent";
+import { ReplayPosition } from "@t45/contracts/models/Benchmark";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
-import type { AutomationId } from "@t45/contracts/models/Automation";
+import type { AutomationId, RunQueue } from "@t45/contracts/models/Automation";
 import {
   Chat,
   type ChatId,
@@ -36,6 +37,7 @@ import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { Member } from "./ChatService.ts";
+import * as ExecutionRepository from "./ExecutionRepository.ts";
 import { inputMessageId, isInputMessage, rootSessionId } from "./ChatIds.ts";
 import { inJsonList } from "../persistence/JsonList.ts";
 
@@ -55,6 +57,7 @@ export interface MessageRow {
 }
 
 const decodeOrigin = Schema.decodeUnknownEffect(ChatOrigin);
+const decodePosition = Schema.decodeUnknownEffect(Schema.UndefinedOr(ReplayPosition));
 const decodeTranscriptMessage = Schema.decodeEffect(Schema.fromJsonString(SessionMessage.Info));
 const encodeTrigger = Schema.encodeSync(Schema.fromJsonString(Trigger));
 const AutomatedRow = Schema.Struct({
@@ -119,25 +122,41 @@ const makeOrigins = Effect.gen(function* () {
     sql<{ readonly origin: unknown }>`SELECT jsonb_build_object('chatId', chat_id,
       'kind', CASE WHEN owner_user_id IS NULL THEN 'automation' ELSE 'conversation' END,
       'ownerUserId', owner_user_id, 'projectId', project_id, 'stepId', step_id,
-      'trigger', trigger) AS origin
+      'trigger', trigger - 'position') || CASE WHEN program_ids IS NULL THEN '{}'::jsonb
+        ELSE jsonb_build_object('programIds', program_ids) END AS origin
       FROM chat_origins WHERE ${where}`.pipe(
       Effect.flatMap((rows) => Effect.forEach(rows, (row) => decodeOrigin(row.origin))),
       Effect.orDie,
     );
   const get = (chatId: ChatId) =>
     select(sql`chat_id = ${chatId}`).pipe(Effect.map((rows) => rows[0] ?? null));
+  /** An explicit JSON null is a result too. */
+  const returned = (chatId: ChatId) =>
+    sql<{ readonly result: string | null }>`SELECT result FROM chat_origins
+        WHERE chat_id = ${chatId}`.pipe(
+      Effect.map(([row]): Schema.Json | undefined =>
+        row?.result == null ? undefined : (JSON.parse(row.result) as Schema.Json),
+      ),
+      Effect.orDie,
+    );
+  // A step run remains in progress for joins and benchmarks until its parent consumes its
+  // outcome. Acknowledging the event and starting any next phase share a transaction.
+  const runStatus = `CASE WHEN (o.trigger ->> 'type') = 'step' AND EXISTS (
+    SELECT 1 FROM chat_ends e WHERE e.chat_id = c.id
+  ) THEN 'running' ELSE c.status END`;
   const runColumns = sql.literal(`jsonb_build_object('kind', 'automation', 'chatId', o.chat_id,
-      'trigger', o.trigger) AS origin,
-    c.title AS "title", c.agent_id AS "agentId", c.status AS "chatStatus", c.created_at AS "startedAt",
-    CASE WHEN c.status = 'running' THEN NULL ELSE c.updated_at END AS "endedAt",
+      'trigger', o.trigger - 'position') AS origin,
+    c.title AS "title", c.agent_id AS "agentId", ${runStatus} AS "chatStatus", c.created_at AS "startedAt",
+    CASE WHEN ${runStatus} = 'running' THEN NULL ELSE c.updated_at END AS "endedAt",
     (c.reports -> -1) AS "latestReport"`);
   return {
     get,
     insert: (origin: ChatOrigin) =>
-      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id, trigger)
+      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id, program_ids, trigger)
       VALUES (${origin.chatId}, ${origin.kind === "conversation" ? origin.ownerUserId : null},
         ${origin.kind === "conversation" ? origin.projectId : null},
         ${origin.kind === "conversation" ? origin.stepId : null},
+        ${origin.kind === "conversation" && origin.programIds ? JSON.stringify(origin.programIds) : null}::jsonb,
         ${origin.kind === "automation" ? encodeTrigger(origin.trigger) : null}::jsonb)`.pipe(
         Effect.asVoid,
         Effect.orDie,
@@ -157,12 +176,21 @@ const makeOrigins = Effect.gen(function* () {
     runningStepIds: (ticketId: string) =>
       sql<{ readonly stepId: string }>`SELECT DISTINCT (o.trigger ->> 'stepId') AS "stepId"
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
-        WHERE o.trigger IS NOT NULL AND c.status = 'running'
+        WHERE o.trigger IS NOT NULL AND ${sql.literal(runStatus)} = 'running'
           AND (o.trigger ->> 'ticketId') = ${ticketId}
           AND (o.trigger ->> 'stepId') IS NOT NULL`.pipe(
         Effect.map((rows) => new Set(rows.map((row) => row.stepId))),
         Effect.orDie,
       ),
+    runningForStep: (ticketId: string, stepId: string) =>
+      sql<{ chatId: ChatId; automationId: AutomationId; callHandle: string | null }>`SELECT
+          o.chat_id AS "chatId", o.trigger ->> 'automationId' AS "automationId",
+          o.trigger ->> 'callHandle' AS "callHandle"
+        FROM chat_origins o JOIN chats c ON c.id=o.chat_id
+        WHERE o.trigger ->> 'ticketId' = ${ticketId}
+          AND o.trigger ->> 'stepId' = ${stepId}
+          AND ${sql.literal(runStatus)} = 'running'
+        ORDER BY c.id`.pipe(Effect.orDie),
     /** A step's automation runs, oldest first, with what each used and the report it wrote. */
     listByTrigger: (reference: { readonly ticketId: string; readonly stepId: string }) =>
       sql`SELECT ${runColumns}, ${sql.literal(USAGE)} AS usage,
@@ -196,7 +224,8 @@ const makeOrigins = Effect.gen(function* () {
     isRunningOffSteps: (automationId: string) =>
       sql<{ readonly found: number }>`SELECT 1 AS found
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
-        WHERE o.trigger IS NOT NULL AND c.status = 'running'
+        WHERE o.trigger IS NOT NULL AND (c.status = 'running' OR
+          (o.trigger ->> 'hasNextPhase' = 'true' AND EXISTS (SELECT 1 FROM chat_ends e WHERE e.chat_id = c.id)))
           AND (o.trigger ->> 'type') NOT IN ('step', 'agent')
           AND (o.trigger ->> 'automationId') = ${automationId}
         LIMIT 1`.pipe(
@@ -213,13 +242,35 @@ const makeOrigins = Effect.gen(function* () {
         Effect.orDie,
       ),
     /** The newest run a webhook request started with this reference. */
-    latestByReference: (reference: string) =>
+    latestByReference: (reference: string, automationId?: AutomationId) =>
       sql<{ readonly chatId: ChatId; readonly automationId: AutomationId }>`SELECT
           o.chat_id AS "chatId", (o.trigger ->> 'automationId') AS "automationId"
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
         WHERE (o.trigger ->> 'reference') = ${reference} AND c.deleted_at IS NULL
+          AND (o.trigger ->> 'type') = 'webhook'
+          ${automationId === undefined ? sql`` : sql`AND (o.trigger ->> 'automationId') = ${automationId}`}
         ORDER BY c.created_at DESC, c.id DESC LIMIT 1`.pipe(
         Effect.map((rows) => rows[0] ?? null),
+        Effect.orDie,
+      ),
+    /** Keep the initial position beside the trigger, privately. Recording on dispatch sees
+     * the committed ticket even for an automation started by entry into a new view. */
+    recordPosition: (chatId: ChatId, ticketId: string) =>
+      sql`UPDATE chat_origins o SET trigger = o.trigger || jsonb_build_object('position',
+          jsonb_build_object('execution', t.execution,
+            'stepCount', jsonb_array_length(t.steps::jsonb),
+            'active', (SELECT jsonb_object_agg(s ->> 'id', s -> 'status')
+              FROM jsonb_array_elements(t.steps::jsonb) AS s
+              WHERE s -> 'status' ->> 'type' IN ('working', 'blocked'))))
+        FROM tickets t WHERE t.id = ${ticketId} AND o.chat_id = ${chatId}
+          AND NOT (o.trigger ? 'position') AND t.status::jsonb ->> 'type' = 'open'`.pipe(
+        Effect.asVoid,
+        Effect.orDie,
+      ),
+    replayPosition: (chatId: ChatId) =>
+      sql<{ position: unknown }>`SELECT trigger -> 'position' AS position FROM chat_origins
+        WHERE chat_id = ${chatId} AND trigger ? 'position'`.pipe(
+        Effect.flatMap(([row]) => decodePosition(row?.position)),
         Effect.orDie,
       ),
     /** Keeps the result a run returned, replacing the one it returned before. */
@@ -228,15 +279,8 @@ const makeOrigins = Effect.gen(function* () {
         Effect.asVoid,
         Effect.orDie,
       ),
-    /** The result a run returned, if any. */
-    result: (chatId: ChatId) =>
-      sql<{ readonly result: string | null }>`SELECT result FROM chat_origins
-        WHERE chat_id = ${chatId}`.pipe(
-        Effect.map(([row]): Schema.Json | null =>
-          row?.result == null ? null : (JSON.parse(row.result) as Schema.Json),
-        ),
-        Effect.orDie,
-      ),
+    returned,
+    result: (chatId: ChatId) => returned(chatId).pipe(Effect.map((value) => value ?? null)),
     /** Every automation run, on a step or not, newest first. */
     listAutomated: sql`SELECT ${runColumns}
         FROM chat_origins o JOIN chats c ON c.id = o.chat_id
@@ -284,6 +328,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
   const origins = yield* makeOrigins;
+  const executions = yield* ExecutionRepository.make;
   const chatColumns = sql.literal(CHAT_COLUMNS);
   const inputColumns = sql.literal(INPUT_COLUMNS);
   const messageColumns = sql.literal(MESSAGE_COLUMNS);
@@ -306,14 +351,16 @@ const make = Effect.gen(function* () {
           AND (${savedOnly ? 1 : 0} = 0 OR message.committed = 1)
       ) ORDER BY input.ordinal`.pipe(Effect.orDie, Effect.flatMap(inputsOf));
 
-  const get = (chatId: ChatId) =>
-    sql`SELECT ${chatColumns} FROM chats WHERE id = ${chatId} AND deleted_at IS NULL`.pipe(
+  const get = (chatId: ChatId, lock = false) =>
+    sql`SELECT ${chatColumns} FROM chats WHERE id = ${chatId} AND deleted_at IS NULL
+      ${lock ? sql`FOR UPDATE` : sql``}`.pipe(
       Effect.flatMap(([row]) => (row === undefined ? Effect.succeed(null) : decodeChat(row))),
       Effect.orDie,
     );
 
   return {
-    get,
+    get: (chatId: ChatId) => get(chatId),
+    getForUpdate: (chatId: ChatId) => get(chatId, true),
     appendReport: (chatId: ChatId, report: Report) =>
       sql`UPDATE chats SET reports = COALESCE(reports, '[]'::jsonb) || jsonb_build_array(${encodeReport(report)}::jsonb)
         WHERE id = ${chatId} AND status = 'running' AND deleted_at IS NULL
@@ -322,6 +369,7 @@ const make = Effect.gen(function* () {
         Effect.orDie,
       ),
     origins,
+    executions,
     measurement: (chatId: ChatId) =>
       sql<{ readonly cost: number }>`SELECT COALESCE(SUM(m.cost), 0) AS cost
         FROM chat_messages m WHERE m.chat_id = ${chatId}`.pipe(
@@ -369,23 +417,36 @@ const make = Effect.gen(function* () {
         Effect.asVoid,
         Effect.orDie,
       ),
-    /** An input owes the chat an execution. */
-    markRunning: (chatId: ChatId, at: string) =>
-      sql`UPDATE chats SET status = 'running', updated_at = ${at}
-        WHERE id = ${chatId}`.pipe(Effect.asVoid, Effect.orDie),
+    /** A post either queues an execution or joins one already in progress. */
+    markRunning: (chatId: ChatId, at: string, queue?: RunQueue) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`UPDATE chats SET status = 'running', updated_at = ${at}
+          WHERE id = ${chatId}`;
+            return yield* executions.enqueue(chatId, queue);
+          }),
+        )
+        .pipe(Effect.orDie),
     /**
      * Moves a chat whose execution is owed to `status`, and its latest activity to `at` when
      * given; false when nothing changed, as for a chat a stop already ended.
      */
     setStatus: (chatId: ChatId, status: Exclude<ChatStatus, "running"> | null, at: string | null) =>
-      sql<{ readonly id: string }>`UPDATE chats SET status = ${status},
-          updated_at = COALESCE(${at}, updated_at)
-        WHERE id = ${chatId} AND status = 'running'
-        RETURNING id`.pipe(
-        Effect.map((rows) => rows.length > 0),
-        Effect.orDie,
-      ),
-    /** The chats whose execution is owed, which a server start runs again. */
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql`UPDATE chats SET status = ${status},
+            updated_at = COALESCE(${at}, updated_at)
+          WHERE id = ${chatId} AND status = 'running'
+          RETURNING id`;
+            if (rows.length === 0) return false;
+            yield* executions.remove(chatId);
+            return true;
+          }),
+        )
+        .pipe(Effect.orDie),
+    /** All chats waiting for a runner or using one. */
     owed: sql<{ readonly id: ChatId }>`SELECT id FROM chats
         WHERE deleted_at IS NULL AND status = 'running' ORDER BY id`.pipe(
       Effect.map((rows) => rows.map((row) => row.id)),

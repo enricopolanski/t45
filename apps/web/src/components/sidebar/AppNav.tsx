@@ -34,7 +34,7 @@ export type NavLink = {
   /** Pages listed below it, always shown. */
   readonly children?: ReadonlyArray<{
     readonly label: Message;
-    readonly to: "/settings/automations/runs";
+    readonly to: "/settings/automations/runs" | "/settings/automations/programs";
   }>;
 };
 

@@ -1,3 +1,4 @@
+import type { CurrentActor } from "@t45/contracts/auth/Authorization";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -12,6 +13,8 @@ export interface CommandLogEntry {
   readonly command: string;
   /** The actor who ran the command. */
   readonly actorId: string | null;
+  /** On delegated calls, the initiating person, if there is one. */
+  readonly initiatorId?: string | null;
   readonly chatId: ChatId | null;
   readonly workflowId?: string | undefined;
   readonly projectId?: string | undefined;
@@ -21,6 +24,25 @@ export interface CommandLogEntry {
   readonly details: Readonly<Record<string, unknown>>;
   readonly createdAt: DateTime.Utc;
 }
+
+/** Preserve every delegator, including programs between the initiator and the performer. */
+export const performedBy = (
+  actor: Pick<CurrentActor["Service"], "id" | "authority" | "chatId">,
+  details: CommandLogEntry["details"] = {},
+) => ({
+  actorId: actor.id,
+  chatId: actor.chatId ?? null,
+  ...(actor.authority?.at(-1)?.kind === "agent"
+    ? { initiatorId: actor.authority.find(({ kind }) => kind === "user")?.id ?? null }
+    : {}),
+  details:
+    actor.authority === undefined
+      ? details
+      : {
+          ...details,
+          authorityIds: actor.authority.map(({ id }) => id),
+        },
+});
 
 const decodeDetails = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -33,7 +55,8 @@ const make = Effect.gen(function* () {
     append: (entry: CommandLogEntry) =>
       sql`INSERT INTO command_log (command, user_id, agent_id, chat_id, workflow_id, project_id,
             ticket_id, step_id, details, created_at)
-          VALUES (${entry.command}, ${entry.actorId}, ${null}, ${entry.chatId},
+          VALUES (${entry.command}, ${entry.initiatorId === undefined ? entry.actorId : entry.initiatorId},
+            ${entry.initiatorId === undefined ? null : entry.actorId}, ${entry.chatId},
             ${entry.workflowId ?? null}, ${entry.projectId ?? null}, ${entry.ticketId ?? null},
             ${entry.stepId ?? null}, ${JSON.stringify(entry.details)},
             ${DateTime.formatIso(entry.createdAt)})`.pipe(Effect.asVoid, Effect.orDie),

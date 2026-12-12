@@ -150,7 +150,7 @@ export function MarkdownSwitch({
   );
 }
 
-/** Whether agents only propose the field's value, for a member to approve; never a group's or file's. */
+/** Groups and files cannot require review. */
 function ReviewSwitch({
   field,
   onChange,
@@ -173,7 +173,7 @@ function ReviewSwitch({
         }}
         disabled={disabled}
       />
-      {t("Agents propose, members approve")}
+      {t("Require review permission to set this field")}
     </label>
   );
 }

@@ -5,6 +5,7 @@ import { Automations } from "@t45/contracts/resources/Automations";
 import { Benchmarks } from "@t45/contracts/resources/Benchmarks";
 import { ReportProgress, ReturnRunResult, WriteRunReport } from "@t45/contracts/resources/Chats";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
+import { Programs } from "@t45/contracts/resources/Programs";
 import { Workflows } from "@t45/contracts/resources/Workflows";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -52,6 +53,7 @@ const operations = Workflows.omit("workflows.watchStep")
   .add(ReportProgress, WriteRunReport, ReturnRunResult)
   .merge(CollectionOperations)
   .merge(
+    Programs.omit("programs.create", "programs.watchExecution"),
     Benchmarks.omit("benchmarks.watchRuns", "benchmarks.delete", "benchmarks.pinGrader"),
     Agents.omit("agents.archive", "agents.create", "agents.publish", "agents.changeRole"),
     Automations.omit(
@@ -65,6 +67,12 @@ const operations = Workflows.omit("workflows.watchStep")
 const client = RpcClient.make(operations, { disableTracing: true, flatten: true });
 
 export type OperationTag = RpcGroup.Rpcs<typeof operations>["_tag"];
+const encodeAnswers = new Map(
+  Array.from(
+    operations.requests,
+    ([tag, rpc]) => [tag, Schema.encodeUnknownSync(rpc.successSchema)] as const,
+  ),
+);
 
 /** The server's operations as tools, for one environment. */
 export const makeOperations = (environment: ToolEnvironment) => {
@@ -104,7 +112,7 @@ export const makeOperations = (environment: ToolEnvironment) => {
   const readOperation = async (tag: OperationTag, payload: unknown) => {
     const result = await callOperation(tag, payload);
     if (Result.isFailure(result)) refuse(result.failure);
-    return Schema.encodeUnknownSync(operations.requests.get(tag)!.successSchema)(result.success);
+    return encodeAnswers.get(tag)!(result.success);
   };
 
   /**

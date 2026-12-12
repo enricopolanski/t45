@@ -111,6 +111,7 @@ const HISTORY_LABELS: Record<string, Message> = {
   "workflows.startTicket": "started the item",
   "workflows.fileSupportRequest": "asked for support",
   "workflows.editStepScript": "changed a step script",
+  "workflows.sendEvent": "sent an event",
   "workflows.markStepDone": "marked the step done",
   "workflows.setStepAssignee": "changed the assignee",
   "workflows.blockStep": "blocked the step",
@@ -204,6 +205,7 @@ export const STEP_STATE_LABELS = {
   working: "To do",
   blocked: "Blocked",
   completed: "Done",
+  left: "Left",
 } as const satisfies Record<Step["status"]["type"], Message>;
 
 export const stepStatus = (step: Pick<Step, "status">) =>
@@ -216,6 +218,7 @@ export const stepStatus = (step: Pick<Step, "status">) =>
 export interface WorkDirectory {
   readonly people: ReadonlyArray<User>;
   readonly agents: ReadonlyArray<Pick<Agent, "id" | "name" | "status">>;
+  readonly programs?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
 }
 
 /** A display name for a person or agent. */
@@ -246,6 +249,10 @@ export function runTitle(
 
 export function actorName(directory: WorkDirectory, id: string | null) {
   if (id === null) return translate("Nobody");
+  if (id.startsWith("automation:")) {
+    const name = directory.programs?.find((program) => program.id === id)?.name;
+    return translate("{0} (automation)", name ?? id.slice("automation:".length));
+  }
   return (
     directory.people.find((person) => person.id === id)?.displayName ??
     directory.agents.find((agent) => agent.id === id)?.name ??

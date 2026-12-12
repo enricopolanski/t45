@@ -8,26 +8,44 @@ import { StringId } from "./primitives.ts";
 /** One of an automation's phases, numbered from 1. */
 export const PhaseNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
+const Run = {
+  automationId: AutomationId,
+  /** A membership restriction at launch stays in force for the whole run. */
+  requiresMembership: Schema.optionalKey(Schema.Boolean),
+};
+
+const ProgramRun = {
+  ...Run,
+  executionId: Schema.optionalKey(StringId),
+  phase: Schema.optionalKey(PhaseNumber),
+  /** Intermediate phases hand off their answer. Only the last one owes a result. */
+  hasNextPhase: Schema.optionalKey(Schema.Boolean),
+};
+
 /** What started an automation's run. */
 export const Trigger = Schema.Union([
-  /** The automation's schedule or webhook, with nobody starting it. */
+  /** The admin authorizing a schedule or webhook starts its runs. Older runs have no attribution. */
   Schema.Struct({
     type: Schema.Literals(["schedule", "webhook"]),
-    automationId: AutomationId,
+    startedByActorId: Schema.optionalKey(StringId),
+    ...ProgramRun,
     /** What the webhook's caller called this run, such as the file it is about; agents wait on runs by it. */
     reference: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("manual"),
-    automationId: AutomationId,
+    authorityIds: Schema.optionalKey(Schema.Array(StringId)),
+    ...ProgramRun,
     /** The admin who ran the automation. */
     startedByActorId: StringId,
   }),
   Schema.Struct({
     type: Schema.Literal("step"),
+    callHandle: Schema.optionalKey(Schema.String),
+    authorityIds: Schema.optionalKey(Schema.Array(StringId)),
     ticketId: StringId,
     stepId: StringId,
-    automationId: AutomationId,
+    ...Run,
     /** The member who ran the automation on the step, or its assignee when entering it did. */
     startedByActorId: StringId,
     /** Whether entering the step started it, rather than a member. */
@@ -38,7 +56,8 @@ export const Trigger = Schema.Union([
   /** Another run's agent started it, and waits for its result. */
   Schema.Struct({
     type: Schema.Literal("agent"),
-    automationId: AutomationId,
+    programIds: Schema.optionalKey(Schema.Array(StringId)),
+    ...ProgramRun,
     parentChatId: ChatId,
   }),
 ]);
@@ -55,6 +74,7 @@ const Conversation = Schema.Struct({
   kind: Schema.Literal("conversation"),
   chatId: ChatId,
   ownerUserId: StringId,
+  programIds: Schema.optionalKey(Schema.Array(StringId)),
   projectId: Schema.NullOr(StringId),
   /** The ticket step the conversation is held on, whose tools its agent gets. */
   stepId: Schema.NullOr(StringId),

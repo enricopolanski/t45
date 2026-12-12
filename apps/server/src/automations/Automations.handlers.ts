@@ -1,8 +1,8 @@
 import {
-  canRun,
+  automationParticipantId,
+  canStartAutomation,
   getPhases,
   hasOnlyPromptChanges,
-  runText,
   Refused,
   type Automation,
   AutomationId,
@@ -12,7 +12,7 @@ import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/A
 import { automationRunning } from "@t45/capabilities/automation-running";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
-import { type ChatOrigin, runStatusOf } from "@t45/contracts/models/ChatOrigin";
+import { runStatusOf } from "@t45/contracts/models/ChatOrigin";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Automations } from "@t45/contracts/resources/Automations";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -39,13 +39,15 @@ import { AgentRepository } from "../agents/AgentRepository.ts";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
+import { makeAccess } from "../workflows/ProjectAssistant.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { ChatService } from "../chats/ChatService.ts";
+import { ProgramRuntime } from "../programs/ProgramRuntime.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
-import { UserRepository } from "../org/UserRepository.ts";
+import { hasCapability } from "@t45/contracts/models/Participant";
 import { AutomationRepository } from "./AutomationRepository.ts";
 import { Schedules } from "./Schedules.ts";
 
@@ -60,17 +62,18 @@ export const layer = Automations.middleware(Authorization).toLayer(
     const random = yield* SecureRandom.SecureRandom;
     const automations = yield* AutomationRepository;
     const chats = yield* ChatService;
+    const programs = yield* ProgramRuntime;
     const chatRepository = yield* ChatRepository;
     const changes = yield* ChatEvents;
     const agents = yield* AgentRepository;
     const activeActor = yield* makeActiveActor;
     const capabilities = yield* CapabilityRepository;
     const projects = yield* ProjectRepository;
+    const projectAccess = yield* makeAccess;
     const tickets = yield* TicketRepository;
     const workflows = yield* WorkflowRepository;
     const schedules = yield* Schedules;
     const records = yield* CollectionRecordRepository;
-    const users = yield* UserRepository;
 
     const found = <A>(value: A | null) =>
       value === null ? Effect.fail(new NotFound()) : Effect.succeed(value);
@@ -101,63 +104,24 @@ export const layer = Automations.middleware(Authorization).toLayer(
     /** Finds the automation the caller may run now. */
     const findRunnable = Effect.fnUntraced(function* (id: AutomationId) {
       const automation = yield* found(yield* automations.get(id));
-      if (!canRun(yield* CurrentActor, yield* agents.get(automation.agentId)))
+      if (
+        !canStartAutomation(yield* CurrentActor, automation, yield* agents.get(automation.agentId))
+      )
         return yield* new Refused({ reason: "agent_unavailable" });
       return automation;
     });
 
-    /**
-     * The origins of a chat's run and of the runs above it, up to the one no agent started.
-     */
-    const chainOf = (chatId: ChatId) =>
-      Effect.gen(function* () {
-        const chain: Array<ChatOrigin> = [];
-        for (let next: ChatId | null = chatId; next !== null;) {
-          const origin: ChatOrigin | null = yield* chatRepository.origins.get(next);
-          if (origin === null) break;
-          chain.push(origin);
-          next =
-            origin.kind === "automation" && origin.trigger.type === "agent"
-              ? origin.trigger.parentChatId
-              : null;
-        }
-        return chain;
-      });
-
-    /**
-     * The running chat of an agent with the "Run automations" capability, and which automations it
-     * may start: those people let agents start, with an active agent, not already running above it in
-     * its chain of runs (so no chain loops), and, when a conversation started the chain, only those
-     * that conversation's person could run.
-     */
+    /** A run cannot launch an ancestor or use a private agent outside its delegation. */
     const requireAutomationRunner = Effect.gen(function* () {
-      const { id, chatId } = yield* CurrentActor;
-      const agent = yield* agents.get(id);
-      if (
-        chatId === undefined ||
-        agent === null ||
-        !agent.capabilities.includes(automationRunning.id)
-      )
+      const actor = yield* CurrentActor;
+      const { chatId } = actor;
+      if (chatId === undefined || !hasCapability(actor, automationRunning.id))
         return yield* new AccessDenied({
           message: "Only a running agent with the Run automations capability starts automations.",
         });
-      const chain = yield* chainOf(chatId);
-      const root = chain.at(-1);
-      const owner = root?.kind === "conversation" ? yield* users.get(root.ownerUserId) : null;
-      const above = new Set(
-        chain.flatMap((origin) =>
-          origin.kind === "automation" ? [origin.trigger.automationId] : [],
-        ),
-      );
       const canStart = (automation: Automation) =>
-        Effect.map(
-          agents.get(automation.agentId),
-          (automationAgent) =>
-            automation.isStartableByAgents &&
-            !above.has(automation.id) &&
-            (root?.kind === "conversation"
-              ? owner !== null && canRun(owner, automationAgent)
-              : automationAgent?.status === "active"),
+        Effect.map(agents.get(automation.agentId), (agent) =>
+          canStartAutomation(actor, automation, agent),
         );
       return { chatId, canStart };
     });
@@ -174,39 +138,56 @@ export const layer = Automations.middleware(Authorization).toLayer(
         const events = yield* changes.subscribe(
           (change) => change.kind === "chat" || change.kind === "deleted",
         );
+        const origin = yield* chatRepository.origins.get(chatId);
+        const executionId =
+          origin?.kind === "automation" && origin.trigger.type !== "step"
+            ? origin.trigger.executionId
+            : undefined;
+        // The first chat remains the address of the run. A handoff changes which chat wakes us.
+        let current = chatId;
+        const read = Effect.gen(function* () {
+          if (executionId) {
+            const run = yield* programs.automationRun(executionId);
+            if (run) current = run.chatId;
+            return run;
+          }
+          const chat = yield* chatRepository.get(chatId);
+          return chat ? { chatId, status: runStatusOf(chat.status) } : null;
+        });
         const ended = yield* Stream.concat(
           Stream.succeed(null),
-          events.pipe(Stream.filter((event) => event.kind === "missed" || event.chatId === chatId)),
+          events.pipe(
+            Stream.filter((event) => event.kind === "missed" || event.chatId === current),
+          ),
         ).pipe(
-          Stream.mapEffect(() => chatRepository.get(chatId)),
-          Stream.filter((chat) => chat?.status !== "running"),
+          Stream.mapEffect(() => read),
+          Stream.filter((run) => run?.status !== "running"),
           Stream.runHead,
           Effect.timeoutOption(RUN_WAIT),
         );
         if (Option.isNone(ended)) return running(chatId);
-        const chat = Option.getOrNull(ended.value);
-        // A deleted run's chat reads as missing.
-        if (chat === null) return yield* new NotFound();
-        const report = (yield* records.get(RUN_REPORTS.collectionId, chatId))?.values[
+        const run = Option.getOrNull(ended.value);
+        if (!run) return yield* new NotFound();
+        const report = (yield* records.get(RUN_REPORTS.collectionId, run.chatId))?.values[
           RUN_REPORTS.contentFieldId
         ];
         return {
           chatId,
-          status: runStatusOf(chat.status),
+          status: run.status,
           report: typeof report === "string" ? report : null,
-          answer: yield* chats.finalAnswer(chatId),
-          result: yield* chatRepository.origins.result(chatId),
+          answer: yield* chats.finalAnswer(run.chatId),
+          result: yield* chatRepository.origins.result(run.chatId),
         };
       }).pipe(Effect.scoped);
 
     const list = Effect.gen(function* () {
-      const { id: actorId } = yield* CurrentActor;
+      const { id: actorId, chatId } = yield* CurrentActor;
       const [runs, allAutomations, actor, memberships] = yield* Effect.all(
         [
           chatRepository.origins.listAutomated,
           automations.list,
           activeActor(actorId),
-          projects.members.listForUser(actorId),
+          projectAccess.memberships(actorId),
         ],
         { concurrency: "unbounded" },
       );
@@ -274,6 +255,13 @@ export const layer = Automations.middleware(Authorization).toLayer(
           });
         }
       }
+      const authorized = new Set(
+        yield* Effect.filter(
+          allAutomations.filter(({ schedule }) => schedule !== undefined),
+          (automation) => Effect.map(schedules.authorizedBy(automation), (actor) => actor !== null),
+          { concurrency: "unbounded" },
+        ),
+      );
       return allAutomations.map((automation) => {
         const matchingRuns = runs.filter(({ trigger }) => trigger.automationId === automation.id);
         const latestRunningStepIds = new Set<string>();
@@ -284,7 +272,9 @@ export const layer = Automations.middleware(Authorization).toLayer(
           if (status === "running") latestRunningStepIds.add(trigger.stepId);
         }
         return {
-          ...automation,
+          // A delegated prompt editor must never receive the sponsor’s webhook secret.
+          ...(chatId === undefined ? automation : Struct.omit(automation, ["webhookToken"])),
+          isScheduleAuthorized: authorized.has(automation),
           runs: matchingRuns.map(({ trigger, ...run }) => {
             const stepId = trigger.type === "step" ? trigger.stepId : null;
             const info = stepId === null ? undefined : stepInfoById.get(stepId);
@@ -297,7 +287,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
               stepId,
               ranBy: "startedByActorId" in trigger ? trigger.startedByActorId : null,
               isAutomatic: trigger.type === "step" && trigger.isAutomatic,
-              phase: trigger.type === "step" ? (trigger.phase ?? 1) : 1,
+              phase: trigger.phase ?? 1,
               parentChatId: trigger.type === "agent" ? trigger.parentChatId : null,
               ...(info === undefined
                 ? {}
@@ -344,6 +334,20 @@ export const layer = Automations.middleware(Authorization).toLayer(
             );
           }),
         ),
+      "automations.listParticipants": () =>
+        Effect.gen(function* () {
+          const actor = yield* CurrentActor;
+          const available = new Set(
+            (yield* agents.listSummaries)
+              .filter((agent) => actor.role === "admin" || canUse(agent, actor.id))
+              .map(({ id }) => id),
+          );
+          return (yield* automations.list)
+            .filter(
+              (automation) => automation.requiresMembership && available.has(automation.agentId),
+            )
+            .map(({ id, title }) => ({ id: automationParticipantId(id), name: title }));
+        }),
       "automations.listForSteps": () =>
         Effect.gen(function* () {
           const { id } = yield* CurrentActor;
@@ -388,14 +392,13 @@ export const layer = Automations.middleware(Authorization).toLayer(
           const { chatId: parentChatId, canStart } = yield* requireAutomationRunner;
           const automation = yield* automations.get(automationId);
           if (automation === null || !(yield* canStart(automation))) return yield* new NotFound();
-          const chatId = yield* chats.startAutomation(
-            { type: "agent", automationId, parentChatId },
-            automation.agentId,
-            {
-              title: automation.title,
-              input: { text: runText(automation, input), attachments: [] },
-            },
-          );
+          const chatId = yield* programs
+            .runAutomation(
+              yield* CurrentActor,
+              { type: "agent", automationId, parentChatId },
+              input,
+            )
+            .pipe(Effect.mapError(() => new NotFound()));
           return yield* waitForRun(chatId);
         }),
       "automations.waitForRun": ({ chatId }) =>
@@ -465,6 +468,11 @@ export const layer = Automations.middleware(Authorization).toLayer(
             id,
             Effect.fnUntraced(function* (saved) {
               const actor = yield* CurrentActor;
+              // A prompt edit cannot make future scheduled runs act under someone else's grant.
+              if (actor.chatId !== undefined && saved.schedule !== undefined)
+                return yield* new AccessDenied({
+                  message: "An administrator must authorize changes to an automatic run.",
+                });
               // An agent rewrites the prompts of automations it doesn't run; people change the rest.
               if (
                 actor.chatId !== undefined &&
@@ -485,7 +493,8 @@ export const layer = Automations.middleware(Authorization).toLayer(
                 ...(settings.agentId === saved.agentId ? [] : [agent]),
                 ...phaseAgents,
               ];
-              if (settings.agentId !== saved.agentId) yield* requireUse(agent);
+              if (settings.agentId !== saved.agentId || settings.schedule !== undefined)
+                yield* requireUse(agent);
               const { id: actorId } = yield* CurrentActor;
               for (const workflow of changed.length > 0 ? yield* workflows.listAttaching(id) : [])
                 for (const each of changed) {
@@ -516,17 +525,14 @@ export const layer = Automations.middleware(Authorization).toLayer(
       "automations.runNow": ({ id }) =>
         Effect.gen(function* () {
           const automation = yield* findRunnable(id);
-          yield* chats
-            .startAutomation(
-              {
-                type: "manual",
-                automationId: automation.id,
-                startedByActorId: (yield* CurrentActor).id,
-              },
-              automation.agentId,
-              { title: automation.title, input: { text: automation.prompt, attachments: [] } },
-            )
-            .pipe(Effect.catchTags({ NotFound: Effect.die }));
+          const caller = yield* CurrentActor;
+          yield* programs
+            .runAutomation(caller, {
+              type: "manual",
+              automationId: automation.id,
+              startedByActorId: caller.id,
+            })
+            .pipe(Effect.mapError(() => new Refused({ reason: "agent_unavailable" })));
         }),
       "automations.archive": ({ id }) =>
         Effect.gen(function* () {

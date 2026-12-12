@@ -1,9 +1,11 @@
+import { WorkflowChart, WorkflowMessage } from "./WorkflowDefinition.ts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Struct from "effect/Struct";
 
 import { type Agent, canUse } from "./Agent.ts";
+import { type Actor, authorityIds, hasCapability, hasPermission, isPerson } from "./Participant.ts";
 import type { Capability } from "./Capability.ts";
 import { AutomationId } from "./Automation.ts";
 import {
@@ -20,8 +22,10 @@ import {
   type Layout,
   type RecordTableColumns,
   recordKeys,
+  resolveFieldPath,
   rowIds,
   valuesProblem,
+  withFieldValue,
 } from "./Field.ts";
 import { NonNegativeInt, StringId, Translations, TrimmedNonEmptyString } from "./primitives.ts";
 import {
@@ -76,8 +80,7 @@ export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition
   subSteps: Schema.Array(
     Schema.suspend((): Schema.Codec<StepDefinition, StepDefinitionEncoded> => StepDefinition),
   ).annotate({
-    description:
-      "Steps that start with their parent and must all be completed before it can finish.",
+    description: "Nested views. The chart determines which are active together.",
   }),
   /**
    * What the step reads of earlier steps, each a field of a step under an earlier step of the
@@ -254,6 +257,7 @@ export class WorkflowVersion extends Schema.Opaque<WorkflowVersion>()(
     revision: NonNegativeInt,
     isFrozen: Schema.Boolean,
     steps: Steps,
+    chart: Schema.optionalKey(WorkflowChart),
   }),
 ) {}
 
@@ -261,26 +265,15 @@ export class WorkflowVersion extends Schema.Opaque<WorkflowVersion>()(
 export const StepHistoryAccess = Schema.Struct({ stepId: StringId, previousStepId: StringId });
 export type StepHistoryAccess = typeof StepHistoryAccess.Type;
 
-export const isPreviousStep = (
-  steps: ReadonlyArray<Pick<StepDefinition, "id">>,
-  { stepId, previousStepId }: StepHistoryAccess,
+/** An authored chart can revisit a view in any order. The ticket determines which visits are past. */
+export const historyChoices = (
+  version: Pick<WorkflowVersion, "steps" | "chart">,
+  stepId: string,
 ) => {
-  const previous = steps.findIndex(({ id }) => id === previousStepId);
-  return previous >= 0 && previous < steps.findIndex(({ id }) => id === stepId);
+  const index = version.steps.findIndex((step) => step.id === stepId);
+  if (index === -1) return [];
+  return version.chart ? version.steps : version.steps.slice(0, index);
 };
-
-/**
- * What starts an automation attached to a step: a member on demand, or also each ticket entering
- * the step, the step's entry automations all finishing well, or a person's comment on the step
- * that mentions it as `@` and its title.
- */
-export const AutomationTrigger = Schema.Literals([
-  "on_demand",
-  "step_entry",
-  "entry_automations_finished",
-  "mention",
-]);
-export type AutomationTrigger = typeof AutomationTrigger.Type;
 
 /** Whether a comment mentions the automation titled `title`: `@` and the title, in any case. */
 export const mentions = (body: string, title: string) =>
@@ -288,13 +281,6 @@ export const mentions = (body: string, title: string) =>
     `(?<![\\p{L}\\p{N}_])@${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`,
     "iu",
   ).test(body);
-
-/** What starts one automation attached to a step of the workflow, by the step's definition id. */
-export const StepAutomationTrigger = Schema.Struct({
-  stepId: StringId,
-  automationId: AutomationId,
-  trigger: AutomationTrigger,
-});
 
 /** Why entering a step didn't start one of the automations the project runs on its entry. */
 export const AutomationSkipReason = Schema.Literals([
@@ -319,26 +305,19 @@ export class Project extends Schema.Opaque<Project>()(
       Schema.isPropertyNames(StringId),
     ),
     stepHistoryAccess: Schema.optionalKey(Schema.Array(StepHistoryAccess)),
-    /** What starts the automations its workflow's steps attach; those left out run on demand. */
-    automationTriggers: Schema.optionalKey(Schema.Array(StepAutomationTrigger)),
     slug: Schema.NullOr(Slug),
     isArchived: Schema.Boolean,
   }),
 ) {}
 
-/** What starts the automation attached to the step `stepId` in the project: on demand by default. */
-export const automationTriggerOf = (
-  project: Pick<Project, "automationTriggers">,
-  stepId: string,
-  automationId: string,
-): AutomationTrigger =>
-  project.automationTriggers?.find(
-    (entry) => entry.stepId === stepId && entry.automationId === automationId,
-  )?.trigger ?? "on_demand";
-
 const StepStatus = Schema.Union([
   Schema.Struct({
     type: Schema.Literals(["working", "completed"]),
+    at: Schema.DateTimeUtcFromString,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("left"),
+    blockedReason: Schema.optionalKey(TrimmedNonEmptyString),
     at: Schema.DateTimeUtcFromString,
   }),
   Schema.Struct({
@@ -413,6 +392,10 @@ export class Step extends Schema.Opaque<Step>()(
     /** The step a sub-step belongs to; null for the workflow's own steps. */
     parentStepId: Schema.NullOr(StringId),
     status: StepStatus,
+    /** Address the exact invocation even after a slot is reused. */
+    programCalls: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, StringId)),
+    /** The last message received during this visit. */
+    message: Schema.optionalKey(WorkflowMessage),
     assignee: Schema.NullOr(StringId),
     /** The values assigned to the fields of the step */
     values: FieldValues,
@@ -443,12 +426,53 @@ export class Step extends Schema.Opaque<Step>()(
   }),
 ) {}
 
-/** Agents only propose a reviewed field's value; groups and files are never reviewed. */
+/** Changing a reviewed field needs the same grant as accepting a proposal for it. */
 export const isReviewedField = (field: Field) =>
   field.isReviewed === true && field.type !== "group" && field.type !== "file";
 
 const isSameValue = (one: Schema.Json, other: Schema.Json | undefined) =>
   JSON.stringify(one) === JSON.stringify(other);
+
+export const STEP_REVIEW_CAPABILITY_ID = "step-review";
+
+/** Members can review directly. A delegated reviewer can't decide its own or its callers' proposals. */
+export const canReviewStep = (
+  actor: Actor,
+  proposals: ReadonlyArray<Pick<Proposal, "author">> = [],
+) =>
+  hasCapability(actor, STEP_REVIEW_CAPABILITY_ID) &&
+  (isPerson(actor) || !proposals.some(({ author }) => authorityIds(actor).includes(author)));
+
+/**
+ * A direct edit can accept a proposed value or erase reviewed values inside a removed row.
+ * Check the original proposals even when a pending approval has already removed one.
+ */
+export const withStepFieldValue = (
+  actor: Actor,
+  step: Pick<Step, "values" | "proposals">,
+  fields: ReadonlyArray<Field>,
+  fieldKey: string,
+  value: Schema.Json,
+) => {
+  const values = withFieldValue(fields, step.values, fieldKey, value);
+  const removed = Object.keys(step.values).filter(
+    (path) => path.startsWith(fieldKey + ".") && !Object.hasOwn(values, path),
+  );
+  for (const key of [fieldKey, ...removed]) {
+    const resolved = resolveFieldPath(fields, key);
+    if (typeof resolved === "string" || !isReviewedField(resolved.field)) continue;
+    const records = resolved.field.type === "records" ? recordKeys(values[key]) : null;
+    const accepted = step.proposals?.filter(
+      (proposal) =>
+        proposal.fieldKey === key &&
+        (records === null
+          ? isSameValue(proposal.value, values[key])
+          : records.some((id) => id === proposal.value)),
+    );
+    if (!canReviewStep(actor, accepted)) return null;
+  }
+  return values;
+};
 
 /**
  * Why `value` can't be proposed for `field` at `key` on `step`: it isn't reviewed, a records field
@@ -755,8 +779,7 @@ export class Ticket extends Schema.Opaque<Ticket>()(
 ) {}
 
 export const currentStep = (ticket: Ticket) =>
-  ticket.steps.find((step) => step.parentStepId === null && step.status.type !== "completed") ??
-  null;
+  ticket.steps.findLast((step) => step.parentStepId === null && isLive(step)) ?? null;
 
 /**
  * The step of the workflow the ticket is in or, once closed, was in when it closed: the last step
@@ -797,6 +820,9 @@ const REFUSALS = {
   not_workflow_editor:
     "Only this workflow's creator, its editors and organization admins can change it.",
   stale_draft: "This workflow changed since you opened it. Reload it and make your changes again.",
+  invalid_chart: "The workflow chart does not match its views.",
+  invalid_event: "This event is unavailable or its data does not fit.",
+  invalid_program: "The program is unavailable or declined the event.",
   invalid_edit: "That change doesn't fit the workflow's steps.",
   last_admin: "A project needs at least one active admin.",
   cannot_start_ticket: "You can't start tickets in this project.",
@@ -814,8 +840,7 @@ const REFUSALS = {
   comment_untranslated:
     "Write the comment in English as body, and give it in German and Italian as translations.",
   invalid_field_value: "That value doesn't fit the field.",
-  field_reviewed:
-    "Agents only propose this field's value, saying why it fits and why not: use propose_value.",
+  field_reviewed: "This field needs an independent reviewer. Use propose_value to suggest a value.",
   invalid_proposal: "That value can't be proposed.",
   invalid_proposal_filters: "Those proposal filters can't be saved.",
   invalid_attachment: "That file can't be attached here.",
@@ -1044,7 +1069,7 @@ const referencedInputFields = (
   definition: StepDefinition,
 ) =>
   definition.inputs.flatMap((input) => {
-    const source = ticket.steps.find((step) => step.stepDefinitionId === input.stepId);
+    const source = ticket.steps.findLast((step) => step.stepDefinitionId === input.stepId);
     const sourceDefinition = findStep(steps, input.stepId)?.step;
     const field =
       sourceDefinition &&
@@ -1061,7 +1086,7 @@ export const stepInputFields = (
   ticket: Ticket,
   definition: StepDefinition,
 ) => {
-  const own = ticket.steps.find((step) => step.stepDefinitionId === definition.id);
+  const own = ticket.steps.findLast((step) => step.stepDefinitionId === definition.id);
   return [
     ...(own === undefined
       ? []
@@ -1077,23 +1102,20 @@ const requiredInputFields = (definition: StepDefinition) =>
 export const hasRequiredInputs = (definition: StepDefinition, values: Values) =>
   fieldsComplete(requiredInputFields(definition), values);
 
-/**
- * A step, and the sub-steps that start with it, are entered only when every input has its value;
- * `false` and `0` are values.
- */
+/** Only the views activated by this transition need their inputs. Later states may depend on new data. */
 export const stepEntryRefusal = (
   steps: ReadonlyArray<StepDefinition>,
   ticket: Ticket,
-  definition: StepDefinition,
-) =>
-  stepNodes([definition]).every(({ step }) => {
-    const filled = referencedInputFields(steps, ticket, step);
-    const isOptional = (source: Step, field: Field) =>
-      findStep(steps, source.stepDefinitionId)?.step.providedInputs.some(
-        (input) => input.field.id === field.id && !input.isRequired,
-      ) === true;
+  entering: ReadonlyArray<StepDefinition>,
+) => {
+  const isOptional = (source: Step, field: Field) =>
+    findStep(steps, source.stepDefinitionId)?.step.providedInputs.some(
+      (input) => input.field.id === field.id && !input.isRequired,
+    ) === true;
+  return entering.every((view) => {
+    const filled = referencedInputFields(steps, ticket, view);
     return (
-      filled.length === step.inputs.length &&
+      filled.length === view.inputs.length &&
       filled.every(
         ({ source, field }) =>
           fieldsComplete([field], withOpenCandidates(steps, source).values) ||
@@ -1103,23 +1125,20 @@ export const stepEntryRefusal = (
   })
     ? null
     : ("inputs_missing" as const);
+};
 
 export const isActionable = (step: Step) => step.status.type === "working";
 
-export const isLive = (step: Step) => step.status.type !== "completed";
-
-export interface WorkflowActor {
-  readonly id: string;
-  readonly isOrgAdmin: boolean;
-}
+export const isLive = (step: Step) =>
+  step.status.type === "working" || step.status.type === "blocked";
 
 /** Only the admins a project lists cancel its tickets; an organization admin isn't one by role. */
-export const isProjectAdmin = (actor: WorkflowActor, project: Project) =>
-  project.adminUserIds.includes(actor.id);
+export const isProjectAdmin = (actor: Actor, project: Project) =>
+  hasPermission(actor, ({ id }) => project.adminUserIds.includes(id));
 
 /** A project's admins and organization admins set up its people, version and settings. */
-export const canManageProject = (actor: WorkflowActor, project: Project) =>
-  actor.isOrgAdmin || isProjectAdmin(actor, project);
+export const canManageProject = (actor: Actor, project: Project) =>
+  hasPermission(actor, ({ id, role }) => role === "admin" || project.adminUserIds.includes(id));
 
 /** What someone sees of a ticket: all of it, one step of the workflow with its sub-steps, or nothing. */
 export type TicketAccess =
@@ -1174,9 +1193,7 @@ export const stepCompletionRefusal = (
   return !fieldsComplete(fields, withOpenCandidates(steps, step).values) ||
     (definition !== null && !hasRequiredInputs(definition, step.values)) ||
     reviews.some(({ entries }) => entries.some(({ rowId }) => rowId === null)) ||
-    ticket.steps.some(
-      (child) => child.parentStepId === step.id && child.status.type !== "completed",
-    )
+    ticket.steps.some((child) => child.parentStepId === step.id && isLive(child))
     ? ("step_incomplete" as const)
     : null;
 };
@@ -1215,19 +1232,23 @@ export const canSeeStep = (access: TicketAccess, ticket: Ticket, step: Step) =>
 export const canReadStepHistory = (
   access: TicketAccess,
   project: Pick<Project, "stepHistoryAccess">,
-  version: Pick<WorkflowVersion, "steps">,
+  version: Pick<WorkflowVersion, "steps" | "chart">,
   ticket: Ticket,
   step: Step,
 ) => {
-  if (access?.type !== "step" || step.status.type !== "completed") return false;
+  if (access?.type !== "step" || isLive(step)) return false;
   const root = topLevelStep(ticket, step);
   return (
-    root.status.type === "completed" &&
+    !isLive(root) &&
+    ticket.steps.findIndex((visit) => visit.id === root.id) <
+      ticket.steps.findIndex((visit) => visit.id === access.step.id) &&
     (project.stepHistoryAccess ?? []).some(
       (permission) =>
         permission.stepId === access.step.stepDefinitionId &&
         permission.previousStepId === root.stepDefinitionId &&
-        isPreviousStep(version.steps, permission),
+        historyChoices(version, permission.stepId).some(
+          ({ id }) => id === permission.previousStepId,
+        ),
     )
   );
 };
@@ -1247,6 +1268,11 @@ export const putTicketStep = (ticket: Ticket, step: Step): Ticket => {
   return { ...ticket, steps: index < 0 ? [...ticket.steps, step] : ticket.steps.with(index, step) };
 };
 
+export const initialView = (version: WorkflowVersion | null) =>
+  version?.chart === undefined
+    ? version?.steps[0]
+    : version.steps.find(({ id }) => id === version.chart?.initial);
+
 /**
  * Only the members of the first step of the adopted version start tickets; `adopted` is null
  * before the project's first adoption. No admin role stands in for that membership.
@@ -1256,21 +1282,23 @@ export const ticketStartRefusal = (
   project: Project,
   adopted: WorkflowVersion | null,
 ) => {
-  const first = adopted?.steps[0];
+  const first = initialView(adopted);
   if (first === undefined) return "not_adopted";
   if (project.isArchived) return "project_archived";
   return memberOf.has(first.id) ? null : "cannot_start_ticket";
 };
 
 /** A workflow's creator, the editors they added and organization admins change it. */
-export const canEditWorkflow = (actor: WorkflowActor, workflow: Workflow) =>
-  actor.isOrgAdmin ||
-  workflow.creatorUserId === actor.id ||
-  workflow.editorUserIds.includes(actor.id);
+export const canEditWorkflow = (actor: Actor, workflow: Workflow) =>
+  hasPermission(
+    actor,
+    ({ id, role }) =>
+      role === "admin" || workflow.creatorUserId === id || workflow.editorUserIds.includes(id),
+  );
 
 /** Only the creator and organization admins say who else edits a workflow. */
-export const canSetWorkflowEditors = (actor: WorkflowActor, workflow: Workflow) =>
-  actor.isOrgAdmin || workflow.creatorUserId === actor.id;
+export const canSetWorkflowEditors = (actor: Actor, workflow: Workflow) =>
+  hasPermission(actor, ({ id, role }) => role === "admin" || workflow.creatorUserId === id);
 
 /**
  * Whether `userId` may attach an automation of `agent` to a step of `workflow`: the agent works

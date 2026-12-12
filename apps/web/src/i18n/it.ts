@@ -1,6 +1,50 @@
 import type { Message } from "./de";
 
 export const it = {
+  Programs: "Programmi",
+  "New program": "Nuovo programma",
+  "Edit the example or try it as written. It sends the input for review and returns the decision you send back.":
+    "Modifica l’esempio o provalo così com’è. Invia l’input per la revisione e restituisce la decisione che comunichi.",
+  Protocol: "Protocollo",
+  "Use JSON Schema to describe the input, events and output.":
+    "Descrivi l’input, gli eventi e l’output con JSON Schema.",
+  "Check the protocol before saving.": "Controlla il protocollo prima di salvare.",
+  "Create program": "Crea programma",
+  "Could not create program": "Impossibile creare il programma",
+  "Could not start program": "Impossibile avviare il programma",
+  "Input (JSON or text)": "Input (JSON o testo)",
+  Refresh: "Aggiorna",
+  "New run": "Nuova esecuzione",
+  Output: "Output",
+  "sent an event": "ha inviato un evento",
+  "Initial state": "Stato iniziale",
+  "Programs on entry": "Programmi all’ingresso",
+  "Until the ticket closes": "Fino alla chiusura del ticket",
+  "While in this state": "Solo in questo stato",
+  "Choose a program": "Scegli un programma",
+  "Slot name": "Nome dello slot",
+  "Attach program": "Collega programma",
+  "Resume previous work": "Riprendi il lavoro precedente",
+  "Program input (JSON or text)": "Input del programma (JSON o testo)",
+  Statechart: "Diagramma degli stati",
+  "Edit transitions": "Modifica transizioni",
+  "Use step order": "Usa ordine dei passaggi",
+  "From state": "Stato di partenza",
+  Destination: "Destinazione",
+  "Destination for {0}": "Destinazione per {0}",
+  "Event name": "Nome evento",
+  "Add transition": "Aggiungi transizione",
+  "Stay here": "Rimani qui",
+  "Chart definition": "Definizione del diagramma",
+  "Check the chart definition before saving.":
+    "Controlla la definizione del diagramma prima di salvare.",
+  "Event data (JSON or text)": "Dati evento (JSON o testo)",
+  "Edit the JSON to set guards, parallel regions, history and program calls. The first matching transition wins.":
+    "Modifica il JSON per definire condizioni, regioni parallele, cronologia e chiamate ai programmi. Si applica la prima transizione valida.",
+  "Steps run in order. Sub-steps run in parallel.":
+    "I passaggi si susseguono in ordine. I sottopassaggi procedono in parallelo.",
+  "The workflow controls transitions and automatic runs in every project.":
+    "Il flusso di lavoro controlla le transizioni e le esecuzioni automatiche in ogni progetto.",
   "Ad-hoc case": "Caso ad hoc",
   "Add a case to run this benchmark.": "Aggiungi un caso per eseguire questo benchmark.",
   "Add case": "Aggiungi caso",
@@ -313,7 +357,8 @@ export const it = {
   Agent: "Agente",
   "Agent instructions": "Istruzioni per l’agente",
   Agents: "Agenti",
-  "Agents propose, members approve": "Gli agenti propongono, i membri approvano",
+  "Require review permission to set this field":
+    "Richiedi il permesso di revisione per modificare il campo",
   "Agents read the description to decide when to use the skill.":
     "Gli agenti leggono la descrizione per decidere quando usare la skill.",
   "AI Team": "Team AI",
@@ -1012,6 +1057,19 @@ export const it = {
   "Run again": "Esegui di nuovo",
   "Run automation": "Esegui automazione",
   "Run Automation": "Esegui automazione",
+  "Require separate memberships for this automation":
+    "Richiedi autorizzazioni separate per questa automazione",
+  "Add the automation alongside its agents to each step and collection it needs.":
+    "Aggiungi l’automazione insieme ai suoi agenti a ogni passaggio e raccolta di cui ha bisogno.",
+  "{0} (automation)": "{0} (automazione)",
+  "Authorized by {0}": "Autorizzata da {0}",
+  "Started by {0}": "Avviata da {0}",
+  "Automatic runs are paused. Save the automation to authorize them.":
+    "Le esecuzioni automatiche sono in pausa. Salva l’automazione per autorizzarle.",
+  "Saving authorizes these runs with your permissions and the agent's.":
+    "Salvando autorizzi queste esecuzioni con i tuoi permessi e quelli dell’agente.",
+  "Saving replaces the webhook URL. Update services that use it.":
+    "Il salvataggio sostituisce l’URL del webhook. Aggiorna i servizi che lo usano.",
   "Runs on each request to its webhook URL": "Parte a ogni richiesta al suo URL webhook",
   "Runs by itself next at {0}": "Parte da sola la prossima volta alle {0}",
   "Webhook URL copied": "URL webhook copiato",

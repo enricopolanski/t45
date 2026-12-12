@@ -91,6 +91,68 @@ it("creates the recorded step from its inputs when the ticket has already advanc
   assert.equal(occupiedStep(ticket)?.id, "later-review");
 });
 
+it("replays the recorded review visit with completed and blocked regions intact", () => {
+  const at = DateTime.makeUnsafe("2026-10-26T12:00:00.000Z");
+  const view = (id: string, subSteps: StepDefinition[] = []): StepDefinition => ({
+    id,
+    name: id,
+    instructions: "",
+    inputs: [],
+    providedInputs: [],
+    automationIds: [],
+    subSteps,
+    fields: [{ id: "verdict", type: "text", label: "Verdict" }],
+  });
+  const version: WorkflowVersion = {
+    id: "version",
+    workflowId: "workflow",
+    number: 1,
+    revision: 0,
+    isFrozen: true,
+    steps: [view("review", [view("technical"), view("editorial"), view("legal-check")])],
+  };
+  const working = { type: "working", at } as const;
+  const blocked = { type: "blocked", reason: "Waiting for a signature", at } as const;
+  const visit = (id: string, stepDefinitionId: string, parentStepId: string | null = "parent") => ({
+    id,
+    stepDefinitionId,
+    parentStepId,
+    assignee: null,
+    status: { type: "completed", at } as const,
+    values: { verdict: id },
+  });
+  const ticket: Ticket = {
+    id: "ticket",
+    projectId: "project",
+    workflowVersionId: version.id,
+    title: "Review",
+    description: "",
+    creatorUserId: null,
+    createdAt: at,
+    status: { type: "done" },
+    steps: [
+      visit("parent", "review", null),
+      visit("passed", "technical"),
+      visit("approver", "legal-check"),
+      visit("recorded", "editorial"),
+      visit("revised", "editorial"),
+    ],
+  };
+  const replay = createReplayTicket(ticket, version, "recorded", {
+    execution: "recorded position",
+    stepCount: 4,
+    active: { parent: working, approver: blocked, recorded: working },
+  })!;
+  assert.deepEqual(
+    replay.steps.map((step) => step.id),
+    ["parent", "passed", "approver", "recorded"],
+  );
+  assert.deepEqual(replay.steps[1], ticket.steps[1]);
+  assert.deepEqual(replay.steps[2]!.status, blocked);
+  assert.deepEqual(replay.steps[3]!.status, working);
+  assert.deepEqual(replay.steps[3]!.values, {});
+});
+
 const attemptOf = (
   cost: number,
   checks: ReadonlyArray<boolean>,

@@ -1,4 +1,47 @@
 export const de = {
+  Programs: "Programme",
+  "New program": "Neues Programm",
+  "Edit the example or try it as written. It sends the input for review and returns the decision you send back.":
+    "Bearbeite das Beispiel oder probiere es direkt aus. Es sendet die Eingabe zur Prüfung und gibt deine Entscheidung zurück.",
+  Protocol: "Protokoll",
+  "Use JSON Schema to describe the input, events and output.":
+    "Beschreibe Eingabe, Ereignisse und Ausgabe mit JSON Schema.",
+  "Check the protocol before saving.": "Prüfe vor dem Speichern das Protokoll.",
+  "Create program": "Programm erstellen",
+  "Could not create program": "Programm konnte nicht erstellt werden",
+  "Could not start program": "Programm konnte nicht gestartet werden",
+  "Input (JSON or text)": "Eingabe (JSON oder Text)",
+  Refresh: "Aktualisieren",
+  "New run": "Neuer Lauf",
+  Output: "Ausgabe",
+  "sent an event": "hat ein Ereignis gesendet",
+  "Initial state": "Anfangszustand",
+  "Programs on entry": "Programme beim Eintritt",
+  "Until the ticket closes": "Bis zum Abschluss des Tickets",
+  "While in this state": "Nur in diesem Zustand",
+  "Choose a program": "Programm auswählen",
+  "Slot name": "Rollenname",
+  "Attach program": "Programm hinzufügen",
+  "Resume previous work": "Vorherige Arbeit fortsetzen",
+  "Program input (JSON or text)": "Programmeingabe (JSON oder Text)",
+  Statechart: "Zustandsdiagramm",
+  "Edit transitions": "Übergänge bearbeiten",
+  "Use step order": "Schrittreihenfolge verwenden",
+  "From state": "Ausgangszustand",
+  Destination: "Ziel",
+  "Destination for {0}": "Ziel für {0}",
+  "Event name": "Ereignisname",
+  "Add transition": "Übergang hinzufügen",
+  "Stay here": "Hier bleiben",
+  "Chart definition": "Diagrammdefinition",
+  "Check the chart definition before saving.": "Prüfe vor dem Speichern die Diagrammdefinition.",
+  "Event data (JSON or text)": "Ereignisdaten (JSON oder Text)",
+  "Edit the JSON to set guards, parallel regions, history and program calls. The first matching transition wins.":
+    "Bearbeite die JSON-Daten für Bedingungen, parallele Bereiche, Verlauf und Programmaufrufe. Der erste passende Übergang gilt.",
+  "Steps run in order. Sub-steps run in parallel.":
+    "Schritte laufen nacheinander, Teilschritte parallel.",
+  "The workflow controls transitions and automatic runs in every project.":
+    "Der Workflow steuert Übergänge und automatische Ausführungen in jedem Projekt.",
   "Ad-hoc case": "Ad-hoc-Fall",
   "Add a case to run this benchmark.": "Füge einen Fall hinzu, um diesen Benchmark auszuführen.",
   "Add case": "Fall hinzufügen",
@@ -311,7 +354,8 @@ export const de = {
   Agent: "Agent",
   "Agent instructions": "Anweisungen für den Agenten",
   Agents: "Agenten",
-  "Agents propose, members approve": "Agenten schlagen vor, Mitglieder genehmigen",
+  "Require review permission to set this field":
+    "Dieses Feld darf nur mit Prüfberechtigung geändert werden",
   "Agents read the description to decide when to use the skill.":
     "Agenten lesen die Beschreibung, um zu entscheiden, wann sie den Skill einsetzen.",
   "AI Team": "KI-Team",
@@ -1007,6 +1051,19 @@ export const de = {
   "Run again": "Erneut ausführen",
   "Run automation": "Automatisierung ausführen",
   "Run Automation": "Automatisierung ausführen",
+  "Require separate memberships for this automation":
+    "Eigene Mitgliedschaften für diese Automatisierung verlangen",
+  "Add the automation alongside its agents to each step and collection it needs.":
+    "Füge die Automatisierung zusammen mit ihren Agenten den benötigten Schritten und Sammlungen hinzu.",
+  "{0} (automation)": "{0} (Automatisierung)",
+  "Authorized by {0}": "Autorisiert von {0}",
+  "Started by {0}": "Gestartet von {0}",
+  "Automatic runs are paused. Save the automation to authorize them.":
+    "Automatische Läufe pausieren. Speichere die Automatisierung, um sie zu autorisieren.",
+  "Saving authorizes these runs with your permissions and the agent's.":
+    "Beim Speichern autorisierst du diese Läufe mit deinen Berechtigungen und denen des Agenten.",
+  "Saving replaces the webhook URL. Update services that use it.":
+    "Beim Speichern ändert sich die Webhook-URL. Aktualisiere die Dienste, die sie verwenden.",
   "Runs on each request to its webhook URL": "Läuft bei jeder Anfrage an seine Webhook-URL",
   "Runs by itself next at {0}": "Läuft als Nächstes von selbst um {0}",
   "Webhook URL copied": "Webhook-URL kopiert",

@@ -1,16 +1,17 @@
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
-import * as JsonSchema from "effect/JsonSchema";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as SchemaRepresentation from "effect/SchemaRepresentation";
 import * as Struct from "effect/Struct";
 
 import { type Agent, canUse } from "./Agent.ts";
 import { makeId, StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
-import type { Role } from "./User.ts";
+import { type Actor, hasPermission, type Participant, resolveAuthority } from "./Participant.ts";
+
+import { ValueSchema as ResultSchema } from "./Protocol.ts";
+export { ResultSchema };
+export { checkValue as checkResult } from "./Protocol.ts";
 
 export const AutomationId = makeId("AutomationId");
 export type AutomationId = typeof AutomationId.Type;
@@ -107,29 +108,6 @@ export const splitHandoff = (input: string) => {
     : { input, handoff: null };
 };
 
-/** The runtime schema of a JSON Schema (draft 2020-12); patterns are not applied. */
-const fromJsonSchema = (jsonSchema: JsonSchema.JsonSchema) =>
-  SchemaRepresentation.fromJsonSchemaDocument(JsonSchema.fromSchemaDraft2020_12(jsonSchema), {
-    patterns: "ignore",
-  });
-
-/** The JSON Schema of the result an automation's runs return, as an object. */
-export const ResultSchema = Schema.Record(Schema.String, Schema.Json).check(
-  Schema.makeFilter(
-    (jsonSchema: JsonSchema.JsonSchema) =>
-      Result.isSuccess(Result.try(() => fromJsonSchema(jsonSchema))) ||
-      "a JSON Schema (draft 2020-12) that T45 can check results against",
-  ),
-);
-export type ResultSchema = typeof ResultSchema.Type;
-
-/** A run's result checked against its automation's result schema: the result, or what is wrong. */
-export const checkResult = (resultSchema: ResultSchema, result: unknown) =>
-  Result.mapError(
-    Schema.decodeUnknownResult(Schema.toType(fromJsonSchema(resultSchema)))(result),
-    (issue) => issue.toString(),
-  );
-
 /** What a run whose automation declares a result reads after its input. */
 const resultInstruction = (resultSchema: ResultSchema) =>
   `When your work is done, call run_return_result once with your result: a JSON value that matches this JSON Schema.\n\n${JSON.stringify(resultSchema, null, 2)}`;
@@ -154,12 +132,16 @@ export class Automation extends Schema.Opaque<Automation>()(
     stepContext: Schema.optionalKey(StepContext),
     /** The agent each run talks to, in a new chat per run. */
     agentId: StringId,
+    /** Require the program's own memberships in addition to those of each phase agent. */
+    requiresMembership: Schema.optionalKey(Schema.Boolean),
     /** What the runs of its first phase are called, once it has next phases; its title when absent. */
     firstPhaseTitle: Schema.optionalKey(Title),
     /** The phases that follow a step run, in order, each once the one before ends well. */
     nextPhases: Schema.optionalKey(Schema.Array(Phase)),
     /** When it runs by itself; absent, it runs only by hand and on steps. */
     schedule: Schema.optionalKey(Schedule),
+    /** The administrator who authorized automatic runs. A schedule without one stays paused. */
+    scheduleAuthority: Schema.optionalKey(StringId),
     /** When its schedule runs it next. */
     nextRunAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
     /** The secret in its webhook URL, while its schedule is a webhook. */
@@ -176,6 +158,35 @@ export class Automation extends Schema.Opaque<Automation>()(
     updatedAt: Schema.DateTimeUtcFromString,
   }),
 ) {}
+
+export const automationParticipantId = (id: AutomationId) => `automation:${id}`;
+
+/** Tightening a grant affects a running phase. Removing its limit only affects new runs. */
+export const automationParticipant = (
+  automation: Pick<Automation, "id" | "requiresMembership">,
+  agent: Pick<Agent, "id" | "role">,
+  restrictedAtStart = false,
+): Participant => {
+  const id = automationParticipantId(automation.id);
+  const own = restrictedAtStart || automation.requiresMembership;
+  return { kind: "program", id, role: own ? "member" : agent.role, grantsOf: own ? id : agent.id };
+};
+
+/** Give the phase its agent's identity within the caller's and program's current grants. */
+export const authorizeAgent = (
+  caller: Actor & { readonly authority: ReadonlyArray<Participant> },
+  agent: Pick<Agent, "id" | "role" | "capabilities" | "isPublished" | "creatorUserId" | "status">,
+  automation?: Pick<Automation, "id" | "requiresMembership">,
+  restrictedAtStart = false,
+) => {
+  if (agent.status !== "active" || !hasPermission(caller, ({ id }) => canUse(agent, id)))
+    return null;
+  return resolveAuthority([
+    ...caller.authority,
+    ...(automation ? [automationParticipant(automation, agent, restrictedAtStart)] : []),
+    { kind: "agent", id: agent.id, role: agent.role, capabilities: agent.capabilities },
+  ]);
+};
 
 /** The automation's phases in order, starting with the one its own agent runs. */
 export const getPhases = (
@@ -195,6 +206,7 @@ export const hasOnlyPromptChanges = (
     Automation,
     | "title"
     | "agentId"
+    | "requiresMembership"
     | "stepContext"
     | "firstPhaseTitle"
     | "nextPhases"
@@ -208,6 +220,7 @@ export const hasOnlyPromptChanges = (
   const withoutPrompts = (automation: typeof saved) => ({
     title: automation.title,
     agentId: automation.agentId,
+    requiresMembership: automation.requiresMembership ?? false,
     stepContext: automation.stepContext,
     firstPhaseTitle: automation.firstPhaseTitle,
     schedule: automation.schedule,
@@ -274,10 +287,21 @@ export const isMissed = (schedule: Schedule, due: DateTime.Utc, now: DateTime.Ut
 
 /** Whether `actor` may run an automation of `agent` now: an admin who can use the agent. */
 export const canRun = (
-  actor: { readonly id: string; readonly role: Role },
+  actor: Actor,
   agent: Pick<Agent, "status" | "creatorUserId" | "isPublished"> | null,
 ) =>
-  actor.role === "admin" && agent !== null && agent.status === "active" && canUse(agent, actor.id);
+  agent?.status === "active" &&
+  hasPermission(actor, ({ id, role }) => role === "admin" && canUse(agent, id));
+
+/** Agent-startable automations can be delegated, subject to the same grants as a direct run. */
+export const canStartAutomation = (
+  actor: Actor & { readonly automationIds?: ReadonlyArray<AutomationId> },
+  automation: Pick<Automation, "id" | "isStartableByAgents">,
+  agent: Parameters<typeof canRun>[1],
+) =>
+  canRun(actor, agent) &&
+  !actor.automationIds?.includes(automation.id) &&
+  (automation.isStartableByAgents || !actor.authority?.some(({ kind }) => kind === "agent"));
 
 const REFUSALS = {
   agent_unavailable:

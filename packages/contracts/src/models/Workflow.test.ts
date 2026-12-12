@@ -1,3 +1,4 @@
+import { automationTriggerOf, type WorkflowChart } from "./WorkflowDefinition.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -13,7 +14,6 @@ import {
   type WorkflowVersion,
   applyWorkflowEdits,
   approvedValue,
-  automationTriggerOf,
   canAttachAgent,
   canSeeStep,
   changedLayouts,
@@ -207,8 +207,9 @@ describe("step inputs", () => {
         },
       ],
     });
-    assert.equal(stepEntryRefusal(steps, filled(0), second), null);
-    assert.equal(stepEntryRefusal(steps, filled(null), second), "inputs_missing");
+    assert.equal(stepEntryRefusal(steps, filled(0), [second, reader]), null);
+    assert.equal(stepEntryRefusal(steps, filled(null), [second, reader]), "inputs_missing");
+    assert.equal(stepEntryRefusal(steps, filled(null), [second]), null);
   });
 });
 
@@ -271,8 +272,8 @@ describe("provided inputs", () => {
   });
 
   it("hold back the next step only when required and empty", () => {
-    assert.equal(stepEntryRefusal([first, second], started(withDocuments), second), null);
-    assert.equal(stepEntryRefusal([first, second], started({}), second), "inputs_missing");
+    assert.equal(stepEntryRefusal([first, second], started(withDocuments), [second]), null);
+    assert.equal(stepEntryRefusal([first, second], started({}), [second]), "inputs_missing");
   });
 
   it("must stay filled, when required, for the first step to be done", () => {
@@ -365,17 +366,23 @@ describe("editing a version's steps", () => {
 });
 
 describe("starting a step's automations", () => {
-  it("runs one on demand unless the project starts it on that step's entry", () => {
+  it("uses the workflow version's trigger only for the chosen view and program", () => {
     const automationId = AutomationId.make("automation01");
-    const starting = {
-      ...project,
-      automationTriggers: [{ stepId: root.id, automationId, trigger: "step_entry" as const }],
+    const chart: WorkflowChart = {
+      initial: root.id,
+      states: [
+        {
+          viewId: root.id,
+          transitions: [],
+          automations: [{ automationId, trigger: "step_entry" }],
+        },
+      ],
     };
-    assert.equal(automationTriggerOf(project, root.id, automationId), "on_demand");
-    assert.equal(automationTriggerOf(starting, root.id, automationId), "step_entry");
-    assert.equal(automationTriggerOf(starting, "next001", automationId), "on_demand");
+    assert.equal(automationTriggerOf(undefined, root.id, automationId), "on_demand");
+    assert.equal(automationTriggerOf(chart, root.id, automationId), "step_entry");
+    assert.equal(automationTriggerOf(chart, "next001", automationId), "on_demand");
     assert.equal(
-      automationTriggerOf(starting, root.id, AutomationId.make("automation02")),
+      automationTriggerOf(chart, root.id, AutomationId.make("automation02")),
       "on_demand",
     );
   });
@@ -689,7 +696,7 @@ describe("proposing a value", () => {
     assert.deepEqual(withOpenCandidates(steps, candidates).recordAssociations, {
       f_listings: { B0OPEN: ["article1"] },
     });
-    assert.isNull(stepEntryRefusal(steps, { ...ticket, steps: [candidates] }, pricing));
+    assert.isNull(stepEntryRefusal(steps, { ...ticket, steps: [candidates] }, [pricing]));
     assert.equal(
       stepCompletionRefusal([matching], matching, ticket, candidates),
       "proposals_pending",

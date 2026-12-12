@@ -27,7 +27,10 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
         to: "/settings/automations",
         label: "Automations",
         icon: <CalendarClockIcon />,
-        children: [{ to: "/settings/automations/runs", label: "Runs" }],
+        children: [
+          { to: "/settings/automations/runs", label: "Runs" },
+          { to: "/settings/automations/programs", label: "Programs" },
+        ],
       },
       { to: "/settings/collections", label: "Collections", icon: <DatabaseIcon /> },
     ],

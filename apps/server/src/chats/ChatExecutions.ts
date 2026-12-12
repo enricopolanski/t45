@@ -1,5 +1,6 @@
 import type { AttachmentId } from "@t45/contracts/models/Attachment";
 import type { Agent } from "@t45/contracts/models/Agent";
+import { CurrentActor } from "@t45/contracts/auth/Authorization";
 import { type Chat, type ChatId, type Input, InputId, titleOf } from "@t45/contracts/models/Chat";
 import { InputMetadata } from "@t45/contracts/resources/Chats";
 import type { SessionMessage } from "@opencode/schema/session-message";
@@ -7,7 +8,7 @@ import {
   REPORTING_CAPABILITY_ID,
   RUN_REPORTING_CAPABILITY_ID,
 } from "@t45/contracts/resources/AgentTools";
-import type { ChatOrigin } from "@t45/contracts/models/ChatOrigin";
+import type { ChatOrigin, AutomationOrigin } from "@t45/contracts/models/ChatOrigin";
 import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
 import { isKeyRefusal, runModel } from "@t45/contracts/models/Provider";
 import {
@@ -18,7 +19,8 @@ import {
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
+import * as FiberMap from "effect/FiberMap";
+import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -32,6 +34,8 @@ import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
+import { makeAuthority } from "../auth/Authority.ts";
+import { makeAccess as makeProjectAccess } from "../workflows/ProjectAssistant.ts";
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { apiKeys, refuseKey } from "../agents/ApiKeys.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
@@ -40,12 +44,14 @@ import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { OwnApi } from "../runner/OwnApi.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
+import { makeWorker } from "../persistence/PendingWork.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { ChatDisks } from "./ChatDisks.ts";
 import { ChatEvents } from "./ChatEvents.ts";
 import { inputMessageId, rootSessionId } from "./ChatIds.ts";
 import { ChatRepository } from "./ChatRepository.ts";
+import type { Execution } from "./ExecutionRepository.ts";
 import * as PromptService from "./PromptService.ts";
 import { Restarts } from "./Restarts.ts";
 import * as ServerConfig from "../config.ts";
@@ -88,17 +94,15 @@ const conversationOf = (
 /** The report of an execution the runner dropped, being unreachable or stopping: no fault of the run. */
 export const RUNNER_LOST_REPORT = "Failed: the runner stopped before the run finished.";
 
-/** The only one running a chat's executions; a stop asks it to end the current one. */
-interface Owner {
-  stop: Deferred.Deferred<void>;
-  readonly token: string;
-}
+/** A run whose caller asked for a machine-readable result. */
+const requiresResult = (origin: ChatOrigin | null): origin is AutomationOrigin =>
+  origin?.kind === "automation" &&
+  origin.trigger.type !== "step" &&
+  !origin.trigger.hasNextPhase &&
+  (origin.trigger.type === "agent" ||
+    origin.trigger.type === "webhook" ||
+    origin.trigger.executionId !== undefined);
 
-/**
- * One execution at a time per chat while it is owed one. It starts from the agent's current setup,
- * the disk the last finished execution left, and inputs missing from that disk. Stored messages
- * and sessions are retained when execution stops or fails.
- */
 export interface ExecutionModel {
   readonly model: string;
   readonly key: Redacted.Redacted<string>;
@@ -121,6 +125,8 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
   const changes = yield* ChatEvents;
   const runner = yield* RunnerService;
   const agents = yield* AgentRepository;
+  const authority = yield* makeAuthority;
+  const projects = yield* makeProjectAccess;
   const automations = yield* AutomationRepository;
   const collectionRecords = yield* CollectionRecordRepository;
   const skills = yield* SkillRepository;
@@ -130,8 +136,11 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
   const workflows = yield* WorkflowRepository;
   const scope = yield* Effect.scope;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
-  const endHandler = yield* Deferred.make<(chatId: ChatId) => Effect.Effect<void>>();
-  const owners = new Map<ChatId, Owner>();
+  const running = yield* FiberMap.make<ChatId>();
+  const tokens = new Map<string, Execution>();
+  const jobs = repository.executions;
+  const dispatcher = yield* makeWorker;
+  const receiver = yield* makeWorker;
 
   const publish = (chatId: ChatId, kind: "chat" | "sessions" | "inputs" | "questions") =>
     changes.publish({ kind, chatId });
@@ -170,42 +179,58 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
     });
 
   /**
-   * Whether a run that ends well still owes the result its input asked for (only agents' and
-   * webhooks' runs are told the schema) and was not reminded yet. Benchmark attempts are not.
+   * Whether a run that ends well still owes the result its input asked for and was not
+   * reminded yet. Benchmark attempts are not asked again.
    */
   const owesResult = (chatId: ChatId) =>
     Effect.gen(function* () {
       if (executionModel !== undefined) return false;
       const origin = yield* repository.origins.get(chatId);
-      if (origin?.kind !== "automation") return false;
-      if (origin.trigger.type !== "agent" && origin.trigger.type !== "webhook") return false;
+      if (!requiresResult(origin)) return false;
       const automation = yield* automations.get(origin.trigger.automationId);
       return (
         automation?.resultSchema !== undefined &&
-        (yield* repository.origins.result(chatId)) === null &&
+        (yield* repository.origins.returned(chatId)) === undefined &&
         (yield* repository.input(chatId, RESULT_REMINDER_ID)) === null
       );
     });
 
-  /** Commits what a finished execution wrote; the chat stays owed while an input is pending. */
+  const ended = (chatId: ChatId) =>
+    Effect.andThen(
+      jobs.end(chatId),
+      sql.afterCommit(clearQuestions(chatId).pipe(Effect.andThen(receiver.wake))),
+    );
+
+  /** Commits the outcome with a delivery to its parent, releasing the chat before delivery. */
   const end = (
-    chatId: ChatId,
-    onEnd: (chatId: ChatId) => Effect.Effect<void>,
-    status: "failed" | null,
-    disk?: Uint8Array,
+    job: Execution,
+    resolve: Effect.Effect<{
+      readonly outcome: "failed" | null;
+      readonly disk?: Uint8Array;
+      readonly report?: string;
+    }>,
   ) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
-          if ((yield* repository.get(chatId))?.status !== "running") return;
+          const { chatId } = job;
+          if (
+            (yield* repository.getForUpdate(chatId))?.status !== "running" ||
+            !(yield* jobs.isCurrent(job))
+          )
+            return;
+          const { outcome, disk, report } = yield* resolve;
+          if (report !== undefined)
+            yield* repository.appendReport(chatId, { message: report, at: yield* DateTime.now });
           yield* settleMessages(chatId);
           if (disk !== undefined) {
             // SQL rollback cannot undo this replacement; a failed commit can leave the disk ahead of the rows.
             yield* disks.save(chatId, disk);
             yield* repository.commit(chatId);
-            if ((yield* repository.pendingInputs(chatId)).length > 0) return;
+            if (outcome === null && (yield* repository.pendingInputs(chatId)).length > 0)
+              return yield* jobs.resume(job);
           }
-          if (status === null && (yield* owesResult(chatId))) {
+          if (outcome === null && (yield* owesResult(chatId))) {
             // Asked once more, and only once: models end a run without their result now and then.
             yield* repository.addInput(chatId, {
               inputId: RESULT_REMINDER_ID,
@@ -213,14 +238,41 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
               at: yield* nowIso,
             });
             yield* sql.afterCommit(publish(chatId, "inputs"));
-            return;
+            return yield* jobs.resume(job);
           }
-          yield* repository.setStatus(chatId, status, yield* nowIso);
-          yield* onEnd(chatId);
-          yield* sql.afterCommit(publish(chatId, "chat"));
+          yield* repository.setStatus(chatId, outcome, yield* nowIso);
+          yield* ended(chatId);
         }),
       )
       .pipe(Effect.orDie);
+
+  /**
+   * Only a committed result can reconcile an interrupted dispatch. Never replay a runner
+   * whose tools may have taken effect. Queued work has not reached a runner and can start.
+   */
+  const recover = Effect.fnUntraced(function* (stop: (chatId: ChatId) => Effect.Effect<boolean>) {
+    for (const job of yield* jobs.dispatched) {
+      const { chatId } = job;
+      yield* end(
+        job,
+        Effect.gen(function* () {
+          if (
+            requiresResult(yield* repository.origins.get(chatId)) &&
+            (yield* repository.origins.returned(chatId)) !== undefined &&
+            (yield* repository.pendingInputs(chatId)).length === 0
+          )
+            return { outcome: null };
+          for (const child of yield* repository.origins.listRunningChildren(chatId))
+            yield* stop(child);
+          return {
+            outcome: "failed" as const,
+            report:
+              "The server restarted during the run. Check its effects before running it again.",
+          };
+        }),
+      );
+    }
+  });
 
   /** What a summarizer is told a run is for: its step as people read it, or its chat's title. */
   const summarizerGoalOf = Effect.fnUntraced(function* (chat: Chat, origin: ChatOrigin | null) {
@@ -263,7 +315,26 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
 
   const requestOf = (chat: Chat, token: string) =>
     Effect.gen(function* () {
-      const agent = (yield* agents.get(chat.agentId))!;
+      // A queue can outlive a delegation. Check before giving the runner its files and prompt.
+      const origin = yield* repository.origins.get(chat.id);
+      const caller = yield* authority.execution(chat.id, chat.agentId);
+      const agent = yield* agents.get(chat.agentId);
+      if (!caller || !agent)
+        return yield* new ExecutionFailed({
+          reason: "This execution no longer has permission to run.",
+        });
+      if (origin?.kind === "automation" && origin.trigger.type === "step") {
+        const { ticketId, stepId } = origin.trigger;
+        const accessible = yield* projects
+          .seesStep(agent.id, ticketId, stepId)
+          .pipe(Effect.provideService(CurrentActor, caller));
+        if (!accessible)
+          return yield* new ExecutionFailed({
+            reason: "This execution no longer has access to the step.",
+          });
+        if (executionModel === undefined)
+          yield* repository.origins.recordPosition(chat.id, ticketId);
+      }
       const { model, key } =
         executionModel !== undefined
           ? {
@@ -271,7 +342,6 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
               key: { secret: executionModel.key, name: null },
             }
           : yield* runKeyFor(agent);
-      const origin = yield* repository.origins.get(chat.id);
       const inputs = yield* repository.executionInputs(chat.id);
       const messages = inputs.map((input) => messageOf(chat.id, input));
       const disk = yield* disks.read(chat.id);
@@ -393,29 +463,20 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
       }),
     );
 
-  /** Atomic with posts: one that commits after this finds no owner and starts one. */
-  const owed = (chatId: ChatId) =>
-    sql
-      .withTransaction(
-        Effect.gen(function* () {
-          const chat = yield* repository.get(chatId);
-          if (chat?.status === "running") return chat;
-          owners.delete(chatId);
-          return null;
-        }),
-      )
-      .pipe(Effect.orDie);
-
   /**
    * Run again only when a provider refused the run's key, on the next key or model: otherwise chat
    * output may already have caused workflow or external tool effects.
    */
-  const execute = (chat: Chat, token: string, onEnd: (chatId: ChatId) => Effect.Effect<void>) =>
+  const execute = (job: Execution, token: string) =>
     Effect.gen(function* () {
-      const chatId = chat.id;
-      yield* clearQuestions(chatId);
+      const { chatId } = job;
+      const chat = yield* repository.get(chatId);
+      if (chat?.status !== "running" || !(yield* jobs.isCurrent(job))) return;
       const { request, keyName } = yield* requestOf(chat, token);
+      if (!(yield* jobs.isCurrent(job))) return;
       let isKeyRefused = false;
+      let usedTools = false;
+      let isFinished = false;
       const handle = (event: ExecutionUpdate): Effect.Effect<void> => {
         switch (event._tag) {
           case "sessions":
@@ -435,26 +496,17 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
           case "messages":
             return Effect.gen(function* () {
               const saved = yield* repository.saveMessages(chatId, event.sessionId, event.messages);
-              // The run starts again on another key or model, skipping a key its provider refused.
-              // Only new messages: a resumed session reads its old ones again.
-              const refusal = event.messages.find(
-                (message) =>
-                  saved.messageIds.includes(message.id) &&
-                  message.type === "assistant" &&
-                  message.error !== undefined &&
-                  isKeyRefusal(message.error),
-              );
-              if (
-                keyName !== null &&
-                refusal?.type === "assistant" &&
-                refusal.error !== undefined
-              ) {
-                isKeyRefused = true;
-                yield* refuseKey(
-                  collectionRecords,
-                  keyName,
-                  `${refusal.error.status} ${refusal.error.message}`,
-                );
+              // A resumed session sends old messages too. A refused key is safe to replace
+              // only before this execution may have made any tool calls.
+              for (const message of event.messages) {
+                if (message.type !== "assistant" || !saved.messageIds.includes(message.id))
+                  continue;
+                if (message.content.some((part) => part.type === "tool")) usedTools = true;
+                const error = message.error;
+                if (keyName !== null && error && isKeyRefusal(error) && !isKeyRefused) {
+                  isKeyRefused = true;
+                  yield* refuseKey(collectionRecords, keyName, `${error.status} ${error.message}`);
+                }
               }
               if (saved.inputsTaken) yield* publish(chatId, "inputs");
               if (saved.messageIds.length === 0) return;
@@ -482,16 +534,17 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
           case "heartbeat":
             return Effect.void;
           case "serverRequest":
+            usedTools = true;
             // Concurrent: the agent's tools can wait on several answers while the run goes on.
             return relay(request.rootId, event).pipe(Effect.forkChild, Effect.asVoid);
           case "finished":
-            // Its owner runs the chat again, from the disk before this execution.
-            if (event.outcome === "failed" && isKeyRefused) return Effect.void;
-            return end(chatId, onEnd, event.outcome, event.disk);
+            isFinished = true;
+            if (event.outcome === "failed" && isKeyRefused && !usedTools) return jobs.resume(job);
+            return end(job, Effect.succeed(event));
         }
       };
       yield* runner.execute(request).pipe(Stream.runForEach(handle));
-      if (executionModel !== undefined && (yield* repository.get(chatId))?.status === "running")
+      if (!isFinished)
         return yield* new ExecutionFailed({
           reason: "The runner ended without finishing its execution.",
         });
@@ -501,119 +554,57 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
         (cause) =>
           Effect.gen(function* () {
             yield* Effect.logError("A chat's execution failed; it waits for its next input", {
-              chatId: chat.id,
+              chatId: job.chatId,
               cause,
             });
             // The last report says why, where a run shows what it is doing.
             const failure = Option.getOrUndefined(Cause.findErrorOption(cause));
-            yield* repository.appendReport(chat.id, {
-              message:
-                failure?._tag === "ExecutionFailed"
-                  ? `Failed: ${failure.reason}`
-                  : failure?._tag === "RpcClientError"
-                    ? `${RUNNER_LOST_REPORT} ${failure.message}`
-                    : "Failed: the run stopped unexpectedly. The server log has the details.",
-              at: yield* DateTime.now,
-            });
-            yield* clearQuestions(chat.id);
-            yield* end(chat.id, onEnd, "failed");
+            const report =
+              failure?._tag === "ExecutionFailed"
+                ? `Failed: ${failure.reason}`
+                : failure?._tag === "RpcClientError"
+                  ? `${RUNNER_LOST_REPORT} ${failure.message}`
+                  : "Failed: the run stopped unexpectedly. The server log has the details.";
+            yield* end(job, Effect.succeed({ outcome: "failed", report }));
           }),
       ),
     );
 
-  /** The runs going in each run queue, and the signal its waiting runs get when one ends. */
-  const queues = new Map<string, { running: number; ended: Deferred.Deferred<void> }>();
-
-  /**
-   * Runs a chat's execution once its automation's run queue has room, reporting that it waits;
-   * each run waits until fewer than its own automation's `maxRuns` runs of the queue run.
-   * its place frees when the execution ends, fails or is stopped. In memory: a server start runs
-   * the owed chats again, so they queue again.
-   */
-  const inRunQueue = <A, E, R>(chat: Chat, execution: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      const origin = yield* repository.origins.get(chat.id);
-      const runQueue =
-        origin?.kind === "automation"
-          ? (yield* automations.get(origin.trigger.automationId))?.runQueue
-          : undefined;
-      if (runQueue === undefined) return yield* execution;
-      const queue = queues.get(runQueue.name) ?? {
-        running: 0,
-        ended: Deferred.makeUnsafe<void>(),
-      };
-      queues.set(runQueue.name, queue);
-      const waits = queue.running >= runQueue.maxRuns;
-      if (waits) {
-        const report = {
-          message: `Waiting in the queue "${runQueue.name}", which runs ${runQueue.maxRuns} at a time.`,
-          at: yield* DateTime.now,
-        };
-        if (yield* repository.appendReport(chat.id, report)) yield* publish(chat.id, "chat");
+  /** A queue wait consumes no fiber. Only admitted executions own runner streams and tool tokens. */
+  const dispatch = Effect.gen(function* () {
+    for (;;) {
+      const job = yield* jobs.admit([...tokens.values()].map(({ chatId }) => chatId));
+      if (job === null) return;
+      const { chatId } = job;
+      if (job.isWaiting || job.wasWaiting) {
+        const message = job.isWaiting
+          ? `Waiting in the queue "${job.queue}", which runs ${job.maxRuns} at a time.`
+          : "Started: its turn in the queue came.";
+        if (yield* repository.appendReport(chatId, { message, at: yield* DateTime.now }))
+          yield* publish(chatId, "chat");
+        if (job.isWaiting) continue;
       }
-      // Only the wait can be interrupted: a place taken is always given back.
-      return yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          while (queue.running >= runQueue.maxRuns) yield* restore(Deferred.await(queue.ended));
-          queue.running += 1;
-          const started = Effect.gen(function* () {
-            if (!waits) return;
-            const report = {
-              message: "Started: its turn in the queue came.",
-              at: yield* DateTime.now,
-            };
-            if (yield* repository.appendReport(chat.id, report)) yield* publish(chat.id, "chat");
-          });
-          return yield* restore(Effect.andThen(started, execution)).pipe(
-            Effect.ensuring(
-              Effect.suspend(() => {
-                queue.running -= 1;
-                const ended = queue.ended;
-                queue.ended = Deferred.makeUnsafe<void>();
-                return Deferred.succeed(ended, undefined);
-              }),
-            ),
-          );
-        }),
-      );
-    });
-
-  /** A stop ends the current execution and clears its transient questions. */
-  const own = (chatId: ChatId, owner: Owner) =>
-    Effect.gen(function* () {
-      const onEnd = yield* Deferred.await(endHandler);
-      while (true) {
-        const chat = yield* owed(chatId);
-        if (chat === null) return;
-        const stopped = yield* inRunQueue(chat, execute(chat, owner.token, onEnd)).pipe(
-          Effect.as(false),
-          Effect.raceFirst(Deferred.await(owner.stop).pipe(Effect.as(true))),
-        );
-        if (stopped) {
-          yield* clearQuestions(chatId);
-          owner.stop = yield* Deferred.make<void>();
-        }
-      }
-    }).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          if (owners.get(chatId) === owner) owners.delete(chatId);
-        }),
-      ),
-    );
-
-  /** Starts the chat's owner unless it has one, which gets the input just posted. */
-  const deliver = (chatId: ChatId, posted?: Posted): Effect.Effect<void> =>
-    Effect.gen(function* () {
       const token = yield* random.uuidV4();
-      if (!owners.has(chatId)) {
-        const owner: Owner = { stop: Deferred.makeUnsafe<void>(), token };
-        owners.set(chatId, owner);
-        yield* restarts.whileRunning;
-        return yield* Effect.forkIn(own(chatId, owner), scope).pipe(Effect.asVoid);
-      }
-      if (posted === undefined) return;
-      return yield* filesOf(posted.payload.attachments.map((file) => file.id)).pipe(
+      tokens.set(token, job);
+      yield* FiberMap.run(
+        running,
+        chatId,
+        execute(job, token).pipe(
+          Effect.ensuring(clearQuestions(chatId)),
+          Effect.ensuring(
+            Effect.sync(() => tokens.delete(token)).pipe(Effect.andThen(dispatcher.wake)),
+          ),
+        ),
+      );
+    }
+  });
+
+  const deliver = (chatId: ChatId, posted?: Posted) =>
+    Effect.gen(function* () {
+      yield* restarts.whileRunning;
+      yield* dispatcher.wake;
+      if (posted === undefined || !(yield* FiberMap.has(running, chatId))) return;
+      yield* filesOf(posted.payload.attachments.map((file) => file.id)).pipe(
         Effect.flatMap((files) =>
           runner.send({ rootId: rootSessionId(chatId), message: messageOf(chatId, posted), files }),
         ),
@@ -624,26 +615,52 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
       );
     });
 
+  const receive = (handler: (chatId: ChatId) => Effect.Effect<void>) =>
+    Effect.gen(function* () {
+      for (const event of yield* jobs.pending) {
+        yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if (!(yield* jobs.receive(event))) return;
+              yield* handler(event.chatId);
+              yield* sql.afterCommit(publish(event.chatId, "chat"));
+            }),
+          )
+          .pipe(
+            Effect.orDie,
+            Effect.catchCauseIf(
+              (cause) => !Cause.hasInterruptsOnly(cause),
+              (cause) =>
+                Effect.logError("A chat outcome is still pending", { chatId: event.chatId, cause }),
+            ),
+          );
+      }
+    });
+
   return {
     deliver,
-    settleMessages,
+    recover,
     filesOf,
-    onEnd: (handler: (chatId: ChatId) => Effect.Effect<void>) =>
-      Deferred.succeed(endHandler, handler),
-    /** Hands a run that ended with no owner to the end handler, once one is set. */
-    ended: (chatId: ChatId) =>
-      Deferred.await(endHandler).pipe(
-        Effect.flatMap((onEnd) => onEnd(chatId)),
-        Effect.forkIn(scope),
-        Effect.asVoid,
-      ),
-    chatForToken: (token: string) =>
-      [...owners].find(([, owner]) => owner.token === token)?.[0] ?? null,
-    /** The owner runs again only for an input posted since. */
-    stop: (chatId: ChatId) =>
-      Effect.suspend(() => {
-        const owner = owners.get(chatId);
-        return owner === undefined ? Effect.void : Deferred.succeed(owner.stop, undefined);
-      }).pipe(Effect.asVoid),
+    onEnd: Effect.fnUntraced(function* (handler: (chatId: ChatId) => Effect.Effect<void>) {
+      yield* receiver.start(receive(handler));
+      yield* dispatcher.start(dispatch);
+    }),
+    chatForToken: Effect.fnUntraced(function* (token: string) {
+      const job = tokens.get(token);
+      return job !== undefined && (yield* jobs.isCurrent(job)) ? job.chatId : null;
+    }),
+    // Capture the fiber before releasing the chat so a later input's runner cannot be stopped.
+    // The runner's own tool can issue a stop, so it cannot wait here for that runner to exit.
+    stop: Effect.fnUntraced(function* (chatId: ChatId) {
+      yield* settleMessages(chatId);
+      yield* ended(chatId);
+      const current = yield* FiberMap.get(running, chatId);
+      yield* sql.afterCommit(
+        Option.isSome(current)
+          ? Effect.forkIn(Fiber.interrupt(current.value), scope).pipe(Effect.asVoid)
+          : dispatcher.wake,
+      );
+    }),
+    awaitStop: (chatId: ChatId) => FiberMap.remove(running, chatId),
   };
 });

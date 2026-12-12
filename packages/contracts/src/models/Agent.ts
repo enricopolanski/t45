@@ -114,8 +114,17 @@ export const hasOnlyInstructionOrModelChanges = (
     (key) => change[key] === undefined || Equal.equals(change[key], saved[key]),
   );
 
-export const canChatWithMembers = (agent: Pick<Agent, "status" | "isConversational">) =>
-  agent.status === "active" && agent.isConversational;
+export const canChatWith = (
+  agent: Pick<Agent, "status" | "isConversational" | "creatorUserId" | "isPublished">,
+  userId: string,
+) => agent.status === "active" && agent.isConversational && canUse(agent, userId);
+
+/** Project tools require a project. An agent whose only tools work on steps needs a step. */
+export const chatScope = (contexts: ReadonlyArray<ReadonlyArray<string>> = []) => {
+  if (contexts.some((keys) => keys.includes("projectId"))) return "project";
+  if (contexts.length && contexts.every((keys) => keys.includes("stepId"))) return "step";
+  return "standalone";
+};
 
 const REFUSALS = {
   name_taken: "Another agent already has that name.",

@@ -15,7 +15,8 @@
     "@opencode/schema": "catalog:",
     "aws4fetch": "catalog:",
     "effect": "catalog:",
-    "jose": "catalog:"
+    "jose": "catalog:",
+    "shem": "file:../../vendor/shem-0.0.0-8ed05d6.tgz"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

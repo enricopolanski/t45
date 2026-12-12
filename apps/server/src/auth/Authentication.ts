@@ -163,7 +163,8 @@ export const makeActiveActor = Effect.gen(function* () {
       concurrency: "unbounded",
     });
     if (user?.state === "active") return { id, role: user.role, kind: "user" as const };
-    if (agent?.status === "active") return { id, role: agent.role, kind: "agent" as const };
+    if (agent?.status === "active")
+      return { id, role: agent.role, kind: "agent" as const, capabilities: agent.capabilities };
     return null;
   });
 });

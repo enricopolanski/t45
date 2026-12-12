@@ -1,3 +1,4 @@
+import { replaySnapshot } from "@t45/contracts/models/WorkflowChart";
 import * as UserRepository from "../org/UserRepository.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -51,14 +52,15 @@ export const seedStep = (ticketId: string, assignee: string) =>
       editorUserIds: [],
       isArchived: false,
     });
-    yield* workflows.versions.save({
+    const version = {
       id: workflowVersionId,
       workflowId,
       number: 1,
       revision: 0,
       isFrozen: true,
       steps,
-    });
+    };
+    yield* workflows.versions.save(version);
     const projects = yield* ProjectRepository.ProjectRepository;
     yield* projects.insert({
       id: projectId,
@@ -71,7 +73,7 @@ export const seedStep = (ticketId: string, assignee: string) =>
       isArchived: false,
     });
     yield* projects.members.add({ projectId, stepId: "collect", userId: assignee });
-    yield* (yield* TicketRepository.TicketRepository).insert({
+    const ticket = {
       id: ticketId,
       projectId,
       workflowVersionId,
@@ -90,6 +92,10 @@ export const seedStep = (ticketId: string, assignee: string) =>
         },
       ],
       createdAt: at,
-    });
+    } as const;
+    yield* (yield* TicketRepository.TicketRepository).insert(
+      ticket,
+      replaySnapshot(version, ticket),
+    );
     return { stepId };
   });

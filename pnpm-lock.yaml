@@ -172,6 +172,9 @@ importers:
       jose:
         specifier: 'catalog:'
         version: 6.2.2
+      shem:
+        specifier: file:../../vendor/shem-0.0.0-8ed05d6.tgz
+        version: file:vendor/shem-0.0.0-8ed05d6.tgz(effect@4.1.0)
     devDependencies:
       '@effect/vitest':
         specifier: 4.1.0
@@ -446,6 +449,9 @@ importers:
       effect:
         specifier: 4.1.0
         version: 4.1.0
+      xstate:
+        specifier: 5.33.5
+        version: 5.33.5
     devDependencies:
       '@effect/vitest':
         specifier: 4.1.0
@@ -6808,6 +6814,12 @@ packages:
     resolution: {integrity: sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==}
     engines: {node: '>=8'}
 
+  shem@file:vendor/shem-0.0.0-8ed05d6.tgz:
+    resolution: {integrity: sha512-ayqaBsO5GofDpimhaoM00E7EdH93ivYTqDJtWZB3UXDIFAkLXWfVBSkiTHaxKnYdIIlBgnJS6Uu5XSZ30UJM2w==, tarball: file:vendor/shem-0.0.0-8ed05d6.tgz}
+    version: 0.0.0-8ed05d6
+    peerDependencies:
+      effect: 4.1.0
+
   side-channel-list@1.0.1:
     resolution: {integrity: sha512-mjn/0bi/oUURjc5Xl7IaWi/OJJJumuoJFQJfDDyO46+hBWsfaVM65TBHq2eoZBhzl9EchxOijpkbRC8SVBQU0w==}
     engines: {node: '>= 0.4'}
@@ -7472,6 +7484,9 @@ packages:
   xmlhttprequest-ssl@2.1.2:
     resolution: {integrity: sha512-TEU+nJVUUnA4CYJFLvK5X9AOeH4KvDvhIfm0vV1GaQRtchnG0hgK5p8hw/xjv8cunWYCsiPCSDzObPyhEwq3KQ==}
     engines: {node: '>=0.4.0'}
+
+  xstate@5.33.5:
+    resolution: {integrity: sha512-i6lL5nZqAUo98TfvOsRETUJS9tlXfcmDuNuyZyNCIR8jIdVorqoMcce5pGyWwA6g2aagtWobCrMsNbd93xgjhg==}
 
   y18n@5.0.8:
     resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
@@ -14328,6 +14343,10 @@ snapshots:
 
   shebang-regex@3.0.0: {}
 
+  shem@file:vendor/shem-0.0.0-8ed05d6.tgz(effect@4.1.0):
+    dependencies:
+      effect: 4.1.0
+
   side-channel-list@1.0.1:
     dependencies:
       es-errors: 1.3.0
@@ -15133,6 +15152,8 @@ snapshots:
   xmlchars@2.2.0: {}
 
   xmlhttprequest-ssl@2.1.2: {}
+
+  xstate@5.33.5: {}
 
   y18n@5.0.8:
     optional: true

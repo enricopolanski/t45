@@ -1,13 +1,21 @@
+import { makeTicketExecution, type Work } from "./TicketExecution.ts";
+import { automationTriggerOf } from "@t45/contracts/models/WorkflowDefinition";
+import { makeAutomationActors } from "./AutomationActorRepository.ts";
+import * as Equal from "effect/Equal";
 import {
   type Automation,
   AutomationId,
+  authorizeAgent,
   formatHandoff,
   type Handoff,
 } from "@t45/contracts/models/Automation";
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { AccessDenied, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { ChatService } from "../chats/ChatService.ts";
+import { ProgramRuntime } from "../programs/ProgramRuntime.ts";
 import * as ProjectAssistant from "./ProjectAssistant.ts";
+import { currentAuthority, makeAuthority, participantIds } from "../auth/Authority.ts";
+import { hasCapability, resolveAuthority } from "@t45/contracts/models/Participant";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import type { Workflows } from "@t45/contracts/resources/Workflows";
 import type * as Rpc from "effect/rpc/Rpc";
@@ -16,7 +24,7 @@ import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import type { ChatId, Refusal as ChatRefusal } from "@t45/contracts/models/Chat";
 import type { AutomationOrigin } from "@t45/contracts/models/ChatOrigin";
-import { type Agent, canUse } from "@t45/contracts/models/Agent";
+import type { Agent } from "@t45/contracts/models/Agent";
 import { canWorkSteps } from "@t45/contracts/models/Workflow";
 import type { Attachment, AttachmentId } from "@t45/contracts/models/Attachment";
 import { type CollectionRecord, pickRecordFields } from "@t45/contracts/models/Collection";
@@ -29,12 +37,10 @@ import { generateId } from "@t45/contracts/models/primitives";
 import { Refused as UserRefused } from "@t45/contracts/models/User";
 import {
   type AutomationSkipReason,
-  automationTriggerOf,
   mentions,
   stepInTicket,
   childSteps,
   ancestorSteps,
-  putTicketStep,
   currentStep,
   ticketStartRefusal,
   applyWorkflowEdits,
@@ -48,7 +54,6 @@ import {
   canSetWorkflowEditors,
   stepIds,
   stepNodes,
-  type WorkflowActor,
   findStep,
   hasRequiredInputs,
   ownFields,
@@ -59,17 +64,15 @@ import {
   ticketAccess,
   canSeeStep,
   canReadStepHistory,
-  isPreviousStep,
-  topLevelStep,
+  historyChoices,
   stepsAssignedUnder,
   stepInputFields,
-  stepEntryRefusal,
   hasValidInputs,
-  isSameInput,
   occupiedStep,
-  stepCompletionRefusal,
   lastAdminRefusal,
   isReviewedField,
+  canReviewStep,
+  withStepFieldValue,
   proposalFiltersRefusal,
   proposalRefusal,
   withReviewedProposals,
@@ -94,13 +97,12 @@ import {
   Refused as WorkflowRefused,
 } from "@t45/contracts/models/Workflow";
 import {
-  defaultValues,
+  holdsData,
   type Field,
   type FieldValues,
   fieldValueProblem,
   fileKeys,
   groupRows,
-  holdsData,
   missingRow,
   resolveFieldPath,
   recordKeys,
@@ -108,13 +110,7 @@ import {
   valuesProblem,
 } from "@t45/contracts/models/Field";
 import type { AssignmentView } from "@t45/contracts/resources/Assignments";
-import {
-  applyScriptResultValues,
-  getScriptOutputFields,
-  readScriptCalculator,
-  readScriptExport,
-  readScriptResultValues,
-} from "@t45/contracts/models/StepCalculator";
+import { readScriptCalculator, readScriptExport } from "@t45/contracts/models/StepCalculator";
 import { buildFieldViews } from "@t45/core/fieldViews";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { STEP_COMPLETION_CAPABILITY_ID } from "@t45/contracts/resources/AgentTools";
@@ -126,12 +122,13 @@ import type {
   TicketSummaryView,
 } from "@t45/contracts/resources/Workflows";
 import { StepView } from "@t45/contracts/resources/Workflows";
-import { start, take, transitionOf } from "@t45/contracts/models/Statechart";
+import { runStatusOf } from "@t45/contracts/models/ChatOrigin";
+import { initialView } from "@t45/contracts/models/Workflow";
 import {
-  stepEvent,
-  type TicketAction,
-  ticketConfiguration,
-  workflowChart,
+  callsFor,
+  chartProblem,
+  protocolProblem,
+  operationsFor,
 } from "@t45/contracts/models/WorkflowChart";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -148,7 +145,11 @@ import { AttachmentRepository, isAttachmentId } from "../attachments/AttachmentR
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { CollectionRepository } from "../collections/CollectionRepository.ts";
 import { CollectionService } from "../collections/CollectionService.ts";
-import { type CommandLogEntry, CommandLogRepository } from "../persistence/CommandLogRepository.ts";
+import {
+  type CommandLogEntry,
+  CommandLogRepository,
+  performedBy,
+} from "../persistence/CommandLogRepository.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 import { NotificationRepository } from "./NotificationRepository.ts";
 import {
@@ -158,7 +159,7 @@ import {
 } from "@t45/contracts/models/Layout";
 import { acceptsCalculationEdits } from "@t45/contracts/models/CalculationReview";
 import { SUPPORT_BOARD, supportRequestTitle, supportSteps } from "./SupportBoard.ts";
-import { makeScriptCalculations, SCRIPT_RESULT_KEY } from "./ScriptCalculations.ts";
+import { makeScriptCalculations } from "./ScriptCalculations.ts";
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
 import { ProjectRepository } from "./ProjectRepository.ts";
@@ -166,6 +167,8 @@ import * as PerfTrace from "../PerfTrace.ts";
 
 type WorkflowRpc = RpcGroup.Rpcs<typeof Workflows>;
 type Payload<Tag extends string> = Rpc.Payload<Rpc.ExtractTag<WorkflowRpc, `workflows.${Tag}`>>;
+
+const encodeStepView = Schema.encodeEffect(Schema.fromJsonString(StepView));
 
 const toFile = ({ id, name, uploader, createdAt }: Attachment) => ({
   id,
@@ -309,32 +312,12 @@ const requestText = (request: Request | undefined) =>
           : []),
         "Help them as your task says, doing what it asks or answering it, also about what they do on this step: they see the step as you do, and work on it as its instructions and fields say. The step's tools let you do what they can do. Keep to what they asked: the rest of the step, and what you can't do beyond it, is not your reply's business unless they ask. Once done, reply to them with step_comment, saying what you did, what of it is left for a person, or answering them.",
       ].join("\n\n");
-/** What only a person does on a step, for agents to prepare and hand over rather than try. */
-const FOR_PEOPLE =
-  "A person alone approves or discards proposals, sets fields marked isReviewed and approves a calculated result: prepare what you can, then say what is left for them.";
-
-/** A ticket with its project and the version of the workflow it runs on. */
-interface Work {
-  readonly project: Project;
-  readonly version: WorkflowVersion;
-  ticket: Ticket;
-}
-
-/** What a participant, or one of its runs, tells a ticket; `by` is who sent it, if anyone. */
-type TicketEvent =
-  | { readonly verb: "start"; readonly by: string }
-  | { readonly verb: "complete" | "unblock"; readonly by: string; readonly step: Step }
-  | { readonly verb: "block"; readonly by: string; readonly step: Step; readonly reason: string }
-  | {
-      readonly verb: "ended";
-      readonly by: string | null;
-      readonly step: Step;
-      readonly chatId: ChatId;
-      readonly origin: AutomationOrigin;
-    }
-  | { readonly verb: "cancel"; readonly by: string; readonly reason: string | undefined };
+const REVIEW_INSTRUCTIONS =
+  "Use step_propose_value for fields marked isReviewed. Only a reviewer can change them, decide proposals or approve a calculated result. Never review a proposal from your own delegation.";
 
 const make = Effect.gen(function* () {
+  const programs = yield* ProgramRuntime;
+  const visits = yield* makeAutomationActors;
   const scripts = yield* makeScriptCalculations;
   const workflows = yield* WorkflowRepository;
   const projects = yield* ProjectRepository;
@@ -454,6 +437,7 @@ const make = Effect.gen(function* () {
   const { transaction } = tickets;
   const projectAccess = yield* ProjectAssistant.makeAccess;
   const activeActor = yield* makeActiveActor;
+  const authority = yield* makeAuthority;
 
   const found = <A>(effect: Effect.Effect<A | null>) =>
     effect.pipe(
@@ -463,13 +447,14 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const actorOf = (id: string) =>
-    activeActor(id).pipe(
-      Effect.map((actor): WorkflowActor => ({
-        id,
-        isOrgAdmin: actor?.role === "admin",
-      })),
+  const actorOf = Effect.fnUntraced(function* (id: string) {
+    return (
+      (yield* currentAuthority(id)) ??
+      resolveAuthority([yield* activeActor(id)]) ?? { id, role: "member" as const, authority: [] }
     );
+  });
+  const canCompleteStep = (actorId: string) =>
+    Effect.map(actorOf(actorId), (actor) => hasCapability(actor, STEP_COMPLETION_CAPABILITY_ID));
   const isActivePerson = (id: string) =>
     users.get(id).pipe(Effect.map((user) => user?.state === "active"));
 
@@ -484,7 +469,7 @@ const make = Effect.gen(function* () {
   /** The workflow's steps, by definition id, an active person is a member of in the project. */
   const memberOf = Effect.fnUntraced(function* (userId: string, projectId: string) {
     const [actor, stepIds] = yield* Effect.all(
-      [activeActor(userId), projects.members.stepIdsOf(projectId, userId)],
+      [activeActor(userId), projectAccess.memberSteps(projectId, userId)],
       { concurrency: "unbounded" },
     );
     return new Set(actor !== null ? stepIds : []);
@@ -533,13 +518,10 @@ const make = Effect.gen(function* () {
     target: Pick<CommandLogEntry, "workflowId" | "projectId" | "ticketId" | "stepId">,
     details: CommandLogEntry["details"] = {},
   ) {
-    const chatId = Option.getOrUndefined(yield* Effect.serviceOption(CurrentActor))?.chatId ?? null;
     yield* commandLog.append({
       command,
-      actorId,
-      chatId,
+      ...performedBy((yield* currentAuthority(actorId)) ?? { id: actorId }, details),
       ...target,
-      details,
       createdAt: yield* DateTime.now,
     });
   });
@@ -556,16 +538,6 @@ const make = Effect.gen(function* () {
   const nameOf = (work: Work, step: Step) => definitionOf(work, step).name;
 
   const stepIn = (work: Work, stepId: string) => stepInTicket(work.ticket, stepId);
-  const putStep = (work: Work, step: Step) => {
-    work.ticket = putTicketStep(work.ticket, step);
-  };
-
-  const save = (work: Work) =>
-    tickets.transaction(
-      tickets
-        .update(work.ticket)
-        .pipe(Effect.andThen(scripts.schedule(work.ticket.id, work.version.steps))),
-    );
   const workOf = Effect.fnUntraced(function* (ticket: Ticket) {
     const [project, version] = yield* Effect.all(
       [
@@ -585,11 +557,11 @@ const make = Effect.gen(function* () {
   const latestOf = (workflowId: string) =>
     Effect.map(versionsOf(workflowId), (versions) => versions.at(-1)!);
 
-  const loadTicket = (ticketId: string) =>
-    found(tickets.get(ticketId)).pipe(Effect.flatMap(workOf));
+  const loadTicket = (ticketId: string, lock = false) =>
+    found(lock ? tickets.lock(ticketId) : tickets.get(ticketId)).pipe(Effect.flatMap(workOf));
 
-  const loadStep = Effect.fnUntraced(function* (stepId: string) {
-    const work = yield* found(tickets.getByStepId(stepId)).pipe(Effect.flatMap(workOf));
+  const loadStep = Effect.fnUntraced(function* (stepId: string, lock = false) {
+    const work = yield* found(tickets.getByStepId(stepId, lock)).pipe(Effect.flatMap(workOf));
     const step = stepIn(work, stepId);
     if (step === null) return yield* new NotFound();
     return { work, step };
@@ -604,9 +576,9 @@ const make = Effect.gen(function* () {
     if (!canSeeStep(yield* accessOf(work, userId), work.ticket, step)) return yield* new NotFound();
   });
 
-  const loadAutomationStep = Effect.fnUntraced(function* (origin: AutomationOrigin) {
+  const loadAutomationStep = Effect.fnUntraced(function* (origin: AutomationOrigin, lock = false) {
     if (origin.trigger.type !== "step") return yield* new NotFound();
-    const work = yield* loadTicket(origin.trigger.ticketId);
+    const work = yield* loadTicket(origin.trigger.ticketId, lock);
     const step = stepIn(work, origin.trigger.stepId);
     if (
       step === null ||
@@ -615,35 +587,37 @@ const make = Effect.gen(function* () {
       return yield* new NotFound();
     return { work, step };
   });
-  /** Where the running chat a request comes from started, or null for a request from no chat. */
-  const chatOrigin = Effect.gen(function* () {
-    const chatId = Option.getOrUndefined(yield* Effect.serviceOption(CurrentActor))?.chatId;
-    return chatId === undefined ? null : yield* chatRepository.origins.get(chatId);
-  });
-  /** A running chat's agent reaches only its conversation's project. */
+  /** A delegated execution keeps the initiating chat's narrower scope. */
+  const chatOrigin = Effect.map(
+    Effect.serviceOption(CurrentActor),
+    (actor) => Option.getOrUndefined(actor)?.origin ?? null,
+  );
+  const isOutsideProject = (origin: Effect.Success<typeof chatOrigin>, projectId: string) =>
+    origin?.kind === "conversation"
+      ? origin.projectId !== projectId || origin.stepId !== null
+      : origin?.trigger.type === "step";
   const requireChatProject = Effect.fnUntraced(function* (projectId: string) {
     const origin = yield* chatOrigin;
-    if (origin !== null && (origin.kind !== "conversation" || origin.projectId !== projectId))
-      return yield* new NotFound();
+    if (isOutsideProject(origin, projectId)) return yield* new NotFound();
   });
   /** A step as a request reaches it: an automation's run reaches only its own. */
-  const loadStepFor = Effect.fnUntraced(function* (stepId: string) {
+  const loadStepFor = Effect.fnUntraced(function* (stepId: string, lock = false) {
     const origin = yield* chatOrigin;
-    if (origin?.kind === "automation") {
-      const loaded = yield* loadAutomationStep(origin);
+    if (origin?.kind === "automation" && origin.trigger.type === "step") {
+      const loaded = yield* loadAutomationStep(origin, lock);
       if (loaded.step.id !== stepId) return yield* new NotFound();
       return { ...loaded, isAutomationRun: true };
     }
     // A conversation held on a step reaches only that step.
-    if (origin !== null && origin.stepId !== null && origin.stepId !== stepId)
+    if (origin?.kind === "conversation" && origin.stepId !== null && origin.stepId !== stepId)
       return yield* new NotFound();
-    const loaded = yield* loadStep(stepId);
-    if (origin !== null && origin.projectId !== loaded.work.project.id)
+    const loaded = yield* loadStep(stepId, lock);
+    if (origin?.kind === "conversation" && origin.projectId !== loaded.work.project.id)
       return yield* new NotFound();
     return { ...loaded, isAutomationRun: false };
   });
   const loadForCommand = Effect.fnUntraced(function* (actorId: string, stepId: string) {
-    const { work, step, isAutomationRun } = yield* loadStepFor(stepId);
+    const { work, step, isAutomationRun } = yield* loadStepFor(stepId, true);
     yield* requireSees(work, step, actorId);
     yield* isAutomationRun ? requireWorkingStep(work, step) : requireOpen(work);
     return { work, step };
@@ -676,27 +650,10 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const triggerOf = (work: Work, step: Step, automationId: AutomationId) =>
+    automationTriggerOf(work.version.chart, step.stepDefinitionId, automationId);
   const stepRuns = (work: Work, step: Step) =>
     chatRepository.origins.listByTrigger({ ticketId: work.ticket.id, stepId: step.id });
-  /** Stops the step's runs that `matches` names, but never `keep`, the run asking. */
-  const stopStepRuns = Effect.fnUntraced(function* (
-    work: Work,
-    step: Step,
-    matches: (automationId: AutomationId) => boolean = () => true,
-    keep: ChatId | null = null,
-  ) {
-    const stopped: Array<ChatId> = [];
-    for (const run of yield* stepRuns(work, step)) {
-      if (
-        run.chatId !== keep &&
-        matches(run.trigger.automationId) &&
-        (yield* chats.requestStop(run.chatId))
-      )
-        stopped.push(run.chatId);
-    }
-    return stopped;
-  });
-
   /**
    * The linked records an automation's first message shows: an input's with only the columns its
    * table shows, none of the step's own. Its tools read the rest.
@@ -787,9 +744,9 @@ const make = Effect.gen(function* () {
         text: [
           `You are working on "${definition.name}" of "${work.ticket.title}" in "${work.project.name}".`,
           automation.prompt,
-          "Use step_get_fields to read the input and output values you need. The list below identifies the input and output fields available to you. Use step_propose_value for reviewed fields and step_set_field for other fields.",
+          "Use step_get_fields to read the input and output values you need. The list below identifies the input and output fields available to you. Use step_set_field for ordinary fields.",
           encodeCompactJson(listAutomationFields(work, step)),
-          FOR_PEOPLE,
+          REVIEW_INSTRUCTIONS,
           handoff === undefined ? "" : formatHandoff(handoff),
           requestText(request),
         ]
@@ -813,7 +770,7 @@ const make = Effect.gen(function* () {
         instructions ? `Instructions for this step:\n${instructions}` : "",
         formatAutomationContext(brief),
         `Your automation: ${automation.prompt}. Other people and automations may work on this step at the same time. Do not wait for their work or unrelated fields and sub-steps to be complete.`,
-        FOR_PEOPLE,
+        REVIEW_INSTRUCTIONS,
         handoff === undefined ? "" : formatHandoff(handoff),
         requestText(request),
       ]
@@ -827,74 +784,29 @@ const make = Effect.gen(function* () {
       ])).map(stepFileForChat),
     };
   });
-  /**
-   * When a phase of an automation ends well on a step, starts its next phase there: that phase's
-   * agent, with its own step access and the previous phase's final answer, as a run of the same
-   * automation. True when the automation goes on.
-   */
-  const startNextPhase = Effect.fnUntraced(function* (
-    chatId: ChatId,
-    origin: AutomationOrigin,
-    work: Work,
-    step: Step,
-  ) {
-    const { trigger } = origin;
-    if (trigger.type !== "step") return false;
-    if ((yield* chatRepository.get(chatId))?.status !== null) return false;
-    const automation = yield* automations.get(trigger.automationId);
-    const ended = trigger.phase ?? 1;
-    // The phases after the first are numbered from 2.
-    const next = automation?.nextPhases?.[ended - 1];
-    if (automation === null || next === undefined) return false;
-    const { startedByActorId } = trigger;
-    const answer = yield* chats.finalAnswer(chatId);
-    const reason = yield* Effect.gen(function* () {
-      if (!(yield* canRunOnSteps(next.agentId, startedByActorId, work, step)))
-        return "automation_unavailable" as const;
-      yield* startStepRun(
-        work,
-        step,
-        {
-          ...automation,
-          agentId: next.agentId,
-          prompt: next.prompt,
-          stepContext: next.stepContext ?? automation.stepContext ?? "included",
-        },
-        { startedByActorId, isAutomatic: true, phase: ended + 1 },
-        answer === null ? undefined : { title: automation.title, phase: ended, answer },
-      );
-      return null;
-    }).pipe(
-      Effect.catchTags({
-        ChatRefused: (refused) =>
-          Effect.succeed(SKIP_REASON_OF_CHAT_REFUSAL[refused.reason] ?? "automation_unavailable"),
-      }),
-      // A new chat's id is never taken.
-      Effect.orDie,
-    );
-    if (reason === null) return true;
-    const skipped = { automationId: automation.id, reason, at: yield* DateTime.now };
-    putStep(work, { ...step, skippedAutomations: [...(step.skippedAutomations ?? []), skipped] });
-    return false;
-  });
-  /** Whether `actorId` may run the agent on `step`, which the agent must see itself. */
+  /** Check the same delegation before building the prompt and before dispatch. */
   const canRunOnSteps = Effect.fnUntraced(function* (
-    agentId: string,
+    automation: Automation,
     actorId: string,
     work: Work,
     step: Step,
+    agentId = automation.agentId,
+    initiators?: ReadonlyArray<string>,
+    restrictedAtStart = false,
   ) {
-    const [agent, access, agentCaps] = yield* Effect.all(
-      [agents.get(agentId), accessOf(work, agentId), capabilities.listForAgent(agentId)],
+    const [agent, agentCaps, caller] = yield* Effect.all(
+      [
+        agents.get(agentId),
+        capabilities.listForAgent(agentId),
+        authority.resolve(initiators ?? (yield* participantIds(actorId))),
+      ],
       { concurrency: "unbounded" },
     );
-    if (agent === null) return false;
-    return (
-      canWorkSteps(agent, agentCaps) &&
-      canUse(agent, actorId) &&
-      // A done step's agent reads it as people do, to answer about it.
-      (canSeeStep(access, work.ticket, step) || canBrowseHistory(work, access, step))
-    );
+    if (!agent || !caller || !canWorkSteps(agent, agentCaps)) return false;
+    const actor = authorizeAgent(caller, agent, automation, restrictedAtStart);
+    if (!actor) return false;
+    const access = yield* accessOf(work, agentId).pipe(Effect.provideService(CurrentActor, actor));
+    return canSeeStep(access, work.ticket, step) || canBrowseHistory(work, access, step);
   });
   /** Whoever runs a step's automation must be able to use its agent. */
   const requireStepAutomation = Effect.fnUntraced(function* (
@@ -904,7 +816,7 @@ const make = Effect.gen(function* () {
     step: Step,
   ) {
     const automation = yield* automations.get(id);
-    if (automation === null || !(yield* canRunOnSteps(automation.agentId, actorId, work, step)))
+    if (automation === null || !(yield* canRunOnSteps(automation, actorId, work, step)))
       return yield* refuse("invalid_automations");
     return automation;
   });
@@ -915,18 +827,31 @@ const make = Effect.gen(function* () {
     automation: Automation,
     trigger: {
       readonly startedByActorId: string;
+      readonly authorityIds?: ReadonlyArray<string>;
+      readonly requiresMembership?: boolean;
       readonly isAutomatic: boolean;
       readonly phase?: number;
+      readonly callHandle?: string;
     },
     handoff?: Handoff,
     request?: Request,
   ) {
+    const actor = trigger.callHandle === undefined ? yield* visits.get(step.id) : null;
+    const callHandle =
+      actor?.run(
+        automation.id,
+        definitionOf(work, step).automationIds.filter(
+          (id) => triggerOf(work, step, id) === "step_entry",
+        ),
+      ).handle ?? trigger.callHandle!;
     yield* chats.startAutomation(
       {
         type: "step",
+        callHandle,
         ticketId: work.ticket.id,
         stepId: step.id,
         automationId: automation.id,
+        authorityIds: yield* participantIds(trigger.startedByActorId),
         ...trigger,
       },
       automation.agentId,
@@ -935,9 +860,10 @@ const make = Effect.gen(function* () {
         input: yield* buildAutomationInput(work, step, automation, handoff, request),
       },
     );
+    if (actor) yield* visits.save(work.ticket.id, step.id, actor);
   });
   /**
-   * Starts the automations the project runs on the step for `trigger`, using each agent's own
+   * Starts the automations the workflow runs on the step for `trigger`, using each agent's own
    * access, and returns why each that couldn't start didn't. It runs in the same transaction as
    * what triggers it, so the runs start once.
    */
@@ -948,9 +874,7 @@ const make = Effect.gen(function* () {
   ) {
     const at = yield* DateTime.now;
     const skipped = yield* Effect.forEach(
-      definitionOf(work, step).automationIds.filter(
-        (id) => automationTriggerOf(work.project, step.stepDefinitionId, id) === trigger,
-      ),
+      definitionOf(work, step).automationIds.filter((id) => triggerOf(work, step, id) === trigger),
       (automationId) =>
         Effect.gen(function* () {
           if (step.assignee === null) return "no_assignee" as const;
@@ -981,224 +905,165 @@ const make = Effect.gen(function* () {
     );
     return skipped.filter((entry) => entry !== null);
   });
-  /**
-   * Once the last of the step's entry automations ends, each one's latest run having completed or
-   * been stopped, starts the automations the project runs when they finish.
-   */
-  const startFinishedAutomations = Effect.fnUntraced(function* (
-    work: Work,
-    step: Step,
-    ended: AutomationId,
-  ) {
-    const isEntry = (id: AutomationId) =>
-      automationTriggerOf(work.project, step.stepDefinitionId, id) === "step_entry";
-    if (!isEntry(ended)) return;
-    const runs = yield* stepRuns(work, step);
-    if (runs.some((run) => run.status === "running")) return;
-    const isEveryEntryDone = definitionOf(work, step)
-      .automationIds.filter(isEntry)
-      .every((id) => {
-        const status = runs.findLast((run) => run.trigger.automationId === id)?.status;
-        return status === "completed" || status === "stopped";
-      });
-    if (!isEveryEntryDone) return;
-    const skipped = yield* startTriggeredAutomations(work, step, "entry_automations_finished");
-    if (skipped.length === 0) return;
-    putStep(work, {
-      ...step,
-      skippedAutomations: [...(step.skippedAutomations ?? []), ...skipped],
-    });
-  });
-  const isStepMember = (work: Work, step: Step, userId: string) =>
-    Effect.map(memberOf(userId, work.project.id), (steps) =>
-      steps.has(topLevelStep(work.ticket, step).stepDefinitionId),
-    );
-  /** The ticket's step of the definition `stepDefinitionId`. */
-  const liveStepOf = (work: Work, stepDefinitionId: string) =>
-    work.ticket.steps.findLast((step) => step.stepDefinitionId === stepDefinitionId)!;
   const notifyRunEnded = (work: Work, step: Step, actorId: string | null) =>
     notify({ kind: "automation_ended", to: step.assignee, project: work.project, step, actorId });
-  /**
-   * The step as it completes, its calculated result's values in, or why it can't complete yet.
-   * The next step is entered whole or not at all, so nothing completes when it can't start.
-   */
-  const completionOf = Effect.fnUntraced(function* (work: Work, step: Step, by: string | null) {
-    const definition = definitionOf(work, step);
-    const binding = definition.calculator;
-    if (binding?.kind === "script") {
-      const result = yield* scripts.read(work.ticket, definition);
-      if (result === null) return yield* refuse("calculation_pending");
-      if (binding.review) {
-        if (by !== null && (yield* agents.get(by)) !== null)
-          return yield* new AccessDenied({ message: "A step member sends the calculated result." });
-        if (!result.snapshot.review?.canApprove) return yield* refuse("calculation_not_ready");
-        if (step.calculation?.approvedRevision !== result.snapshot.inputRevision)
-          return yield* refuse("calculation_changed");
-      }
-      step = {
-        ...step,
-        values: applyScriptResultValues(step.values, readScriptResultValues(result.snapshot)),
-      };
-    }
-    const refusal = stepCompletionRefusal(work.version.steps, definition, work.ticket, step);
-    if (refusal !== null) return yield* refuse(refusal);
-    const steps = work.version.steps;
-    const next = step.parentStepId === null ? steps[steps.indexOf(definition) + 1] : undefined;
-    const completed = putTicketStep(work.ticket, {
-      ...step,
-      status: { type: "completed", at: yield* DateTime.now },
-    });
-    const entryRefusal = next === undefined ? null : stepEntryRefusal(steps, completed, next);
-    if (entryRefusal !== null) return yield* refuse(entryRefusal);
-    return step;
+  const programRunsFor = (work: Work, step: Step) => {
+    const ids = callsFor(work.version, work.ticket, step);
+    return ids.length ? programs.listForStep(ids) : Effect.succeed([]);
+  };
+  const archiveVisit = Effect.fnUntraced(function* (work: Work, step: Step) {
+    const snapshot = {
+      ...(yield* stepContents(work, step)),
+      programRuns: yield* programRunsFor(work, step),
+    };
+    const linkedFileIds = (fields: ReadonlyArray<FieldView>): ReadonlyArray<AttachmentId> =>
+      fields.flatMap((field) => [
+        ...field.records.flatMap((record) => record.files.map(({ id }) => id)),
+        ...field.rows.flatMap((row) => linkedFileIds(row.fields)),
+      ]);
+    const fields = [...snapshot.fields, ...snapshot.inputs];
+    const attachments = new Set([
+      ...snapshot.files.map(({ id }) => id),
+      ...buildFieldFileIds(fields).filter(isAttachmentId),
+      ...linkedFileIds(fields),
+    ]);
+    yield* tickets.completedSteps.save(work.ticket.id, step.id, snapshot, [...attachments]);
   });
-  /**
-   * Enters the step of `stepDefinitionId`. It goes to its default assignee, else to whoever
-   * started the ticket, else to its parent's assignee or that of the step the event completes:
-   * the first who is a member of it. A workflow step entered after another holds its calculated
-   * result's values when its inputs already have one.
-   */
-  const enter = Effect.fnUntraced(function* (
-    work: Work,
-    event: TicketEvent,
-    stepDefinitionId: string,
-  ) {
-    const { step: definition, parentId } = findStep(work.version.steps, stepDefinitionId)!;
-    const parent = parentId === null ? null : liveStepOf(work, parentId);
-    const completed = event.verb === "complete" ? event.step : null;
-    const memberStepId =
-      parent === null ? definition.id : topLevelStep(work.ticket, parent).stepDefinitionId;
-    const candidates = [
-      work.project.defaultAssignees[definition.id],
-      work.ticket.creatorUserId,
-      parent === null ? (completed?.assignee ?? null) : parent.assignee,
-    ].flatMap((userId) => userId ?? []);
-    const assignee = yield* Effect.findFirst(candidates, (userId) =>
-      Effect.map(memberOf(userId, work.project.id), (steps) => steps.has(memberStepId)),
-    );
-    const step = Step.make({
-      stepDefinitionId: definition.id,
-      status: { type: "working", at: yield* DateTime.now },
-      parentStepId: parent?.id ?? null,
-      assignee: Option.getOrNull(assignee),
-      values: defaultValues(ownFields(definition)),
-    });
-    putStep(work, step);
-    yield* notify({
-      kind: "to_do",
-      to: step.assignee,
-      project: work.project,
-      step,
-      actorId: event.by,
-    });
-    if (parent !== null || completed === null || definition.calculator?.kind !== "script") return;
-    const values = yield* scripts.readValues(work.ticket, definition);
-    if (values !== null)
-      putStep(work, { ...step, values: applyScriptResultValues(step.values, values) });
+
+  const { send, change, receive, requestAutomation, isStepMember } = yield* makeTicketExecution({
+    scripts,
+    memberOf,
+    actorOf,
+    canCompleteStep,
+    archiveVisit,
+    startTriggeredAutomations,
+    assigned: (work, step, by) =>
+      notify({ kind: "to_do", to: step.assignee, project: work.project, step, actorId: by }),
+    started: (work, step, by, command) => record(command, by, targetOf(work, step)),
   });
-  /**
-   * Carries out one of the ticket's actions for `event`. An action that refuses the event does so
-   * before its first write.
-   */
-  const carryOut = Effect.fnUntraced(function* (
-    work: Work,
-    event: TicketEvent,
-    action: TicketAction,
-  ) {
-    if (action.type === "finish") {
-      work.ticket = { ...work.ticket, status: { type: "done" } };
-      return;
-    }
-    if (action.type === "cancel") {
-      const reason = event.verb === "cancel" ? event.reason : undefined;
-      for (const step of work.ticket.steps) yield* stopStepRuns(work, step);
-      work.ticket = {
-        ...work.ticket,
-        status: reason ? { type: "cancelled", reason } : { type: "cancelled" },
-      };
-      return;
-    }
-    if (action.type === "enter") return yield* enter(work, event, action.step);
-    const step = liveStepOf(work, action.step);
-    switch (action.type) {
-      case "startEntryAutomations": {
-        const skippedAutomations = yield* startTriggeredAutomations(work, step, "step_entry");
-        if (skippedAutomations.length > 0) putStep(work, { ...step, skippedAutomations });
-        return;
-      }
-      case "complete": {
-        const completing = yield* completionOf(work, step, event.by);
-        // Completing a step stops its runs except the run asking, which goes on to its end.
-        const chatId =
-          Option.getOrUndefined(yield* Effect.serviceOption(CurrentActor))?.chatId ?? null;
-        yield* stopStepRuns(work, step, undefined, chatId);
-        const snapshot = yield* stepContents(work, completing);
-        const linkedFileIds = (fields: ReadonlyArray<FieldView>): ReadonlyArray<AttachmentId> =>
-          fields.flatMap((field) => [
-            ...field.records.flatMap((record) => record.files.map(({ id }) => id)),
-            ...field.rows.flatMap((row) => linkedFileIds(row.fields)),
-          ]);
-        const fields = [...snapshot.fields, ...snapshot.inputs];
-        const attachments = new Set([
-          ...snapshot.files.map(({ id }) => id),
-          ...buildFieldFileIds(fields).filter(isAttachmentId),
-          ...linkedFileIds(fields),
-        ]);
-        yield* tickets.completedSteps.save(work.ticket.id, step.id, snapshot, [...attachments]);
-        putStep(work, { ...completing, status: { type: "completed", at: yield* DateTime.now } });
-        return;
-      }
-      case "block": {
-        const reason = event.verb === "block" ? event.reason.trim() : "";
-        if (!reason) return yield* refuse("reason_required");
-        yield* stopStepRuns(work, step);
-        putStep(work, { ...step, status: { type: "blocked", at: yield* DateTime.now, reason } });
-        return;
-      }
-      case "unblock":
-        putStep(work, { ...step, status: { type: "working", at: yield* DateTime.now } });
-        return;
-      case "continueAutomation": {
-        if (event.verb !== "ended") return;
-        // A run someone stopped skips its next phases; the assignee hears once its last phase ends.
-        if (event.by === null && (yield* startNextPhase(event.chatId, event.origin, work, step)))
-          return;
-        if (event.origin.trigger.type === "step")
-          yield* startFinishedAutomations(work, step, event.origin.trigger.automationId);
-        return yield* notifyRunEnded(work, step, event.by);
-      }
-      case "reportRunEnd":
-        return yield* notifyRunEnded(work, step, event.by);
-    }
-  });
-  /**
-   * The ticket as an actor: its workflow's chart decides what `event` does, and the ticket carries
-   * out the chart's actions and saves itself in the event's transaction. Fails with the event's
-   * refusal when the chart takes no transition for it or an action refuses it.
-   */
-  const send = Effect.fnUntraced(function* (work: Work, event: TicketEvent) {
-    const chart = workflowChart(work.version.steps);
-    const configuration = ticketConfiguration(work.version.steps, work.ticket);
-    const type = "step" in event ? stepEvent(event.verb, event.step.stepDefinitionId) : event.verb;
-    const transition = transitionOf(chart, configuration, type);
-    if (transition === undefined)
-      return yield* refuse(
-        work.ticket.status.type === "open" ? "step_not_actionable" : "ticket_not_open",
-      );
-    const unchanged = work.ticket;
-    const { actions, invocations } = take(chart, configuration, transition);
-    for (const action of [...actions, ...invocations]) yield* carryOut(work, event, action);
-    if (work.ticket !== unchanged) yield* save(work);
+
+  const sendEvent = Effect.fnUntraced(function* (actorId: string, input: Payload<"sendEvent">) {
+    const { work, step } = yield* loadForCommand(actorId, input.stepId);
+    yield* send(work, { verb: "message", step, by: actorId, message: input.event });
+    yield* record("workflows.sendEvent", actorId, targetOf(work, step), {
+      event: input.event.type,
+    });
+    const current = currentStep(work.ticket);
+    const nextStepId =
+      current && (yield* isStepMember(work, current, actorId))
+        ? isLive(stepIn(work, step.id)!)
+          ? step.id
+          : current.id
+        : null;
+    return { nextStepId };
   }, transaction);
-  /** A run's end, told to the ticket of its step; `by` stopped the run, if anyone did. */
+
+  /** The chat's durable call handle routes this reply to the exact visit and phase that asked. */
   const runEnded = Effect.fnUntraced(function* (chatId: ChatId, by: string | null) {
     const origin = yield* chatRepository.origins.get(chatId);
     if (origin?.kind !== "automation" || origin.trigger.type !== "step") return;
-    const loaded = yield* loadAutomationStep(origin).pipe(Effect.option);
+    const loaded = yield* loadAutomationStep(origin, true).pipe(Effect.option);
     if (Option.isNone(loaded)) return;
     const { work, step } = loaded.value;
-    yield* send(work, { verb: "ended", by, step, chatId, origin }).pipe(Effect.orDie);
-  });
+    const { automationId, callHandle, phase = 1, startedByActorId, authorityIds } = origin.trigger;
+    const chat = yield* chatRepository.get(chatId);
+    if (by === null && chat?.status === "interrupted") return;
+    if (!callHandle || work.ticket.status.type !== "open" || !isActionable(step))
+      return yield* notifyRunEnded(work, step, by);
+    let status =
+      by !== null
+        ? ("stopped" as const)
+        : chat === null
+          ? ("failed" as const)
+          : runStatusOf(chat.status);
+    if (status === "running") return;
+    const automation = yield* automations.get(automationId);
+    const next = automation?.nextPhases?.[phase - 1];
+    const actor = yield* visits.get(step.id);
+    const outcome = actor.end(callHandle, {
+      automationId,
+      phase,
+      status,
+      hasNext: next !== undefined,
+    });
+    if (!outcome) return;
+    let updated = step;
+    const call = outcome.phase;
+    if (call && next && automation) {
+      const answer = yield* chats.finalAnswer(chatId);
+      const reason = yield* Effect.gen(function* () {
+        if (
+          !(yield* canRunOnSteps(
+            automation,
+            startedByActorId,
+            work,
+            step,
+            next.agentId,
+            authorityIds,
+            origin.trigger.requiresMembership,
+          ))
+        )
+          return "automation_unavailable" as const;
+        yield* startStepRun(
+          work,
+          step,
+          {
+            ...automation,
+            agentId: next.agentId,
+            prompt: next.prompt,
+            stepContext: next.stepContext ?? automation.stepContext ?? "included",
+          },
+          {
+            startedByActorId,
+            isAutomatic: true,
+            phase: call.phase,
+            callHandle: call.handle,
+            ...(authorityIds ? { authorityIds } : {}),
+            ...(origin.trigger.requiresMembership ? { requiresMembership: true } : {}),
+          },
+          answer === null ? undefined : { title: automation.title, phase, answer },
+        );
+        return null;
+      }).pipe(
+        Effect.catchTags({
+          ChatRefused: (refused) =>
+            Effect.succeed(SKIP_REASON_OF_CHAT_REFUSAL[refused.reason] ?? "automation_unavailable"),
+        }),
+        Effect.orDie,
+      );
+      if (reason === null) return yield* visits.save(work.ticket.id, step.id, actor);
+      actor.abandon(call.handle);
+      status = "failed";
+      const skipped = { automationId, reason, at: yield* DateTime.now };
+      updated = { ...step, skippedAutomations: [...(step.skippedAutomations ?? []), skipped] };
+    }
+    yield* visits.save(work.ticket.id, step.id, actor);
+    const data = yield* chatRepository.origins.result(chatId);
+    yield* receive(work, {
+      verb: "child",
+      by,
+      step: updated,
+      slot: automationId,
+      isOutcome: true,
+      message: { type: status, data },
+    }).pipe(
+      Effect.catch((error) => Effect.logWarning("Workflow declined a run outcome", { error })),
+    );
+    const current = stepIn(work, step.id);
+    if (outcome.joined && work.ticket.status.type === "open" && current && isActionable(current)) {
+      const skipped = yield* startTriggeredAutomations(work, current, "entry_automations_finished");
+      if (skipped.length)
+        yield* send(work, {
+          verb: "recorded",
+          by: startedByActorId,
+          step: {
+            ...current,
+            skippedAutomations: [...(current.skippedAutomations ?? []), ...skipped],
+          },
+        }).pipe(Effect.orDie);
+    }
+    yield* notifyRunEnded(work, step, by);
+  }, transaction);
 
   const resolveField = (work: Work, step: Step, path: string) => {
     const resolved = resolveFieldPath(ownFields(definitionOf(work, step)), path);
@@ -1216,21 +1081,6 @@ const make = Effect.gen(function* () {
     }
     return Effect.succeed(resolved.field);
   };
-
-  const withoutRemovedRows = Effect.fnUntraced(function* (
-    step: Step,
-    path: string,
-    keep: ReadonlyArray<string>,
-  ) {
-    const removed = (key: string | null) =>
-      key !== null &&
-      key.startsWith(`${path}.`) &&
-      !keep.includes(key.slice(path.length + 1).split(".")[0] ?? "");
-    for (const file of yield* files.forStep(step.id)) {
-      if (removed(file.fieldKey)) yield* files.detach(file.id);
-    }
-    return Object.fromEntries(Object.entries(step.values).filter(([key]) => !removed(key)));
-  });
 
   const buildStepFieldViews = (work: Work, step: Step) =>
     buildCurrentStepFieldViews(definitionOf(work, step).fields, step.values);
@@ -1346,7 +1196,7 @@ const make = Effect.gen(function* () {
     for (const project of yield* projectAccess.list(actorId)) {
       const version = yield* adoptedOf(project);
       const memberSteps = yield* memberOf(actorId, project.id);
-      const first = version?.steps[0];
+      const first = initialView(version);
       if (ticketStartRefusal(memberSteps, project, version) !== null || !version || !first)
         continue;
       const workflow = yield* found(workflows.get(project.workflowId));
@@ -1367,7 +1217,8 @@ const make = Effect.gen(function* () {
             : [],
         ),
         startsOnEntry: first.automationIds.some(
-          (automationId) => automationTriggerOf(project, first.id, automationId) === "step_entry",
+          (automationId) =>
+            automationTriggerOf(version.chart, first.id, automationId) === "step_entry",
         ),
       });
     }
@@ -1398,13 +1249,13 @@ const make = Effect.gen(function* () {
     );
     if (actor === null) return yield* new NotFound();
     if (project.workflowVersionId === null) {
-      const steps = new Set(yield* projects.members.stepIdsOf(project.id, actorId));
+      const steps = new Set(yield* projectAccess.memberSteps(project.id, actorId));
       if (steps.size === 0) return yield* new NotFound();
       return yield* new WorkflowRefused({ reason: "not_adopted" });
     }
     const [stepIds, open, ticketVersions, adopted] = yield* Effect.all(
       [
-        projects.members.stepIdsOf(project.id, actorId),
+        projectAccess.memberSteps(project.id, actorId),
         tickets.listOpenSummaries(project.id),
         versionsOf(project.workflowId),
         adoptedOf(project),
@@ -1501,6 +1352,20 @@ const make = Effect.gen(function* () {
         return yield* refuse("invalid_attachment");
   });
 
+  const validateChart = Effect.fnUntraced(function* (
+    actorId: string,
+    chart: WorkflowVersion["chart"] | null,
+    steps: ReadonlyArray<StepDefinition>,
+  ) {
+    if (!chart) return;
+    const problem =
+      chartProblem(chart, steps) ??
+      (chart.states.some((state) => state.programs?.length)
+        ? protocolProblem(chart, yield* programs.list(yield* actorOf(actorId)))
+        : null);
+    if (problem) return yield* new WorkflowRefused({ reason: "invalid_chart", detail: problem });
+  });
+
   const createWorkflow = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"createWorkflow">,
@@ -1508,6 +1373,7 @@ const make = Effect.gen(function* () {
     const steps = applyWorkflowEdits([], input.edits ?? [], []);
     if (steps === null) return yield* refuse("invalid_edit");
     if (!hasValidInputs(steps)) return yield* refuse("invalid_input");
+    yield* validateChart(actorId, input.chart, steps);
     const workflow: Workflow = {
       id: generateId(),
       name: input.name,
@@ -1526,6 +1392,7 @@ const make = Effect.gen(function* () {
       revision: 0,
       isFrozen: false,
       steps,
+      ...(input.chart ? { chart: input.chart } : {}),
     });
     yield* record("workflows.createWorkflow", actorId, { workflowId: workflow.id });
     return { workflowId: workflow.id };
@@ -1587,17 +1454,22 @@ const make = Effect.gen(function* () {
     if (!(yield* scripts.validate(steps, workflow))) return yield* refuse("invalid_calculator");
     yield* requireAttachable(actorId, workflow, input.edits, steps);
     yield* bindExportTemplates(actorId, workflow.id, steps);
+    const chart = input.chart === undefined ? latest.chart : input.chart;
+    yield* validateChart(actorId, chart, steps);
+    const { chart: previous, ...base } = latest;
+    const definition = { steps, ...(chart ? { chart } : {}) };
     const saved: WorkflowVersion =
-      latest.isFrozen && !isLayoutChangeOnly(latest.steps, steps)
+      latest.isFrozen &&
+      (!isLayoutChangeOnly(latest.steps, steps) || !Equal.equals(previous, chart ?? undefined))
         ? {
             id: generateId(),
             workflowId: workflow.id,
             number: latest.number + 1,
             revision: 0,
             isFrozen: false,
-            steps,
+            ...definition,
           }
-        : { ...latest, revision: latest.revision + 1, steps };
+        : { ...base, revision: latest.revision + 1, ...definition };
     yield* workflows.versions.save(saved);
     // Tickets use the current presentation of the same fields and calculator.
     const layouts = changedLayouts(latest.steps, steps);
@@ -1689,7 +1561,10 @@ const make = Effect.gen(function* () {
       const versions = yield* versionsOf(project.workflowId);
       if (
         changes.stepHistoryAccess.some(
-          (entry) => !versions.some(({ steps }) => isPreviousStep(steps, entry)),
+          (entry) =>
+            !versions.some((version) =>
+              historyChoices(version, entry.stepId).some(({ id }) => id === entry.previousStepId),
+            ),
         )
       )
         return yield* refuse("invalid_step_history");
@@ -1735,7 +1610,9 @@ const make = Effect.gen(function* () {
     input: Payload<"addStepMember">,
   ) {
     const member = yield* loadMembership(actorId, input);
-    if ((yield* activeActor(member.userId)) === null) return yield* refuse("invalid_people_ref");
+    const participant = (yield* authority.resolve([member.userId]))?.authority[0];
+    if (!participant || (participant.kind === "program" && participant.grantsOf !== participant.id))
+      return yield* refuse("invalid_people_ref");
     yield* projects.members.add(member);
     yield* record(
       "workflows.addStepMember",
@@ -1797,14 +1674,14 @@ const make = Effect.gen(function* () {
     const project = yield* found(projects.get(input.projectId));
     const version = yield* adoptedOf(project);
     const refusal = ticketStartRefusal(yield* memberOf(actorId, project.id), project, version);
-    const first = version?.steps[0];
+    const first = initialView(version);
     if (refusal !== null || version === null || first === undefined)
       return yield* refuse(refusal ?? "not_adopted");
     return yield* openTicket("workflows.startTicket", actorId, project, version, first, input);
   }, transaction);
 
   const openTicket = Effect.fnUntraced(function* (
-    command: WorkflowRpc["_tag"],
+    command: "workflows.startTicket" | "workflows.fileSupportRequest",
     actorId: string,
     project: Project,
     version: WorkflowVersion,
@@ -1833,30 +1710,8 @@ const make = Effect.gen(function* () {
         createdAt: at,
       },
     };
-    yield* tickets.insert(work.ticket);
-    const started = start(workflowChart(version.steps));
-    const event: TicketEvent = { verb: "start", by: actorId };
-    for (const action of started.actions) yield* carryOut(work, event, action);
-    const entered = liveStepOf(work, first.id);
-    for (const fieldKey of fileKeys(provided, values)) {
-      const id = values[fieldKey];
-      if (!isAttachmentId(id)) return yield* refuse("invalid_attachment");
-      const claimed = yield* files.claimForStep({
-        id,
-        actor: actorId,
-        stepId: entered.id,
-        fieldKey,
-      });
-      if (claimed === null) return yield* new NotFound();
-      if (claimed.sizeBytes === 0) return yield* refuse("invalid_attachment");
-    }
-    const step = { ...entered, values: { ...entered.values, ...values } };
-    putStep(work, step);
-    // Logged first, so the step's history starts with the ticket's creation.
-    yield* record(command, actorId, targetOf(work, step));
-    for (const action of started.invocations) yield* carryOut(work, event, action);
-    yield* save(work);
-    return { ticketId: work.ticket.id, stepId: step.id };
+    yield* send(work, { verb: "start", by: actorId, values, command });
+    return { ticketId: work.ticket.id, stepId: currentStep(work.ticket)!.id };
   });
 
   /**
@@ -1925,11 +1780,8 @@ const make = Effect.gen(function* () {
       ),
     };
     if (input.stepId !== undefined) {
-      const ticket = yield* found(tickets.getByStepId(input.stepId));
-      const view = yield* getStep(actorId, ticket.id, input.stepId);
-      const bytes = new TextEncoder().encode(
-        yield* Effect.orDie(Schema.encodeEffect(Schema.fromJsonString(StepView))(view)),
-      );
+      const view = yield* getStep(actorId, input.stepId);
+      const bytes = new TextEncoder().encode(yield* Effect.orDie(encodeStepView(view)));
       const file = yield* files
         .upload(
           {
@@ -1948,7 +1800,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const project = yield* supportBoard();
         const version = yield* adoptedOf(project);
-        const first = version?.steps[0];
+        const first = initialView(version);
         if (version === null || first === undefined) return yield* refuse("not_adopted");
         return yield* openTicket("workflows.fileSupportRequest", actorId, project, version, first, {
           title: supportRequestTitle(input.problem),
@@ -1963,7 +1815,7 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"cancelTicket">,
   ) {
-    const work = yield* loadTicket(input.ticketId);
+    const work = yield* loadTicket(input.ticketId, true);
     // Cancelling manages the ticket without reading it; no membership or other role allows it.
     if (!isProjectAdmin(yield* actorOf(actorId), work.project))
       return yield* refuse("not_project_admin");
@@ -1984,10 +1836,7 @@ const make = Effect.gen(function* () {
     ticket: { ...view.ticket, steps: [] },
   });
 
-  const readStep = Effect.fnUntraced(function* (actorId: string, stepId: string) {
-    const { work } = yield* loadStepFor(stepId);
-    return yield* getStep(actorId, work.ticket.id, stepId);
-  }, transaction);
+  const readStep = (actorId: string, stepId: string) => transaction(getStep(actorId, stepId));
 
   /** The step a request reaches when it comes from a conversation held on that step. */
   const loadStepChatStep = Effect.fnUntraced(function* (actorId: string, stepId: string) {
@@ -2201,56 +2050,21 @@ const make = Effect.gen(function* () {
 
   const getStep = Effect.fnUntraced(function* (
     actorId: string,
-    ticketId: string,
     stepId: string,
     interests?: RecordInterests,
-    loadedTicket?: Ticket,
-    loadedActor?: Effect.Success<ReturnType<typeof activeActor>>,
   ) {
-    const actorEffect =
-      loadedActor === undefined ? activeActor(actorId) : Effect.succeed(loadedActor);
-    let work: Work;
-    let actor: Effect.Success<ReturnType<typeof activeActor>>;
-    let memberSteps: Set<string>;
-    if (loadedTicket !== undefined) {
-      const [loadedWork, resolvedActor, stepIds] = yield* Effect.all(
-        [
-          workOf(loadedTicket),
-          actorEffect,
-          projects.members.stepIdsOf(loadedTicket.projectId, actorId),
-        ],
-        { concurrency: "unbounded" },
-      ).pipe(Effect.withSpan("perf.ticketAndActor"));
-      work = loadedWork;
-      actor = resolvedActor;
-      memberSteps = actor !== null ? new Set(stepIds) : new Set<string>();
-    } else {
-      const [loadedWork, resolvedActor] = yield* Effect.all([loadTicket(ticketId), actorEffect], {
-        concurrency: "unbounded",
-      }).pipe(Effect.withSpan("perf.ticketAndActor"));
-      work = loadedWork;
-      actor = resolvedActor;
-      memberSteps =
-        actor !== null
-          ? new Set(
-              yield* projects.members
-                .stepIdsOf(work.project.id, actorId)
-                .pipe(Effect.withSpan("perf.memberSteps")),
-            )
-          : new Set<string>();
-    }
-    const step = stepIn(work, stepId);
-    const access = ticketAccess(memberSteps, work.version, work.ticket);
-    if (step === null || access === null) return yield* new NotFound();
+    const { work, step } = yield* loadStepFor(stepId);
+    const access = yield* accessOf(work, actorId);
+    if (!access) return yield* new NotFound();
     const canSee = canSeeStep(access, work.ticket, step);
     // People and agents read a step alike: a done one through the project's history access too.
     if (!canSee && !canBrowseHistory(work, access, step)) return yield* new NotFound();
     const parents = ancestorSteps(work.ticket, step).toReversed();
     const root = parents[0] ?? step;
     const isOpen = work.ticket.status.type === "open";
-    const isCompleted = step.status.type === "completed";
+    const isCompleted = !isLive(step);
     const stepDef = definitionOf(work, step);
-    const canReadLive = canSee && isOpen && step.status.type !== "completed";
+    const canReadLive = canSee && isOpen && isLive(step);
     const calculated = stepDef.calculator;
     const scriptFields = calculated?.kind === "script" ? Object.values(calculated.outputs) : [];
     const attachedAutomations = stepDef.automationIds;
@@ -2285,6 +2099,7 @@ const make = Effect.gen(function* () {
       assignableUserIds,
       proposals,
       stepAutomationRuns,
+      programRuns,
       liveAutomationIds,
     } = yield* Effect.all(
       {
@@ -2422,6 +2237,7 @@ const make = Effect.gen(function* () {
             return { ...proposal, record };
           });
         }).pipe(Effect.withSpan("perf.proposals")),
+        programRuns: isCompleted ? Effect.succeed([]) : programRunsFor(work, step),
         stepAutomationRuns: stepRuns(work, step).pipe(Effect.withSpan("perf.stepRuns")),
         liveAutomationIds: automations
           .listLiveIds(attachedAutomations)
@@ -2440,8 +2256,12 @@ const make = Effect.gen(function* () {
     const { history, historyAutomations } = historyWithAutomations;
     const isRunnable = isOpen && isActionable(step);
     const liveAutomationSet = new Set(liveAutomationIds);
+    const operations = operationsFor(work.version, work.ticket, step);
     return {
       ...contents,
+      programRuns: snapshot?.programRuns ?? programRuns,
+      messages: isRunnable ? operations.messages : [],
+      canComplete: isRunnable && operations.canComplete && (yield* canCompleteStep(actorId)),
       // Comments go on after the step is done, so they are never part of its snapshot.
       comments,
       ...(fileExport === undefined ? {} : { fileExport }),
@@ -2469,9 +2289,7 @@ const make = Effect.gen(function* () {
         };
       }),
       canCancelTicket:
-        !isCompleted &&
-        isOpen &&
-        isProjectAdmin({ id: actorId, isOrgAdmin: actor?.role === "admin" }, work.project),
+        !isCompleted && isOpen && isProjectAdmin(yield* actorOf(actorId), work.project),
       step: { ...step, assignee },
       parents: parents.map((parent) => ({ id: parent.id, name: nameOf(work, parent) })),
       // Candidates a later step's calculation takes go on unreviewed: nobody approves them here.
@@ -2499,9 +2317,7 @@ const make = Effect.gen(function* () {
           runs,
           runLabel: canRun ? (runs.length === 0 ? ("Run" as const) : ("Run again" as const)) : null,
           canStop: canRun && runs[0]?.status === "running",
-          isMentionable:
-            liveAutomationSet.has(id) &&
-            automationTriggerOf(work.project, step.stepDefinitionId, id) === "mention",
+          isMentionable: liveAutomationSet.has(id) && triggerOf(work, step, id) === "mention",
         };
       }),
     };
@@ -2588,7 +2404,7 @@ const make = Effect.gen(function* () {
       : Effect.void;
   };
 
-  /** Puts `value` in the field at `fieldKey` of `step`, once it fits; `save` keeps it. */
+  /** Puts `value` in the field at `fieldKey` of `step`, once it fits. */
   const writeField = Effect.fnUntraced(function* (
     actorId: string,
     work: Work,
@@ -2598,11 +2414,7 @@ const make = Effect.gen(function* () {
     input: Schema.Json,
   ) {
     yield* guardCalculatedField(work, step, fieldKey);
-    const blank =
-      (typeof input === "string" && input.trim() === "") ||
-      (Array.isArray(input) && input.length === 0);
-    const value = blank ? null : input;
-    let values = step.values;
+    const value = holdsData(input) ? input : null;
     const problem =
       field.type === "file"
         ? `${fieldKey} is a file field: attach a file with this field's key instead.`
@@ -2611,32 +2423,26 @@ const make = Effect.gen(function* () {
           : null;
     if (problem !== null)
       return yield* new WorkflowRefused({ reason: "invalid_field_value", detail: problem });
+    const definition = definitionOf(work, step);
+    const values = withStepFieldValue(
+      yield* actorOf(actorId),
+      stepIn(work, step.id)!,
+      ownFields(definition),
+      fieldKey,
+      value,
+    );
+    if (!values) return yield* new WorkflowRefused({ reason: "field_reviewed" });
     if (field.type === "records") {
       const keys = recordKeys(value);
       yield* requireRecords(actorId, field, keys);
       step = retainRecordAssociations(step, fieldKey, keys);
     }
     if (field.type === "group") {
-      const before = rowIds(step.values[fieldKey]);
-      const added = rowIds(value).filter((rowId) => !before.includes(rowId));
-      values = {
-        ...(yield* withoutRemovedRows(step, fieldKey, rowIds(value))),
-        ...Object.fromEntries(
-          added.flatMap((rowId) =>
-            Object.entries(defaultValues(field.fields, `${fieldKey}.${rowId}`)),
-          ),
-        ),
-      };
+      for (const file of yield* files.forStep(step.id))
+        if (file.fieldKey?.startsWith(fieldKey + ".") && !Object.hasOwn(values, file.fieldKey))
+          yield* files.detach(file.id);
     }
-    const others = Object.fromEntries(Object.entries(values).filter(([key]) => key !== fieldKey));
-    putStep(
-      work,
-      withEditedStepValues(
-        definitionOf(work, step).fields,
-        step,
-        value === null ? others : { ...others, [fieldKey]: value },
-      ),
-    );
+    yield* change(work, actorId, withEditedStepValues(definition.fields, step, values));
   });
 
   const setStepField = Effect.fnUntraced(function* (
@@ -2647,8 +2453,6 @@ const make = Effect.gen(function* () {
     yield* requireWorkingStep(work, step);
     yield* guardCalculatedField(work, step, input.fieldKey);
     const field = yield* resolveField(work, step, input.fieldKey);
-    if (isReviewedField(field) && (yield* agents.get(actorId)) !== null)
-      return yield* new WorkflowRefused({ reason: "field_reviewed" });
     let associated = step;
     const allowed = getAssociationSource(work, step, input.fieldKey)?.keys;
     if (allowed !== undefined && field.type === "records") {
@@ -2665,7 +2469,6 @@ const make = Effect.gen(function* () {
       }
     }
     yield* writeField(actorId, work, associated, field, input.fieldKey, input.value);
-    yield* save(work);
     yield* record("workflows.setStepField", actorId, targetOf(work, step), {
       fieldKey: input.fieldKey,
     });
@@ -2710,7 +2513,6 @@ const make = Effect.gen(function* () {
     yield* writeField(actorId, work, associated, field, input.fieldKey, [
       ...new Set([...existing, input.recordKey]),
     ]);
-    yield* save(work);
     yield* record("workflows.setRecordAssociation", actorId, targetOf(work, step), {
       fieldKey: input.fieldKey,
       recordKey: input.recordKey,
@@ -2735,7 +2537,6 @@ const make = Effect.gen(function* () {
       input.fieldKey,
       recordKeys(step.values[input.fieldKey]).filter((key) => key !== input.recordKey),
     );
-    yield* save(work);
     yield* record("workflows.removeAssociatedRecord", actorId, targetOf(work, step), {
       fieldKey: input.fieldKey,
       recordKey: input.recordKey,
@@ -2785,7 +2586,7 @@ const make = Effect.gen(function* () {
         return yield* new WorkflowRefused({ reason: "invalid_field_value", detail: problem });
     }
     const { stepId: _, ...proposed } = input;
-    putStep(work, {
+    yield* change(work, actorId, {
       ...step,
       proposals: [
         ...(step.proposals ?? []),
@@ -2798,104 +2599,51 @@ const make = Effect.gen(function* () {
         },
       ],
     });
-    yield* save(work);
     yield* record("workflows.proposeStepField", actorId, targetOf(work, step), {
       fieldKey: input.fieldKey,
     });
   }, transaction);
 
-  /** What only a person does on a step; an agent prepares it and says what is left. */
-  const requirePerson = Effect.fnUntraced(function* (actorId: string, message: string) {
-    if ((yield* agents.get(actorId)) !== null) return yield* new AccessDenied({ message });
-  });
-  const PEOPLE_REVIEW =
-    "A person approves or discards proposals: say in a step comment what is left for them to review.";
-  /** A member's open proposal on a step they work on, and the field it is for. */
-  const loadProposal = Effect.fnUntraced(function* (actorId: string, stepId: string, id: string) {
-    yield* requirePerson(actorId, PEOPLE_REVIEW);
-    const { work, step } = yield* loadForCommand(actorId, stepId);
+  /** A single decision and a batch follow the same review and field-writing rules. */
+  const review = Effect.fnUntraced(function* (
+    actorId: string,
+    request:
+      | { command: "workflows.reviewProposals"; input: Payload<"reviewProposals"> }
+      | {
+          command: "workflows.approveProposal" | "workflows.discardProposal";
+          input: Payload<"approveProposal">;
+        },
+  ) {
+    const { work, step } = yield* loadForCommand(actorId, request.input.stepId);
     yield* requireActionable(step);
-    const proposal = step.proposals?.find((each) => each.id === id && !each.isDiscarded);
-    if (proposal === undefined) return yield* new NotFound();
-    const field = yield* resolveField(work, step, proposal.fieldKey);
-    return { work, step, proposal, field };
-  });
-
-  const approveProposal = Effect.fnUntraced(function* (
-    actorId: string,
-    input: Payload<"approveProposal">,
-  ) {
-    const { work, step, proposal, field } = yield* loadProposal(
-      actorId,
-      input.stepId,
-      input.proposalId,
+    const decisions =
+      request.command === "workflows.reviewProposals"
+        ? request.input
+        : {
+            approveIds:
+              request.command === "workflows.approveProposal" ? [request.input.proposalId] : [],
+            discardIds:
+              request.command === "workflows.discardProposal" ? [request.input.proposalId] : [],
+          };
+    const selected = step.proposals?.filter(
+      ({ id, isDiscarded }) =>
+        !isDiscarded && (decisions.approveIds.includes(id) || decisions.discardIds.includes(id)),
     );
-    const reviewed = withReviewedProposals(step, field, proposal.fieldKey, {
-      approveIds: [proposal.id],
-      discardIds: [],
-    });
-    if (typeof reviewed === "string")
-      return yield* new WorkflowRefused({ reason: "invalid_proposal", detail: reviewed });
-    yield* writeField(
-      actorId,
-      work,
-      reviewed.step,
-      field,
-      proposal.fieldKey,
-      reviewed.approvedValue!,
-    );
-    yield* save(work);
-    yield* record("workflows.approveProposal", actorId, targetOf(work, step), {
-      fieldKey: proposal.fieldKey,
-    });
-  }, transaction);
-
-  const discardProposal = Effect.fnUntraced(function* (
-    actorId: string,
-    input: Payload<"discardProposal">,
-  ) {
-    const { work, step, proposal } = yield* loadProposal(actorId, input.stepId, input.proposalId);
-    putStep(work, {
-      ...step,
-      proposals: step.proposals!.map((each) =>
-        each.id === proposal.id ? { ...each, isDiscarded: true } : each,
-      ),
-    });
-    yield* save(work);
-    yield* record("workflows.discardProposal", actorId, targetOf(work, step), {
-      fieldKey: proposal.fieldKey,
-    });
-  }, transaction);
-
-  const reviewProposals = Effect.fnUntraced(function* (
-    actorId: string,
-    input: Payload<"reviewProposals">,
-  ) {
-    yield* requirePerson(actorId, PEOPLE_REVIEW);
-    const { work, step } = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(step);
-    const field = yield* resolveField(work, step, input.fieldKey);
-    const reviewed = withReviewedProposals(step, field, input.fieldKey, {
-      approveIds: input.approveIds,
-      discardIds: input.discardIds,
-    });
+    const fieldKey = "fieldKey" in decisions ? decisions.fieldKey : selected?.[0]?.fieldKey;
+    if (fieldKey === undefined) return yield* new NotFound();
+    if (!canReviewStep(yield* actorOf(actorId), selected))
+      return yield* new AccessDenied({ message: "These proposals need an independent reviewer." });
+    const field = yield* resolveField(work, step, fieldKey);
+    const reviewed = withReviewedProposals(step, field, fieldKey, decisions);
     if (typeof reviewed === "string")
       return yield* new WorkflowRefused({ reason: "invalid_proposal", detail: reviewed });
     if (reviewed.approvedValue !== undefined)
-      yield* writeField(
-        actorId,
-        work,
-        reviewed.step,
-        field,
-        input.fieldKey,
-        reviewed.approvedValue,
-      );
-    else putStep(work, reviewed.step);
-    yield* save(work);
-    yield* record("workflows.reviewProposals", actorId, targetOf(work, step), {
-      fieldKey: input.fieldKey,
-      approveIds: input.approveIds,
-      discardIds: input.discardIds,
+      yield* writeField(actorId, work, reviewed.step, field, fieldKey, reviewed.approvedValue);
+    else yield* change(work, actorId, reviewed.step);
+    yield* record(request.command, actorId, targetOf(work, step), {
+      fieldKey,
+      approveIds: decisions.approveIds,
+      discardIds: decisions.discardIds,
     });
   }, transaction);
 
@@ -2921,11 +2669,10 @@ const make = Effect.gen(function* () {
     );
     const nextFilters = [...retained, ...saved];
     const { proposalFilters: _, ...rest } = step;
-    putStep(work, {
+    yield* change(work, actorId, {
       ...rest,
       ...(nextFilters.length > 0 ? { proposalFilters: nextFilters } : {}),
     });
-    yield* save(work);
     yield* record("workflows.setProposalFilters", actorId, targetOf(work, step), {
       fieldKey: input.fieldKey,
       filterIds: saved.map(({ id }) => id),
@@ -2955,8 +2702,7 @@ const make = Effect.gen(function* () {
       .map(([key, value]) => [key, typeof value === "string" ? value.trim() : value] as const);
     if (edited.length === 0) delete rows[input.rowId];
     else rows[input.rowId] = Object.fromEntries(edited);
-    putStep(work, { ...step, calculation: { ...step.calculation, rows } });
-    yield* save(work);
+    yield* change(work, actorId, { ...step, calculation: { ...step.calculation, rows } });
     yield* record("workflows.setCalculatedStepRow", actorId, targetOf(work, step), {
       rowId: input.rowId,
     });
@@ -3004,14 +2750,13 @@ const make = Effect.gen(function* () {
       ...(input.values === null ? [] : Object.entries({ [input.fieldId]: null, ...values })),
     ]);
     const { [input.recordKey]: _previous, ...others } = calculation.items ?? {};
-    putStep(work, {
+    yield* change(work, actorId, {
       ...step,
       calculation: {
         ...calculation,
         items: Object.keys(edited).length === 0 ? others : { ...others, [input.recordKey]: edited },
       },
     });
-    yield* save(work);
     yield* record("workflows.setCalculatedItem", actorId, targetOf(work, step), {
       recordKey: input.recordKey,
       fieldId: input.fieldId,
@@ -3028,7 +2773,7 @@ const make = Effect.gen(function* () {
       input.recordKey,
     );
     const { [input.recordKey]: _previous, ...others } = calculation.excludedItems ?? {};
-    putStep(work, {
+    yield* change(work, actorId, {
       ...step,
       calculation: {
         ...calculation,
@@ -3045,7 +2790,6 @@ const make = Effect.gen(function* () {
               },
       },
     });
-    yield* save(work);
     yield* record("workflows.excludeCalculatedItem", actorId, targetOf(work, step), {
       recordKey: input.recordKey,
       isExcluded: input.reason !== null,
@@ -3087,7 +2831,7 @@ const make = Effect.gen(function* () {
     const { [input.recordKey]: previous = [], ...others } = calculation.removedCandidates ?? {};
     const removedFrom = previous.filter((key) => key !== input.sourceRecordKey);
     if (input.isRemoved) removedFrom.push(input.sourceRecordKey);
-    putStep(work, {
+    yield* change(work, actorId, {
       ...step,
       calculation: {
         ...calculation,
@@ -3095,7 +2839,6 @@ const make = Effect.gen(function* () {
           removedFrom.length === 0 ? others : { ...others, [input.recordKey]: removedFrom },
       },
     });
-    yield* save(work);
     yield* record("workflows.setCandidateRemoved", actorId, targetOf(work, step), {
       recordKey: input.recordKey,
       sourceRecordKey: input.sourceRecordKey,
@@ -3112,7 +2855,7 @@ const make = Effect.gen(function* () {
     const { [input.recordKey]: previous = {}, ...others } = calculation.candidateNotes ?? {};
     const { [input.sourceRecordKey]: _, ...kept } = previous;
     const notes = input.note === null ? kept : { ...kept, [input.sourceRecordKey]: input.note };
-    putStep(work, {
+    yield* change(work, actorId, {
       ...step,
       calculation: {
         ...calculation,
@@ -3120,7 +2863,6 @@ const make = Effect.gen(function* () {
           Object.keys(notes).length === 0 ? others : { ...others, [input.recordKey]: notes },
       },
     });
-    yield* save(work);
     yield* record("workflows.setCandidateNote", actorId, targetOf(work, step), {
       recordKey: input.recordKey,
       sourceRecordKey: input.sourceRecordKey,
@@ -3132,10 +2874,10 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"approveCalculatedStep">,
   ) {
-    yield* requirePerson(
-      actorId,
-      "A person approves the calculated result: say in a step comment that it is ready for them.",
-    );
+    if (!canReviewStep(yield* actorOf(actorId)))
+      return yield* new AccessDenied({
+        message: "Approving a calculation requires review permission.",
+      });
     const { work, step } = yield* loadForCommand(actorId, input.stepId);
     yield* requireActionable(step);
     const definition = definitionOf(work, step);
@@ -3148,7 +2890,7 @@ const make = Effect.gen(function* () {
     const items = yield* scripts.readItems(work.ticket, definition, step);
     if (items !== null && !items.isComplete) return yield* refuse("calculated_items_incomplete");
     if (step.calculation?.approvedRevision !== input.revision) {
-      putStep(work, {
+      yield* change(work, actorId, {
         ...step,
         calculation: {
           ...step.calculation,
@@ -3156,7 +2898,6 @@ const make = Effect.gen(function* () {
           approvedRevision: input.revision,
         },
       });
-      yield* save(work);
       yield* record("workflows.approveCalculatedStep", actorId, targetOf(work, step), {
         revision: input.revision,
       });
@@ -3177,16 +2918,13 @@ const make = Effect.gen(function* () {
     const reviewed = withConfirmedRecordEntry(definition.fields, step, input);
     if (typeof reviewed === "string")
       return yield* new WorkflowRefused({ reason: "invalid_record_review", detail: reviewed });
-    putStep(work, reviewed);
-    yield* save(work);
+    const turn = yield* change(work, actorId, reviewed, "confirmed");
     yield* record("workflows.confirmRecordEntry", actorId, targetOf(work, step), {
       fieldKey: `${input.groupFieldId}.${input.rowId}`,
     });
     if (
-      definition.isDoneWhenApproved === true &&
-      recordReviewsOf(definition.fields, reviewed).every(({ entries }) =>
-        entries.every(({ isConfirmed }) => isConfirmed),
-      )
+      turn.changes.some((action) => action.type === "tryComplete") &&
+      (yield* canCompleteStep(actorId))
     )
       // One that can't complete yet, such as when the next step can't start, stays open.
       yield* send(work, { verb: "complete", by: actorId, step: reviewed }).pipe(
@@ -3196,23 +2934,13 @@ const make = Effect.gen(function* () {
   }, transaction);
 
   const markStepDone = Effect.fnUntraced(function* (actorId: string, stepId: string) {
-    if (
-      (yield* agents.get(actorId)) !== null &&
-      ((yield* chatOrigin)?.kind !== "automation" ||
-        !(yield* capabilities.listForAgent(actorId)).some(
-          ({ id }) => id === STEP_COMPLETION_CAPABILITY_ID,
-        ))
-    )
-      return yield* new AccessDenied({
-        message: "Step completion requires a member or an authorized step automation.",
-      });
     const { work, step } = yield* loadForCommand(actorId, stepId);
     yield* send(work, { verb: "complete", by: actorId, step });
     const entered = step.parentStepId === null ? currentStep(work.ticket) : null;
     const nextStepId =
       entered !== null &&
       definitionOf(work, entered).calculator !== undefined &&
-      (yield* agents.get(actorId)) === null &&
+      !(yield* chatOrigin) &&
       (yield* isStepMember(work, entered, actorId))
         ? entered.id
         : null;
@@ -3224,7 +2952,7 @@ const make = Effect.gen(function* () {
     actorId: string,
     input: Payload<"setStepAssignee">,
   ) {
-    const { work, step } = yield* loadStep(input.stepId);
+    const { work, step } = yield* loadStep(input.stepId, true);
     // Those who manage the project reassign any step of an open ticket, completed ones too, so
     // that a member can leave; they need not see the step. Its members reassign it while it's live.
     if (!canManageProject(yield* actorOf(actorId), work.project)) {
@@ -3236,7 +2964,7 @@ const make = Effect.gen(function* () {
       return yield* refuse("not_step_member");
     if (input.assignee === step.assignee) return;
     const reassigned: Step = { ...step, assignee: input.assignee };
-    putStep(work, reassigned);
+    yield* change(work, actorId, reassigned, "assigned");
     if (isLive(step))
       yield* notify({
         kind: "to_do",
@@ -3245,7 +2973,6 @@ const make = Effect.gen(function* () {
         step: reassigned,
         actorId,
       });
-    yield* save(work);
     yield* record("workflows.setStepAssignee", actorId, targetOf(work, step), {
       assignee: input.assignee,
     });
@@ -3268,7 +2995,7 @@ const make = Effect.gen(function* () {
     input: Payload<"commentOnStep">,
   ) {
     // Anyone who reads a step comments on it, also once it is done.
-    const { work, step } = yield* loadStepFor(input.stepId);
+    const { work, step } = yield* loadStepFor(input.stepId, true);
     const access = yield* accessOf(work, actorId);
     if (
       access === null ||
@@ -3290,27 +3017,16 @@ const make = Effect.gen(function* () {
     });
     yield* record("workflows.commentOnStep", actorId, targetOf(work, step), { commentId });
     // Only a person's comment starts a run, so that no run answers another.
-    if (author === null) return;
+    if (author === null || !isActionable(step) || work.ticket.status.type !== "open") return;
     for (const automationId of definitionOf(work, step).automationIds) {
-      if (automationTriggerOf(work.project, step.stepDefinitionId, automationId) !== "mention")
-        continue;
+      if (triggerOf(work, step, automationId) !== "mention") continue;
       const automation = yield* automations.get(automationId);
       if (automation === null || !mentions(input.body, automation.title)) continue;
-      yield* startStepRun(
-        work,
-        step,
-        yield* requireStepAutomation(automationId, actorId, work, step),
-        { startedByActorId: actorId, isAutomatic: false },
-        undefined,
-        {
-          author: author.displayName,
-          isAssignee: step.assignee === actorId,
-          isClosed: work.ticket.status.type !== "open" || !isActionable(step),
-          body: input.body,
-        },
-      );
-      yield* record("workflows.runStepAutomation", actorId, targetOf(work, step), {
-        automationId,
+      yield* requestRun(work, step, actorId, automationId, {
+        author: author.displayName,
+        isAssignee: step.assignee === actorId,
+        isClosed: false,
+        body: input.body,
       });
     }
   }, transaction);
@@ -3345,8 +3061,7 @@ const make = Effect.gen(function* () {
       attachmentId: claimed.id,
       fieldKey,
     });
-    putStep(work, { ...step, values: { ...step.values, [fieldKey]: claimed.id } });
-    yield* save(work);
+    yield* change(work, actorId, { ...step, values: { ...step.values, [fieldKey]: claimed.id } });
   }, transaction);
 
   const loadStepExport = Effect.fnUntraced(function* (
@@ -3522,29 +3237,42 @@ const make = Effect.gen(function* () {
     input: Payload<"runStepAutomation">,
   ) {
     const loaded = yield* loadForCommand(actorId, input.stepId);
-    yield* requireActionable(loaded.step);
     if (!definitionOf(loaded.work, loaded.step).automationIds.includes(input.automationId))
       return yield* new NotFound();
     return loaded;
+  });
+  const requestRun = Effect.fnUntraced(function* (
+    work: Work,
+    step: Step,
+    actorId: string,
+    automationId: AutomationId,
+    request?: Request,
+  ) {
+    const automation = yield* requireStepAutomation(automationId, actorId, work, step);
+    yield* requestAutomation(work, step, automationId, request ? "run" : "replace");
+    yield* startStepRun(
+      work,
+      step,
+      automation,
+      { startedByActorId: actorId, isAutomatic: false },
+      undefined,
+      request,
+    );
+    yield* record("workflows.runStepAutomation", actorId, targetOf(work, step), { automationId });
   });
   const runStepAutomation = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"runStepAutomation">,
   ) {
     const { work, step } = yield* loadAutomation(actorId, input);
-    const automation = yield* requireStepAutomation(input.automationId, actorId, work, step);
-    yield* stopStepRuns(work, step, (id) => id === automation.id);
-    yield* startStepRun(work, step, automation, { startedByActorId: actorId, isAutomatic: false });
-    yield* record("workflows.runStepAutomation", actorId, targetOf(work, step), {
-      automationId: automation.id,
-    });
+    yield* requestRun(work, step, actorId, input.automationId);
   }, transaction);
   const stopStepAutomation = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"stopStepAutomation">,
   ) {
     const { work, step } = yield* loadAutomation(actorId, input);
-    for (const chatId of yield* stopStepRuns(work, step, (id) => id === input.automationId))
+    for (const { chatId } of yield* requestAutomation(work, step, input.automationId, "stop"))
       yield* runEnded(chatId, actorId);
     yield* record("workflows.stopStepAutomation", actorId, targetOf(work, step), {
       automationId: input.automationId,
@@ -3600,13 +3328,14 @@ const make = Effect.gen(function* () {
     if (canSeeStep(access, work.ticket, step)) return true;
     if (canBrowseHistory(work, access, step) && !(yield* tickets.completedSteps.has(step.id)))
       return true;
-    const isInput = isSameInput({
-      stepId: step.stepDefinitionId,
-      fieldId: file.fieldKey?.split(".")[0] ?? "",
-    });
     return work.ticket.steps.some(
       (reader) =>
-        canSeeStep(access, work.ticket, reader) && definitionOf(work, reader).inputs.some(isInput),
+        isLive(reader) &&
+        canSeeStep(access, work.ticket, reader) &&
+        stepInputFields(work.version.steps, work.ticket, definitionOf(work, reader)).some(
+          ({ source, field }) =>
+            fileKeys([field], source.values).some((key) => source.values[key] === file.id),
+        ),
     );
   });
   const completedStepFileAccess = Effect.fnUntraced(function* (userId: string, id: AttachmentId) {
@@ -3623,9 +3352,45 @@ const make = Effect.gen(function* () {
     }
     return false;
   });
-  yield* chats.onEnd((chatId) => runEnded(chatId, null));
+  yield* scripts.onResult((ticket, step) =>
+    Effect.gen(function* () {
+      const work = yield* workOf(ticket);
+      yield* receive(work, { verb: "calculated", step, by: null });
+    }).pipe(
+      Effect.catch((error) => Effect.logWarning("Workflow declined a calculation", { error })),
+    ),
+  );
+
+  yield* chats.onEnd((chatId) =>
+    programs.chatEnded(chatId).pipe(Effect.andThen(runEnded(chatId, null))),
+  );
+  yield* programs.onWorkflowEvent((target, execution, message) =>
+    transaction(
+      Effect.gen(function* () {
+        const work = yield* loadTicket(target.ticketId, true);
+        if (work.ticket.status.type !== "open") return;
+        const step = target.isSpawned
+          ? work.ticket.steps.findLast((visit) =>
+              Object.hasOwn(visit.programCalls ?? {}, target.slot),
+            )
+          : stepIn(work, target.stepId);
+        if (!step || step.programCalls?.[target.slot] !== execution.id) return;
+        const reply = {
+          by: null,
+          slot: target.slot,
+          isOutcome: message === undefined,
+          message: message ?? { type: execution.status, data: execution.output ?? null },
+        };
+        if (target.isSpawned) yield* receive(work, { verb: "spawned", ...reply });
+        else if (isActionable(step)) yield* receive(work, { verb: "child", step, ...reply });
+      }),
+    ).pipe(
+      Effect.catch((error) => Effect.logWarning("Workflow declined a program event", { error })),
+    ),
+  );
 
   return {
+    sendEvent,
     getProjectWorkflow,
     listTickets,
     getTicket,
@@ -3681,8 +3446,7 @@ const make = Effect.gen(function* () {
       actorId: string,
       { stepId, collectionId, key }: Payload<"getStepRecord">,
     ) {
-      const ticket = yield* found(tickets.getByStepId(stepId));
-      const view = yield* getStep(actorId, ticket.id, stepId, undefined, ticket);
+      const view = yield* getStep(actorId, stepId);
       const record = listStepRecords(view).find(
         (record) => record.collectionId === collectionId && record.key === key,
       );
@@ -3690,35 +3454,29 @@ const make = Effect.gen(function* () {
       return record;
     }),
     watchStep: (actorId: string, stepId: string, shouldSummarizeRecords: boolean) =>
-      Stream.unwrap(
-        Effect.map(
-          Effect.all([found(tickets.getByStepId(stepId)), activeActor(actorId)], {
-            concurrency: "unbounded",
-          }).pipe(Effect.withSpan("rpc.workflows.watchStep.lookup")),
-          ([ticket, actor]) => {
-            const interests: RecordInterests = new Map();
-            const sent = <V extends StepRecords & { readonly ticket: Ticket }>(view: V) => {
-              const shown = shouldSummarizeRecords ? summarizeStepRecords(view) : view;
-              return PerfTrace.annotatePayloadSize(sentStepView(shown)).pipe(Effect.as(shown));
-            };
-            const read = getStep(actorId, ticket.id, stepId, interests).pipe(
-              Effect.flatMap(sent),
-              Effect.withSpan("rpc.workflows.watchStep.refresh"),
-            );
-            const initialRead = getStep(actorId, ticket.id, stepId, interests, ticket, actor).pipe(
-              Effect.flatMap(sent),
-              Effect.withSpan("rpc.workflows.watchStep.initial"),
-            );
-            return tickets.watch(ticket, read, observeRecords(interests), initialRead);
-          },
-        ),
-      ).pipe(Stream.changesWith(sameStepView)),
+      Stream.suspend(() => {
+        const interests: RecordInterests = new Map();
+        let ticket: Pick<Ticket, "id" | "projectId"> | undefined;
+        const read = getStep(actorId, stepId, interests).pipe(
+          Effect.flatMap((view) => {
+            ticket = { id: view.ticket.id, projectId: view.ticket.projectId };
+            const shown = shouldSummarizeRecords ? summarizeStepRecords(view) : view;
+            return PerfTrace.annotatePayloadSize(sentStepView(shown)).pipe(Effect.as(shown));
+          }),
+          Effect.withSpan("rpc.workflows.watchStep"),
+        );
+        return tickets.watch(
+          (id) => !ticket || id === ticket.id || id === ticket.projectId,
+          read,
+          observeRecords(interests),
+        );
+      }).pipe(Stream.changesWith(sameStepView)),
     getStepResultHistory: Effect.fnUntraced(function* (
       actorId: string,
       input: Payload<"getStepResultHistory">,
     ) {
       const work = yield* loadTicket(input.ticketId);
-      const step = work.ticket.steps.find(
+      const step = work.ticket.steps.findLast(
         ({ stepDefinitionId }) => stepDefinitionId === input.stepDefinitionId,
       );
       const members = yield* memberOf(actorId, work.project.id);
@@ -3745,10 +3503,13 @@ const make = Effect.gen(function* () {
     removeAssociatedRecord,
     setStepField,
     proposeStepField,
-    approveProposal,
+    approveProposal: (actorId: string, input: Payload<"approveProposal">) =>
+      review(actorId, { command: "workflows.approveProposal", input }),
     confirmRecordEntry,
-    discardProposal,
-    reviewProposals,
+    discardProposal: (actorId: string, input: Payload<"discardProposal">) =>
+      review(actorId, { command: "workflows.discardProposal", input }),
+    reviewProposals: (actorId: string, input: Payload<"reviewProposals">) =>
+      review(actorId, { command: "workflows.reviewProposals", input }),
     setProposalFilters,
     markStepDone,
     setStepAssignee,
@@ -3768,4 +3529,6 @@ export class WorkflowService extends Context.Service<
   Effect.Success<typeof make>
 >()("t45/workflows/WorkflowService") {}
 
-export const layer = Layer.effect(WorkflowService, make);
+export const layer = Layer.effect(WorkflowService, make).pipe(
+  Layer.provideMerge(ProgramRuntime.layer),
+);

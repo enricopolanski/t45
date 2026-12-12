@@ -1,3 +1,5 @@
+import { Execution } from "../models/Program.ts";
+import { WorkflowChart, WorkflowMessage } from "../models/WorkflowDefinition.ts";
 import { Session } from "@opencode/schema/session";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -200,7 +202,7 @@ export class FieldView extends Schema.Opaque<FieldView>()(
     isMarkdown: Schema.optionalKey(Schema.Boolean),
     /** Whether the text is a collection's secret, shown only by its last characters. */
     isSecret: Schema.optionalKey(Schema.Boolean),
-    /** Whether agents only propose its value, for a member to approve. */
+    /** Whether setting this value requires review permission. */
     isReviewed: Schema.optionalKey(Schema.Boolean),
     comparisonFields: Schema.optionalKey(ComparisonFields),
     recordTableColumns: Schema.optionalKey(RecordTableColumns),
@@ -328,6 +330,11 @@ const RecordReviewEntries = Schema.Array(
  */
 export const StepView = Schema.Struct({
   ticket: Schema.Struct(Struct.omit(Ticket.fields, ["steps"])),
+  messages: Schema.Array(TrimmedNonEmptyString),
+  programRuns: Schema.Array(
+    Schema.Struct({ slot: TrimmedNonEmptyString, isSpawned: Schema.Boolean, execution: Execution }),
+  ),
+  canComplete: Schema.Boolean,
   projectName: TrimmedNonEmptyString,
   /**
    * The workflow's steps the ticket entered, for whoever sees a closed ticket whole; else just
@@ -341,7 +348,7 @@ export const StepView = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         ...StepNameView.fields,
-        status: Schema.Literals(["working", "blocked", "completed"]),
+        status: Schema.Literals(["working", "blocked", "completed", "left"]),
         /** Whether one of its automations is running on it now. */
         isAutomationRunning: Schema.Boolean,
       }),
@@ -487,6 +494,7 @@ export const StepSnapshot = Schema.Struct({
     "files",
   ]),
   assignee: Step.fields.assignee,
+  programRuns: Schema.optionalKey(StepView.fields.programRuns),
 });
 export type StepSnapshot = typeof StepSnapshot.Type;
 
@@ -549,6 +557,7 @@ export const Workflows = RpcGroup.make(
       name: TrimmedNonEmptyString,
       /** Applied to the empty draft; omitted, the workflow starts with no steps. */
       edits: Schema.optionalKey(Schema.Array(WorkflowEdit)),
+      chart: Schema.optionalKey(WorkflowChart),
     },
     success: Schema.Struct({ workflowId: StringId }),
     error: WorkflowErrors,
@@ -570,7 +579,11 @@ export const Workflows = RpcGroup.make(
    * `revision` are that newest version as the caller read it.
    */
   Rpc.make("saveWorkflowDraft", {
-    payload: { ...versionRead, edits: Schema.Array(WorkflowEdit) },
+    payload: {
+      ...versionRead,
+      edits: Schema.Array(WorkflowEdit),
+      chart: Schema.optionalKey(Schema.NullOr(WorkflowChart)),
+    },
     error: WorkflowErrors,
   }),
   /** The project adopts no version yet: an admin does that once its people are chosen. */
@@ -604,7 +617,6 @@ export const Workflows = RpcGroup.make(
       slug: Schema.optionalKey(Schema.NullOr(Slug)),
       defaultAssignees: Schema.optionalKey(Project.fields.defaultAssignees),
       stepHistoryAccess: Project.fields.stepHistoryAccess,
-      automationTriggers: Project.fields.automationTriggers,
       /** Refused with `last_admin` when it leaves no active admin. */
       adminUserIds: Schema.optionalKey(Project.fields.adminUserIds),
     },
@@ -899,6 +911,11 @@ export const Workflows = RpcGroup.make(
       previousValues: Schema.NullOr(FieldValues),
       values: FieldValues,
     },
+    error: WorkflowErrors,
+  }),
+  Rpc.make("sendEvent", {
+    payload: { ...step, event: WorkflowMessage },
+    success: Schema.Struct({ nextStepId: Schema.NullOr(StringId) }),
     error: WorkflowErrors,
   }),
   Rpc.make("markStepDone", {

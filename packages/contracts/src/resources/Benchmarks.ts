@@ -111,7 +111,7 @@ export type ExpectedOutput = typeof ExpectedOutput.Type;
 /** How the run ends besides its values; the server binds step outcomes to the case's step. */
 const ExpectedOutcome = Schema.Union([
   Schema.TaggedStruct("stepStatus", {
-    expected: Schema.Literals(["working", "blocked", "completed"]),
+    expected: Schema.Literals(["working", "blocked", "completed", "left"]),
   }),
   Schema.TaggedStruct("stepComments", { contains: Schema.optionalKey(TrimmedNonEmptyString) }),
   Schema.TaggedStruct("toolNotUsed", {

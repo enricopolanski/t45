@@ -1,6 +1,6 @@
 import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
-import { canChatWithMembers, canUse, type Agent } from "@t45/contracts/models/Agent";
+import { canChatWith, canUse, chatScope } from "@t45/contracts/models/Agent";
 import { limitRefusal } from "@t45/contracts/models/Attachment";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import {
@@ -48,7 +48,7 @@ import * as ChatEvents from "./ChatEvents.ts";
 import * as ChatExecutions from "./ChatExecutions.ts";
 import { inputMessageId, rootSessionId } from "./ChatIds.ts";
 import { ChatDisks } from "./ChatDisks.ts";
-import { Restarts } from "./Restarts.ts";
+import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import * as ChatRepository from "./ChatRepository.ts";
 import * as PromptService from "./PromptService.ts";
 
@@ -60,6 +60,7 @@ import * as DateTime from "effect/DateTime";
 export interface Member {
   readonly userId: StringId;
   readonly role: Role;
+  readonly programIds?: ReadonlyArray<string>;
 }
 
 type ChatRpc = RpcGroup.Rpcs<typeof Chats>;
@@ -151,20 +152,12 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
   const repository = yield* ChatRepository.ChatRepository;
   const disks = yield* ChatDisks;
-  const restarts = yield* Restarts;
+  const automations = yield* AutomationRepository;
   const changes = yield* ChatEvents.ChatEvents;
   const runner = yield* RunnerService;
   const agents = yield* AgentRepository.AgentRepository;
   const capabilities = yield* CapabilityRepository;
   const records = yield* CollectionRecordRepository;
-  const requiresProject = (agent: Agent) =>
-    capabilities
-      .listForAgent(agent.id)
-      .pipe(
-        Effect.map((selected) =>
-          selected.some((capability) => capability.requiredContext?.includes("projectId")),
-        ),
-      );
   const projects = yield* ProjectRepository;
   const projectAccess = yield* makeProjectAccess;
   const attachments = yield* AttachmentRepository.AttachmentRepository;
@@ -174,7 +167,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
   const scope = yield* Effect.scope;
   const executions = yield* ChatExecutions.make(model);
   /** Members see the input, and execution takes it, once the post commits. */
-  const announce = (chatId: ChatId, posted: ChatExecutions.Posted) =>
+  const announce = (chatId: ChatId, posted?: ChatExecutions.Posted) =>
     sql.afterCommit(
       publish(chatId, "posted").pipe(Effect.andThen(executions.deliver(chatId, posted))),
     );
@@ -185,7 +178,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     );
 
   const post = Effect.fnUntraced(function* (post: Post) {
-    const chat = yield* repository.get(post.chatId);
+    const chat = yield* repository.getForUpdate(post.chatId);
+    const origin = post.start?.origin;
+    const automation =
+      origin?.kind === "automation" ? yield* automations.get(origin.trigger.automationId) : null;
     const at = yield* nowIso;
     if (chat === null) {
       const start = post.start;
@@ -194,21 +190,25 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       if (
         agent === null ||
         (start.origin.kind === "conversation"
-          ? !canChatWithMembers(agent) || !canUse(agent, start.origin.ownerUserId)
+          ? !canChatWith(agent, start.origin.ownerUserId)
           : agent.status !== "active")
       )
         return yield* refuse("agent_unavailable");
       if (start.origin.kind === "conversation") {
-        if (start.origin.projectId !== null) {
-          yield* projectAccess.load(start.origin.ownerUserId, start.origin.projectId);
-          // A step's conversation takes the agents working the step; the project's takes those
-          // with project tools.
-          if (start.origin.stepId === null && !(yield* requiresProject(agent)))
+        const { projectId, ownerUserId, stepId } = start.origin;
+        if (projectId !== null) yield* projectAccess.load(ownerUserId, projectId);
+        if (stepId === null) {
+          const contexts = yield* capabilities.listRequiredContextsForAgents([agent.id]);
+          if (chatScope(contexts.get(agent.id)) !== (projectId === null ? "standalone" : "project"))
             return yield* refuse("agent_unavailable");
-        } else if (yield* requiresProject(agent)) return yield* refuse("agent_unavailable");
+        }
       }
       yield* repository.insert({ id: post.chatId, ...start, at });
-      yield* origins.insert(start.origin);
+      yield* origins.insert(
+        start.origin.kind === "automation" && automation?.requiresMembership
+          ? { ...start.origin, trigger: { ...start.origin.trigger, requiresMembership: true } }
+          : start.origin,
+      );
     }
     const payloadJson = encodePayload(post.input);
     if (chat !== null) {
@@ -219,6 +219,9 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         }
         return;
       }
+      // The parent still reads this run's status and answer until it acknowledges the end.
+      if (chat.status !== "running" && (yield* repository.executions.hasPendingEnd(post.chatId)))
+        return yield* refuse("unavailable");
       // An archived agent takes no new message, in a chat it already has either; what it is
       // running finishes.
       if ((yield* agents.get(chat.agentId))?.status !== "active")
@@ -229,7 +232,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
     yield* attachments.bindToChat(post.chatId, post.input.attachments, post.from);
     yield* repository.addInput(post.chatId, { inputId: post.inputId, payload: post.input, at });
-    yield* repository.markRunning(post.chatId, at);
+    const isNew = yield* repository.markRunning(post.chatId, at, automation?.runQueue);
     if ((chat?.title ?? post.start?.title ?? null) === null) {
       const plainText = replaceComposerContextReferences(post.input.text, () => "");
       yield* repository.setTitleIfUntitled(
@@ -237,7 +240,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         titleFromText(plainText, post.input.attachments),
       );
     }
-    yield* announce(post.chatId, { inputId: post.inputId, payload: post.input });
+    yield* announce(
+      post.chatId,
+      isNew ? undefined : { inputId: post.inputId, payload: post.input },
+    );
   }, transaction);
 
   /**
@@ -248,8 +254,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     chatId: ChatId,
   ) {
     if (!(yield* repository.setStatus(chatId, "interrupted", yield* nowIso))) return false;
-    yield* executions.settleMessages(chatId);
-    yield* sql.afterCommit(publish(chatId, "chat").pipe(Effect.andThen(executions.stop(chatId))));
+    yield* executions.stop(chatId);
     for (const child of yield* origins.listRunningChildren(chatId)) yield* requestStop(child);
     return true;
   }, transaction);
@@ -276,7 +281,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
   /** Stops what runs for a deleted chat, then removes its files, disk and copy. */
   const cleanup = (chatId: ChatId) =>
     Effect.gen(function* () {
-      yield* executions.stop(chatId);
+      yield* executions.awaitStop(chatId);
       yield* attachments.release(chatId);
       yield* disks.remove(chatId);
       yield* repository.finishDelete(chatId);
@@ -382,6 +387,23 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         Effect.map((rows) => rows.map(({ sessionId, form }): Question => ({ sessionId, form }))),
       );
 
+  /** A question is answerable only in the VM which asked it. A stopped or lost VM has
+   * no endpoint for that form, even when a client still has it open. */
+  const liveQuestion = Effect.fnUntraced(function* (
+    input: Payload<"chats.dismiss">,
+    member: Member,
+  ) {
+    const chat = yield* memberChat(member, input.chatId);
+    const origin = yield* origins.get(chat.id);
+    if (origin?.kind === "conversation" && origin.projectId !== null)
+      yield* projectAccess.load(member.userId, origin.projectId);
+    const asked = (yield* repository.questions(chat.id)).find(
+      (question) => question.sessionId === input.sessionId && question.form.id === input.formId,
+    );
+    if (asked === undefined) return yield* refuse("question_gone");
+    return { chat, asked };
+  });
+
   const pageOf = (chatId: ChatId, sessionId: string, beforeOrdinal: number | null) =>
     Effect.gen(function* () {
       const page = yield* repository.page(chatId, sessionId, beforeOrdinal, PAGE_MESSAGES);
@@ -400,47 +422,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       };
     });
 
-  /**
-   * A run the instance can't continue after it restarted ends as interrupted, saying why, and is
-   * handed on as a run that ended, so its step's assignee hears of it.
-   */
-  const interruptAtStart = Effect.fnUntraced(function* (chatId: ChatId) {
-    yield* repository.appendReport(chatId, {
-      message: "Interrupted: the server restarted during the run. Run it again.",
-      at: yield* DateTime.now,
-    });
-    if (yield* requestStop(chatId)) yield* sql.afterCommit(executions.ended(chatId));
-  }, transaction);
-
-  /**
-   * An agent's or webhook's run that returned its result before the server restarted, and has no
-   * input waiting, has done its work: it completes instead of starting over and doing it again.
-   */
-  const isDoneAtStart = Effect.fnUntraced(function* (chatId: ChatId) {
-    const origin = yield* origins.get(chatId);
-    return (
-      origin?.kind === "automation" &&
-      (origin.trigger.type === "agent" || origin.trigger.type === "webhook") &&
-      (yield* origins.result(chatId)) !== null &&
-      (yield* repository.pendingInputs(chatId)).length === 0
-    );
-  });
-  const completeAtStart = Effect.fnUntraced(function* (chatId: ChatId) {
-    yield* executions.settleMessages(chatId);
-    if (yield* repository.setStatus(chatId, null, yield* nowIso))
-      yield* sql.afterCommit(
-        publish(chatId, "chat").pipe(Effect.andThen(executions.ended(chatId))),
-      );
-  }, transaction);
-
-  for (const chatId of yield* repository.owed)
-    yield* (yield* isDoneAtStart(chatId))
-      ? completeAtStart(chatId)
-      : restarts.continuesRunning
-        ? executions.deliver(chatId)
-        : interruptAtStart(chatId);
+  yield* executions.recover(requestStop);
 
   const remove = Effect.fnUntraced(function* (chatId: ChatId) {
+    yield* requestStop(chatId);
     yield* repository.markDeleted(chatId, yield* nowIso);
     yield* sql.afterCommit(
       publish(chatId, "deleted").pipe(Effect.andThen(cleanup(chatId).pipe(Effect.forkIn(scope)))),
@@ -502,7 +487,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     finalAnswer,
     onEnd: executions.onEnd,
     authenticateAgent: Effect.fnUntraced(function* (token: string) {
-      const chatId = executions.chatForToken(token);
+      const chatId = yield* executions.chatForToken(token);
       if (chatId === null) return yield* notFound();
       const chat = yield* repository.get(chatId);
       if (chat?.status !== "running") return yield* notFound();
@@ -514,38 +499,18 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
           [agents.listSummaries, projectAccess.list(member.userId)],
           { concurrency: "unbounded" },
         );
-        const available = allAgents.filter(
-          (agent) => canChatWithMembers(agent) && canUse(agent, member.userId),
-        );
-        const contextsByAgent = yield* capabilities.listRequiredContextsForAgents(
+        const available = allAgents.filter((agent) => canChatWith(agent, member.userId));
+        const contexts = yield* capabilities.listRequiredContextsForAgents(
           available.map((agent) => agent.id),
         );
-        const scoped = available.map((agent) => {
-          const selected = contextsByAgent.get(agent.id) ?? [];
-          return {
-            agent,
-            requiresProject: selected.some((requiredContext) =>
-              requiredContext.includes("projectId"),
-            ),
-            selected,
-          };
-        });
-        // An agent whose every tool works a step is chatted with on its steps only.
-        const plain = scoped
-          .filter(
-            (entry) =>
-              !entry.requiresProject &&
-              (entry.selected.length === 0 ||
-                !entry.selected.every((requiredContext) => requiredContext.includes("stepId"))),
-          )
-          .map(({ agent }) => ({
-            agentId: agent.id,
-            name: agent.name,
-            projectId: null,
-          }));
-        const assistants = scoped
-          .filter((entry) => entry.requiresProject)
-          .map((entry) => entry.agent);
+        const { standalone = [], project: assistants = [] } = Object.groupBy(available, (agent) =>
+          chatScope(contexts.get(agent.id)),
+        );
+        const plain = standalone.map((agent) => ({
+          agentId: agent.id,
+          name: agent.name,
+          projectId: null,
+        }));
         if (assistants.length === 0) return plain;
         const bound = memberProjects.flatMap((project) =>
           assistants.map((agent) => ({
@@ -685,10 +650,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       );
       if (viewerAccess === null) return yield* notFound();
       const assistants = allAgents.filter(
-        (agent) =>
-          canChatWithMembers(agent) &&
-          canUse(agent, member.userId) &&
-          viewerAccess.canActiveAgentSee(agent.id),
+        (agent) => canChatWith(agent, member.userId) && viewerAccess.canActiveAgentSee(agent.id),
       );
       return {
         assistants: assistants.map((agent) => ({ agentId: agent.id, name: agent.name })),
@@ -746,6 +708,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
                   kind: "conversation" as const,
                   chatId: input.chatId,
                   ownerUserId: member.userId,
+                  ...(member.programIds?.length ? { programIds: member.programIds } : {}),
                   projectId: stepProjectId ?? input.projectId ?? null,
                   stepId: stepProjectId === null ? null : (input.step?.stepId ?? null),
                 },
@@ -775,14 +738,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
     answer: (input: Payload<"chats.answer">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* memberChat(member, input.chatId);
-        const origin = yield* origins.get(chat.id);
-        if (origin?.kind === "conversation" && origin.projectId !== null)
-          yield* projectAccess.load(member.userId, origin.projectId);
-        const asked = (yield* repository.questions(chat.id)).find(
-          (question) => question.sessionId === input.sessionId && question.form.id === input.formId,
-        );
-        if (asked === undefined) return yield* refuse("question_gone");
+        const { chat, asked } = yield* liveQuestion(input, member);
         const files = Object.entries(input.attachments).filter(([, list]) => list.length > 0);
         for (const [key] of files) {
           const field = asked.form.fields.find((each) => each.key === key);
@@ -823,7 +779,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
     dismiss: (input: Payload<"chats.dismiss">, member: Member) =>
       Effect.gen(function* () {
-        const chat = yield* memberChat(member, input.chatId);
+        const { chat } = yield* liveQuestion(input, member);
         yield* runner
           .dismiss({
             rootId: rootSessionId(chat.id),

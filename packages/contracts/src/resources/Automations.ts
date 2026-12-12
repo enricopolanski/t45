@@ -20,6 +20,7 @@ const Settings = Struct.pick(Automation.fields, [
   "prompt",
   "agentId",
   "stepContext",
+  "requiresMembership",
   "firstPhaseTitle",
   "nextPhases",
   "schedule",
@@ -34,7 +35,7 @@ export const AutomationRun = Schema.Struct({
   chatId: ChatId,
   /** The step it ran on; null for a run started from settings. */
   stepId: Schema.NullOr(StringId),
-  /** Null when its schedule or webhook started it. */
+  /** The initiating participant, if known. Older scheduled runs have none. */
   ranBy: Schema.NullOr(StringId),
   /** Whether entering its step started it, rather than a member. */
   isAutomatic: Schema.Boolean,
@@ -60,6 +61,8 @@ export type AutomationRun = typeof AutomationRun.Type;
 
 export const AutomationSummary = Schema.Struct({
   ...Automation.fields,
+  /** A saved schedule can lose its sponsor or the right to use its agent. */
+  isScheduleAuthorized: Schema.Boolean,
   /** Newest first. */
   runs: Schema.Array(AutomationRun),
 });
@@ -94,12 +97,16 @@ export const Automations = RpcGroup.make(
     success: Automation,
     error: Errors,
   }),
-  /** For good: it starts no new run; a run under way finishes. */
+  /** Permanently withdraws the automation’s grants and prevents new runs. */
   Rpc.make("archive", { payload: { id: AutomationId }, error: NotFound }),
 )
   // Middleware applies only to existing RPCs; adding listForSteps afterward keeps it member-accessible.
   .middleware(AdminOnly)
   .add(
+    /** Names for project and collection membership, without prompts or secrets. */
+    Rpc.make("listParticipants", {
+      success: Schema.Array(Schema.Struct({ id: StringId, name: Schema.String })),
+    }),
     Rpc.make("listForSteps", {
       success: Schema.Array(
         Schema.Struct({
@@ -116,7 +123,7 @@ export const Automations = RpcGroup.make(
       ),
       error: AccessDenied,
     }),
-    /** For a running chat's agent with the "Run automations" capability, in a run no agent started. */
+    /** For a running agent whose entire delegation can start the automation. */
     Rpc.make("listStartable", {
       success: Schema.Array(
         Schema.Struct(Struct.pick(Automation.fields, ["id", "title", "prompt", "resultSchema"])),

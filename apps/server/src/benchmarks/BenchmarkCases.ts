@@ -127,6 +127,7 @@ export const historyInput = Effect.fnUntraced(function* (
 export const loadStepContext = Effect.fnUntraced(function* (
   automationId: AutomationId,
   stepId: string,
+  chatId: ChatId,
 ) {
   const tickets = yield* TicketRepository;
   const ticket = yield* tickets.getByStepId(stepId);
@@ -144,7 +145,21 @@ export const loadStepContext = Effect.fnUntraced(function* (
     return yield* refuse("This run's workflow definition is unavailable.");
   const snapshot =
     step.status.type === "completed" ? yield* tickets.completedSteps.get(stepId) : null;
-  return { workflow, project, version, ticket, step, definition, automationId, snapshot };
+  const position = yield* (yield* ChatRepository).origins.replayPosition(chatId);
+  const replay = createReplayTicket(ticket, version, step.id, position);
+  if (!replay) return yield* refuse("This run's workflow position is unavailable.");
+  return {
+    workflow,
+    project,
+    version,
+    ticket,
+    step,
+    definition,
+    automationId,
+    snapshot,
+    replay,
+    execution: position?.execution,
+  };
 });
 
 type StepContext = Effect.Success<ReturnType<typeof loadStepContext>>;
@@ -415,11 +430,7 @@ export const captureFiles = Effect.fnUntraced(function* (
     return yield* refuse("The case has too many attachments.");
   const repository = yield* AttachmentRepository;
   const byId = new Map(input.map((file) => [file.id, file]));
-  const steps =
-    stepContext === undefined
-      ? []
-      : (createReplayTicket(stepContext.ticket, stepContext.version, stepContext.step.id)?.steps ??
-        []);
+  const steps = stepContext?.replay.steps ?? [];
   const files = yield* repository.forIds([...byId.keys()]);
   if (files.length !== byId.size) return yield* refuse("Some case attachments are unavailable.");
   const stepFiles = (yield* Effect.forEach(steps, (step) =>
@@ -891,12 +902,10 @@ export const captureStepState = Effect.fnUntraced(function* (
   context: StepContext,
   checks: ReadonlyArray<Check>,
 ) {
-  const { workflow, project, version, ticket, step, automationId, snapshot } = context;
+  const { workflow, project, version, replay, step, automationId, snapshot, execution } = context;
   const projects = yield* ProjectRepository;
   const collections = yield* CollectionRepository;
   const records = yield* CollectionRecordRepository;
-  const replay = createReplayTicket(ticket, version, step.id);
-  if (replay === null) return yield* refuse("This run's workflow step is unavailable.");
   const keysByCollection = getReplayRecordKeys(replay, version);
   for (const id of checkedCollections(context, checks))
     if (!keysByCollection.has(id)) keysByCollection.set(id, new Set());
@@ -925,6 +934,7 @@ export const captureStepState = Effect.fnUntraced(function* (
       version,
       project: { ...project, workflowVersionId: version.id },
       ticket: replay,
+      ...(execution === undefined ? {} : { execution }),
       stepId: step.id,
       automationId,
       members,

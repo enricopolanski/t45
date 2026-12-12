@@ -49,7 +49,8 @@ import * as Schema from "effect/Schema";
 import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 
-import { AgentRepository } from "../agents/AgentRepository.ts";
+import { hasCapability, resolveAuthority } from "@t45/contracts/models/Participant";
+import { currentAuthority } from "../auth/Authority.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
@@ -105,23 +106,20 @@ const make = Effect.gen(function* () {
   const files = yield* AttachmentRepository;
   const tickets = yield* TicketRepository;
   const random = yield* SecureRandom.SecureRandom;
-  const activeActor = yield* makeActiveActor;
-  const agents = yield* AgentRepository;
-
-  const requireCapability = Effect.fnUntraced(function* (
-    caller: Caller & { readonly kind?: "user" | "agent" },
-  ) {
-    if (caller.sessionId !== undefined || caller.kind === "user") return;
-    const agent = yield* agents.get(caller.id);
-    if (
-      agent === null ||
-      agent.capabilities.includes(COLLECTIONS_CAPABILITY_ID) ||
-      agent.capabilities.includes(EXTRACTION_SAVING_CAPABILITY_ID) ||
-      agent.capabilities.includes(DOCUMENT_EXTRACTION_CAPABILITY_ID)
-    )
-      return;
-    return yield* new AccessDenied({ message: "This agent can't use collections." });
+  const active = yield* makeActiveActor;
+  const activeActor = Effect.fnUntraced(function* (id: string) {
+    return (yield* currentAuthority(id)) ?? resolveAuthority([yield* active(id)]);
   });
+
+  const requireCapability = (caller: Caller) =>
+    hasCapability(
+      caller,
+      COLLECTIONS_CAPABILITY_ID,
+      EXTRACTION_SAVING_CAPABILITY_ID,
+      DOCUMENT_EXTRACTION_CAPABILITY_ID,
+    )
+      ? Effect.void
+      : Effect.fail(new AccessDenied({ message: "The caller can't use collections." }));
 
   const accessCollection = (collection: Collection) =>
     collection.extension === undefined

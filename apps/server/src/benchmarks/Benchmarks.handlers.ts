@@ -490,7 +490,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       const { input, handoff, trigger } = yield* loadHistory(task, chatId);
       const context =
         trigger.type === "step"
-          ? yield* loadStepContext(trigger.automationId, trigger.stepId)
+          ? yield* loadStepContext(trigger.automationId, trigger.stepId, chatId)
           : undefined;
       if (
         example.flowPath !== undefined &&
@@ -515,7 +515,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
       } satisfies BenchmarkCase;
     });
 
-    // Like owed chats, the runs that were running when the server stopped continue.
+    // Only hosts that can resume benchmark attempts continue a benchmark after restart.
     for (const run of yield* repository.listRunning)
       yield* restarts.continuesRunning
         ? Effect.ignore(continueRun(run))
@@ -554,7 +554,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
           const { input, handoff, trigger } = yield* loadHistory(task, chatId);
           const context =
             trigger.type === "step"
-              ? yield* loadStepContext(trigger.automationId, trigger.stepId)
+              ? yield* loadStepContext(trigger.automationId, trigger.stepId, chatId)
               : null;
           return {
             input: input.text,
@@ -587,8 +587,8 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             source._tag === "history" ? yield* loadHistory(task, source.chatId) : null;
           const trigger = history?.trigger;
           const context =
-            trigger?.type === "step"
-              ? yield* loadStepContext(trigger.automationId, trigger.stepId)
+            source._tag === "history" && trigger?.type === "step"
+              ? yield* loadStepContext(trigger.automationId, trigger.stepId, source.chatId)
               : undefined;
           if (task.automationId !== undefined && context === undefined)
             return yield* refuse("An automation runs only on a case recorded on a workflow step.");

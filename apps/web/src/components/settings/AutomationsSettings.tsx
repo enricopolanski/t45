@@ -26,7 +26,12 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useRowKeys } from "../../hooks/useRowKeys";
 import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
-import { agentsList, stepAutomationList } from "../../state/agents";
+import {
+  agentsList,
+  automationParticipants,
+  stepAutomationList,
+  programsList,
+} from "../../state/agents";
 import { appAtomRegistry } from "../../state/atomRegistry";
 import { apiWatch, useApiQuery } from "../../state/rpc";
 import { useSession } from "../../state/session";
@@ -57,7 +62,9 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RunHistory } from "../work/RunPage";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
-import { runNumber, runTitle } from "../work/workLogic";
+import { useWorkDirectory } from "../work/useWorkDirectory";
+import { actorName, runNumber, runTitle } from "../work/workLogic";
+import { useAutomationAction } from "./useAutomationAction";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
 import {
   draftOf,
@@ -82,6 +89,7 @@ export function AutomationsSettings({
   readonly onSelect: (id: string | null) => void;
 }) {
   const t = useTranslation();
+  const directory = useWorkDirectory();
   const automationsQuery = useApiQuery(automationList);
   const automations = automationsQuery.data;
   const [editor, setEditor] = useState<{ automation: Automation | null } | null>(null);
@@ -152,11 +160,18 @@ export function AutomationsSettings({
           </p>
           {selected?.schedule !== undefined && (
             <p className="text-sm text-muted-foreground">
-              {selected.schedule.type === "webhook"
-                ? t("Runs on each request to its webhook URL")
-                : selected.nextRunAt === undefined
-                  ? null
-                  : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
+              {!selected.isScheduleAuthorized
+                ? t("Automatic runs are paused. Save the automation to authorize them.")
+                : selected.schedule.type === "webhook"
+                  ? t("Runs on each request to its webhook URL")
+                  : selected.nextRunAt === undefined
+                    ? null
+                    : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
+            </p>
+          )}
+          {selected?.isScheduleAuthorized && selected.scheduleAuthority && (
+            <p className="text-sm text-muted-foreground">
+              {t("Authorized by {0}", actorName(directory, selected.scheduleAuthority))}
             </p>
           )}
         </div>
@@ -186,6 +201,7 @@ export function AutomationsSettings({
                 run={run}
                 automation={automation}
                 number={number}
+                startedBy={run.ranBy === null ? null : actorName(directory, run.ranBy)}
               />
             ))}
           </ol>
@@ -202,23 +218,6 @@ export function AutomationsSettings({
   );
 }
 
-/** Runs `work` once at a time, reporting its failure under `title`. */
-function useAction() {
-  const [busy, setBusy] = useState(false);
-  const act = async (title: string, work: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await work();
-    } catch (error) {
-      reportFailure(title, describeFailure(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, act };
-}
-
 /** The list streams run changes only, so changing an automation refreshes it. */
 function AutomationActions({
   automation,
@@ -230,8 +229,8 @@ function AutomationActions({
   readonly onArchived: () => void;
 }) {
   const t = useTranslation();
-  const { busy, act } = useAction();
-  const path = webhookPath(automation);
+  const { busy, act } = useAutomationAction();
+  const path = automation.isScheduleAuthorized ? webhookPath(automation) : null;
   const { copyToClipboard } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: t("Webhook URL copied") }),
     onError: () => reportFailure(t("Couldn't copy to the clipboard"), ""),
@@ -276,6 +275,9 @@ function AutomationActions({
           onClick={() =>
             void act(t("Could not archive automation"), async () => {
               await api("automations.archive", { id: automation.id });
+              appAtomRegistry.refresh(stepAutomationList);
+              appAtomRegistry.refresh(automationParticipants);
+              appAtomRegistry.refresh(programsList);
               onArchived();
             })
           }
@@ -297,7 +299,9 @@ function AutomationRunRow({
   run,
   automation,
   number,
+  startedBy,
 }: {
+  readonly startedBy: string | null;
   readonly run: AutomationRun;
   readonly automation: AutomationSummary;
   readonly number: number;
@@ -305,7 +309,7 @@ function AutomationRunRow({
   const t = useTranslation();
   const reportText = useReportText();
   const now = useNowMinute();
-  const { busy, act } = useAction();
+  const { busy, act } = useAutomationAction();
   const title = runTitle(automation, run.phase);
   const step = run.step ?? null;
   const { label, Icon, tone } = RUN_STATUSES[run.status];
@@ -356,6 +360,9 @@ function AutomationRunRow({
             )}
           </span>
         </p>
+        {startedBy !== null && (
+          <p className="pl-6 text-xs text-muted-foreground">{t("Started by {0}", startedBy)}</p>
+        )}
         {run.parentChatId !== null && (
           <p className="pl-6">
             <ParentRunLink parentChatId={run.parentChatId} />
@@ -478,6 +485,8 @@ function AutomationEditorDialog({
         ? api("automations.update", { id: automation.id, ...checked.settings })
         : api("automations.create", checked.settings));
       appAtomRegistry.refresh(stepAutomationList);
+      appAtomRegistry.refresh(automationParticipants);
+      appAtomRegistry.refresh(programsList);
       onSaved();
       onClose();
     } catch (error) {
@@ -563,7 +572,27 @@ function AutomationEditorDialog({
               </Select>
             </Field>
 
+            <label className="flex items-center gap-2 text-sm">
+              <Checkbox
+                checked={draft.requiresMembership ?? false}
+                onCheckedChange={(requiresMembership) => patch({ requiresMembership })}
+              />
+              {t("Require separate memberships for this automation")}
+            </label>
+            {draft.requiresMembership && (
+              <p className="text-xs text-muted-foreground">
+                {t("Add the automation alongside its agents to each step and collection it needs.")}
+              </p>
+            )}
+
             <WhenField when={draft.when} onChange={(when) => patch({ when })} />
+            {draft.when.type === "webhook" &&
+              automation?.schedule?.type === "webhook" &&
+              automation.scheduleAuthority !== userId && (
+                <p className="text-xs text-muted-foreground">
+                  {t("Saving replaces the webhook URL. Update services that use it.")}
+                </p>
+              )}
 
             <label className="flex items-center gap-2 text-sm">
               <Checkbox
@@ -765,6 +794,11 @@ function WhenField({
           ))}
         </SelectPopup>
       </Select>
+      {when.type !== "never" && (
+        <p className="text-xs text-muted-foreground">
+          {t("Saving authorizes these runs with your permissions and the agent's.")}
+        </p>
+      )}
       {when.type === "interval" && (
         <label className="flex items-center gap-2 text-sm">
           {t("Every")}

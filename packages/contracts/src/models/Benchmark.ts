@@ -99,7 +99,7 @@ const Check = Schema.Union([
     label: Title,
     ticketId: StringId,
     stepId: StringId,
-    expected: Schema.Literals(["working", "blocked", "completed"]),
+    expected: Schema.Literals(["working", "blocked", "completed", "left"]),
   }),
   /** Passes when the step has a comment, one containing the text when given (case ignored). */
   Schema.TaggedStruct("stepComments", {
@@ -176,6 +176,14 @@ export const PinnedRecords = Schema.Struct({
 });
 export type PinnedRecords = typeof PinnedRecords.Type;
 
+/** A step run starts with this chart configuration. Only active visits can change after launch. */
+export const ReplayPosition = Schema.Struct({
+  execution: Schema.String,
+  stepCount: NonNegativeInt,
+  active: Schema.Record(StringId, Step.fields.status),
+});
+export type ReplayPosition = typeof ReplayPosition.Type;
+
 const State = Schema.Struct({
   collections: Schema.optionalKey(Schema.Array(Collection)),
   records: Schema.optionalKey(Schema.Array(CollectionRecord)),
@@ -192,6 +200,8 @@ const State = Schema.Struct({
       version: WorkflowVersion,
       project: Project,
       ticket: Ticket,
+      /** Cases recorded before charts used the initial configuration of the recorded step. */
+      execution: Schema.optionalKey(Schema.String),
       stepId: StringId,
       automationId: AutomationId,
       members: Schema.optionalKey(
@@ -250,17 +260,34 @@ export const BenchmarkCase = Schema.Struct({
 export type BenchmarkCase = typeof BenchmarkCase.Type;
 
 /** Enters the recorded step anew in the isolated ticket. IDs remain stable for prompts and checks. */
-export function createReplayTicket(ticket: Ticket, version: WorkflowVersion, stepId: string) {
+export function createReplayTicket(
+  ticket: Ticket,
+  version: WorkflowVersion,
+  stepId: string,
+  position?: ReplayPosition,
+) {
   const source = stepInTicket(ticket, stepId);
   if (source === null) return null;
   const sourceDefinition = findStep(version.steps, source.stepDefinitionId)?.step;
   if (sourceDefinition === undefined) return null;
-  const referencedInputs = stepInputFields(version.steps, ticket, sourceDefinition);
   const root = topLevelStep(ticket, source);
   const first = ticket.steps.indexOf(root);
   const last = ticket.steps.findIndex((step, index) => index > first && step.parentStepId === null);
-  const steps = ticket.steps.slice(0, first);
-  for (const step of ticket.steps.slice(first, last === -1 ? undefined : last)) {
+  const visits = ticket.steps.slice(0, position?.stepCount ?? (last === -1 ? undefined : last));
+  if (position && position.active[stepId]?.type !== "working") return null;
+  const referencedInputs = stepInputFields(
+    version.steps,
+    { ...ticket, steps: visits },
+    sourceDefinition,
+  );
+  const steps = visits.slice(0, first);
+  for (const step of visits.slice(first)) {
+    // A completed parallel region stays complete. Keep prior visits in a loop as history.
+    const status = position?.active[step.id];
+    if (position && !status) {
+      steps.push(step);
+      continue;
+    }
     const definition = findStep(version.steps, step.stepDefinitionId)?.step;
     if (definition === undefined) return null;
     const inputs = [
@@ -278,7 +305,7 @@ export function createReplayTicket(ticket: Ticket, version: WorkflowVersion, ste
         stepDefinitionId: step.stepDefinitionId,
         parentStepId: step.parentStepId,
         assignee: step.assignee,
-        status: { type: "working", at: step.status.at },
+        status: status ?? { type: "working", at: step.status.at },
         values: { ...defaultValues(ownFields(definition)), ...values },
       }),
     );
@@ -402,7 +429,7 @@ export const Attempt = Schema.Struct({
   /** How the case's workflow step stood when the attempt ended. */
   outcome: Schema.optionalKey(
     Schema.Struct({
-      status: Schema.Literals(["working", "blocked", "completed"]),
+      status: Schema.Literals(["working", "blocked", "completed", "left"]),
       reason: Schema.optionalKey(Schema.String),
     }),
   ),

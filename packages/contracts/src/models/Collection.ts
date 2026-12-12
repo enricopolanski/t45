@@ -20,7 +20,7 @@ import {
   RecordTableColumns as CollectionColumnOrder,
   valuesProblem,
 } from "./Field.ts";
-import type { Role } from "./User.ts";
+import { type Actor, hasPermission } from "./Participant.ts";
 import { StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
 
 export { CollectionColumnOrder };
@@ -326,10 +326,8 @@ export const RUN_REPORTS = {
 } as const;
 
 /** Admins and the members a collection lists see and edit its records. */
-export const canEditRecords = (
-  actor: { readonly id: string; readonly role: Role },
-  collection: Pick<Collection, "memberUserIds">,
-) => actor.role === "admin" || collection.memberUserIds.includes(actor.id);
+export const canEditRecords = (actor: Actor, collection: Pick<Collection, "memberUserIds">) =>
+  hasPermission(actor, ({ id, role }) => role === "admin" || collection.memberUserIds.includes(id));
 
 export const canReadRecords = (
   actor: Parameters<typeof canEditRecords>[0],

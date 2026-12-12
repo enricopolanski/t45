@@ -1090,7 +1090,7 @@ function OutcomeEditor({
         </Button>
       </div>
     );
-  const statuses = (["working", "blocked", "completed"] as const).map((value) => ({
+  const statuses = (["working", "blocked", "completed", "left"] as const).map((value) => ({
     value,
     label: t(STEP_STATE_LABELS[value]),
   }));

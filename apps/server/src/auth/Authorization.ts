@@ -6,8 +6,9 @@ import {
   CurrentActor,
 } from "@t45/contracts/auth/Authorization";
 import { benchmarking } from "@t45/capabilities/benchmarking";
-import type { ChatId } from "@t45/contracts/models/Chat";
-import { canManageUsers, type Role } from "@t45/contracts/models/User";
+import { automationRunning } from "@t45/capabilities/automation-running";
+import { hasCapability, isPerson } from "@t45/contracts/models/Participant";
+import type { Role } from "@t45/contracts/models/User";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -20,9 +21,7 @@ import * as Cookies from "effect/http/Cookies";
 import * as Headers from "effect/http/Headers";
 import { RpcSchema } from "effect/rpc";
 
-import { AgentRepository } from "../agents/AgentRepository.ts";
-import { ChatRepository } from "../chats/ChatRepository.ts";
-import { UserRepository } from "../org/UserRepository.ts";
+import { CommandLogRepository, performedBy } from "../persistence/CommandLogRepository.ts";
 import { UserService } from "../org/UserService.ts";
 import * as PerfTrace from "../PerfTrace.ts";
 import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
@@ -53,17 +52,33 @@ const BENCHMARKING_OPERATIONS = new Set([
   "automations.update",
 ]);
 
-/** What an execution token reaches; each operation checks what the agent may do with it. */
-const isAgentOperation = (tag: string) =>
-  tag.startsWith("workflows.") ||
-  tag === "chats.report" ||
-  tag === "chats.writeRunReport" ||
-  tag === "chats.returnRunResult" ||
-  tag === "automations.listStartable" ||
-  tag === "automations.runForAgent" ||
-  tag === "automations.waitForRun" ||
-  tag === "automations.waitForReference" ||
-  CollectionOperations.requests.has(tag);
+/** The capability for an RPC must still be held when its grant is used, including by children. */
+const canCall = (actor: CurrentActor["Service"], tag: string) => {
+  if (isPerson(actor)) return true;
+  if (BENCHMARKING_OPERATIONS.has(tag))
+    return (
+      actor.origin?.kind === "conversation" &&
+      actor.role === "admin" &&
+      hasCapability(actor, benchmarking.id)
+    );
+  // The workflow and collection operations check the particular grant in their handlers.
+  if (tag.startsWith("workflows.") || CollectionOperations.requests.has(tag)) return true;
+  if (
+    tag === "automations.listStartable" ||
+    tag === "automations.runForAgent" ||
+    tag === "automations.waitForRun" ||
+    tag === "automations.waitForReference" ||
+    tag === "programs.list" ||
+    tag === "programs.start" ||
+    tag === "programs.getExecution" ||
+    tag === "programs.send" ||
+    tag === "programs.stop"
+  )
+    return hasCapability(actor, automationRunning.id);
+  return (
+    tag === "chats.report" || tag === "chats.writeRunReport" || tag === "chats.returnRunResult"
+  );
+};
 
 const denied = new AccessDenied({ message: "Only active members can use this server." });
 const signedOut = new AccessDenied({ message: "This session was signed out." });
@@ -73,10 +88,8 @@ export const Authorization = {
     AuthorizationMiddleware,
     Effect.gen(function* () {
       const sessions = yield* UserService;
+      const log = yield* CommandLogRepository;
       const bearerActor = yield* makeBearerActor;
-      const agents = yield* AgentRepository;
-      const origins = (yield* ChatRepository).origins;
-      const users = yield* UserRepository;
       const SESSION_CACHE_TTL_MS = 10_000;
       const sessionCache = new Map<
         string,
@@ -101,16 +114,6 @@ export const Authorization = {
         Effect.forever,
         Effect.forkScoped,
       );
-      /** Whether the chat's agent may benchmark: it has the capability and an admin chats with it. */
-      const canBenchmark = (agentId: string, chatId: ChatId) =>
-        Effect.gen(function* () {
-          const agent = yield* agents.get(agentId);
-          if (agent === null || !agent.capabilities.includes(benchmarking.id)) return false;
-          const origin = yield* origins.get(chatId);
-          if (origin?.kind !== "conversation") return false;
-          const owner = yield* users.get(origin.ownerUserId);
-          return owner !== null && canManageUsers(owner);
-        });
       const authenticate = (headers: Headers.Headers) =>
         Effect.gen(function* () {
           const startedAt = performance.now();
@@ -145,18 +148,21 @@ export const Authorization = {
           return bearerActor(headers.authorization).pipe(
             Effect.filterOrFail(Predicate.isNotNull, () => denied),
             Effect.filterOrFail(
-              (actor) =>
-                !("chatId" in actor) ||
-                isAgentOperation(rpc._tag) ||
-                BENCHMARKING_OPERATIONS.has(rpc._tag),
+              (actor) => canCall(actor, rpc._tag),
               () => denied,
             ),
-            Effect.tap((actor) =>
-              "chatId" in actor && BENCHMARKING_OPERATIONS.has(rpc._tag)
-                ? Effect.filterOrFail(canBenchmark(actor.id, actor.chatId), Boolean, () => denied)
-                : Effect.void,
-            ),
-            Effect.flatMap((actor) => Effect.provideService(effect, CurrentActor, actor)),
+            Effect.flatMap((actor) => {
+              const run = Effect.provideService(effect, CurrentActor, actor);
+              // Workflow commands already record their targets in the command transaction.
+              if (isPerson(actor) || rpc._tag.startsWith("workflows.")) return run;
+              return run.pipe(
+                Effect.tap(() =>
+                  Effect.flatMap(DateTime.now, (createdAt) =>
+                    log.append({ command: rpc._tag, ...performedBy(actor), createdAt }),
+                  ),
+                ),
+              );
+            }),
           );
         }
         return RpcSchema.isStreamSchema(rpc.successSchema)
@@ -198,8 +204,7 @@ export const Authorization = {
 /** The current actor when it is a person; an agent, however it signed in, is refused. */
 export const CurrentUser = Effect.gen(function* () {
   const actor = yield* CurrentActor;
-  if (actor.sessionId !== undefined) return actor;
-  if (actor.chatId !== undefined || (yield* (yield* AgentRepository).get(actor.id)) !== null)
+  if (actor.chatId !== undefined || !isPerson(actor))
     return yield* new AccessDenied({ message: "This operation requires a member." });
   return actor;
 });

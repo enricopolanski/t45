@@ -1,3 +1,4 @@
+import { WorkflowChart } from "@t45/contracts/models/WorkflowDefinition";
 import { Workflow, WorkflowVersion } from "@t45/contracts/models/Workflow";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -19,6 +20,7 @@ const VersionRow = Schema.Struct({
   ...WorkflowVersion.fields,
   isFrozen: Schema.BooleanFromBit,
   steps: Schema.fromJsonString(WorkflowVersion.fields.steps),
+  chart: Schema.NullOr(Schema.fromJsonString(WorkflowChart)),
 });
 const decodeVersions = Schema.decodeUnknownEffect(Schema.Array(VersionRow));
 const encodeVersion = Schema.encodeEffect(VersionRow);
@@ -26,7 +28,7 @@ const encodeVersion = Schema.encodeEffect(VersionRow);
 const COLUMNS = `id, name, creator_user_id AS "creatorUserId", editor_user_ids AS "editorUserIds",
   is_archived AS "isArchived"`;
 const VERSION_COLUMNS = `id, workflow_id AS "workflowId", number, revision,
-  is_frozen AS "isFrozen", steps`;
+  is_frozen AS "isFrozen", steps, chart`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -40,6 +42,11 @@ const make = Effect.gen(function* () {
   const readVersions = (where: Fragment) =>
     sql`SELECT ${sql.literal(VERSION_COLUMNS)} FROM workflow_versions WHERE ${where}`.pipe(
       Effect.flatMap(decodeVersions),
+      Effect.map((rows) =>
+        rows.map(({ chart, ...version }): WorkflowVersion =>
+          chart === null ? version : { ...version, chart },
+        ),
+      ),
       Effect.orDie,
     );
 
@@ -94,13 +101,13 @@ const make = Effect.gen(function* () {
       save: (version: WorkflowVersion) =>
         Effect.gen(function* () {
           frozenVersions.delete(version.id);
-          const row = yield* encodeVersion(version);
+          const row = yield* encodeVersion({ ...version, chart: version.chart ?? null });
           yield* sql`INSERT INTO workflow_versions (id, workflow_id, number, revision, is_frozen,
-                steps)
+                steps, chart)
               VALUES (${row.id}, ${row.workflowId}, ${row.number}, ${row.revision},
-                ${row.isFrozen}, ${row.steps})
+                ${row.isFrozen}, ${row.steps}, ${row.chart})
               ON CONFLICT (id) DO UPDATE SET revision = excluded.revision,
-                is_frozen = excluded.is_frozen, steps = excluded.steps`;
+                is_frozen = excluded.is_frozen, steps = excluded.steps, chart = excluded.chart`;
           yield* sql.afterCommit(
             Effect.sync(() => {
               frozenVersions.delete(version.id);

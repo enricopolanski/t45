@@ -22,6 +22,11 @@ serve({
       "Read a visible ticket, including its steps, values and IDs.",
     ),
     rpcTool("create_ticket", "workflows.startTicket", "Start a ticket.", project),
+    rpcTool(
+      "send_event",
+      "workflows.sendEvent",
+      "Send an event listed in the step’s messages with its type and JSON data.",
+    ),
     rpcTool("set_field", "workflows.setStepField", "Set a field on an actionable step."),
     rpcTool(
       "propose_value",

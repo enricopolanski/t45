@@ -10,11 +10,10 @@ import * as Option from "effect/Option";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
-import { AgentRepository } from "../agents/AgentRepository.ts";
+import { makeAuthority } from "./Authority.ts";
 import { ChatService } from "../chats/ChatService.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { UserService } from "../org/UserService.ts";
-import { makeActiveActor } from "./Authentication.ts";
 
 const CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -158,23 +157,21 @@ export const makeBearerActor = Effect.gen(function* () {
   const chats = yield* ChatService;
   const records = yield* CollectionRecordRepository;
   const digest = yield* Digest.Digest;
-  const activeActor = yield* makeActiveActor;
-  const agents = yield* AgentRepository;
+  const authority = yield* makeAuthority;
   return Effect.fnUntraced(function* (authorization: string) {
     const token = authorization.replace(/^Bearer /, "");
     const execution = yield* Effect.option(chats.authenticateAgent(token));
     if (Option.isSome(execution)) {
-      const agent = yield* agents.get(execution.value.agentId);
-      return agent === null
-        ? null
-        : { id: agent.id, role: agent.role, chatId: execution.value.chatId };
+      return yield* authority.execution(execution.value.chatId, execution.value.agentId);
     }
     const tokenHash = Base64Url.encode(
       yield* digest.digest(Digest.sha256, new TextEncoder().encode(token)),
     );
     const record = yield* records.get(ACCESS_TOKENS.collectionId, tokenHash);
     const actorId = record?.values[ACCESS_TOKENS.actorIdFieldId];
-    return typeof actorId === "string" ? yield* activeActor(actorId) : null;
+    if (typeof actorId !== "string") return null;
+    const actor = yield* authority.resolve([actorId]);
+    return actor?.authority[0]?.kind === "program" ? null : actor;
   });
 });
 

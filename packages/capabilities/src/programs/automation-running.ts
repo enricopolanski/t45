@@ -10,6 +10,31 @@ export const automationRunningTools = (environment: ToolEnvironment): ToolProgra
   return {
     name: "automation-tools",
     tools: [
+      rpcTool(
+        "list_programs",
+        "programs.list",
+        "List programs you can start. Each protocol describes the input, incoming and outgoing event data, and final output using JSON Schema.",
+      ),
+      rpcTool(
+        "start_program",
+        "programs.start",
+        "Start an independent execution of a listed program. Use the returned id as executionId to exchange messages, check results or stop this execution.",
+      ),
+      rpcTool(
+        "send_program_event",
+        "programs.send",
+        "Send an incoming event to your running execution. Use the exact type and data from its protocol. Returns its current status, emitted events and any final output.",
+      ),
+      rpcTool(
+        "get_program_execution",
+        "programs.getExecution",
+        "Read one execution you started, including emitted events and its final output when available.",
+      ),
+      rpcTool(
+        "stop_program",
+        "programs.stop",
+        "Stop a running execution you started and its active children.",
+      ),
       {
         name: "list_startable_automations",
         description:

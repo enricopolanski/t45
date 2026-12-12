@@ -34,6 +34,12 @@ export const stepOperationTools = (environment: ToolEnvironment): ToolProgram =>
         step,
       ),
       rpcTool(
+        "send_event",
+        "workflows.sendEvent",
+        "Send an event listed in the step's messages, with its type and JSON data. This can move the ticket to another state.",
+        step,
+      ),
+      rpcTool(
         "get_fields",
         "workflows.getStepFields",
         "Read only the requested step fields and authorized inputs. Pass inputs and/or fields as lists of {key}. For a records field, give recordFields to select collection columns and recordKeys to select specific linked records. An empty recordFields list returns only linked record keys. Records include collectionId and their keys. Groups have rows with values by field key and a list of field labels. For configured comparison fields, comparisonSources lists the available criteria (id, name, value) for each sourceRecordKey. Includes proposed and discarded values for the requested fields on this step; set includeProposalDetails to true on a reviewed field to include proposal ids, scores, whyYes, whyNo and criterion assessments without loading catalogue records.",
@@ -48,7 +54,7 @@ export const stepOperationTools = (environment: ToolEnvironment): ToolProgram =>
       rpcTool(
         "propose_value",
         "workflows.proposeStepField",
-        "Propose a value for a field marked isReviewed, which set_field refuses: a person approves or discards it, never an agent. Give the value as set_field takes it, but one record's key at a time for a records field; whyYes and whyNo in a sentence or two each, saying why it fits and what doesn't; and score, from 0 to 100, how well it fits. For a record that applies to multiple input records, include their keys in sourceRecordKeys. When the field has comparisonSources, give comparison with the sourceRecordKey, the sourceUrl of the page the evidence comes from, and one assessment for each listed criterionId the candidate's sources say something about, with the candidate value and precise evidence; give an assessment its own sourceUrl only when it comes from another page. Leave out a criterion the sources don't mention: people see it as not assessed. Mark decisive criteria isImportant. For conflicting or incomplete evidence, including unknown test conditions, use missing and explain which evidence is unavailable. A value already proposed, discarded or held is refused: get_step lists the proposals.",
+        "Propose a value for a field marked isReviewed. An independent reviewer approves or discards it. Give the value as set_field takes it, but one record's key at a time for a records field; whyYes and whyNo in a sentence or two each, saying why it fits and what doesn't; and score, from 0 to 100, how well it fits. For a record that applies to multiple input records, include their keys in sourceRecordKeys. When the field has comparisonSources, give comparison with the sourceRecordKey, the sourceUrl of the page the evidence comes from, and one assessment for each listed criterionId the candidate's sources say something about, with the candidate value and precise evidence; give an assessment its own sourceUrl only when it comes from another page. Leave out a criterion the sources don't mention: people see it as not assessed. Mark decisive criteria isImportant. For conflicting or incomplete evidence, including unknown test conditions, use missing and explain which evidence is unavailable. A value already proposed, discarded or held is refused: get_step lists the proposals.",
         step,
       ),
       rpcTool(

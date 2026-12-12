@@ -8,10 +8,8 @@ import { StepSnapshot } from "@t45/contracts/resources/Workflows";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Queue from "effect/Queue";
+import { makeChanges } from "../persistence/Changes.ts";
 import * as Schema from "effect/Schema";
-import type { Scope } from "effect/Scope";
-import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
@@ -83,20 +81,7 @@ const IS_OPEN = `(t.status::jsonb ->> 'type') = 'open'`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const watchers = new Set<{
-    readonly ticket: Pick<Ticket, "id" | "projectId">;
-    readonly queue: Queue.Queue<void>;
-  }>();
-  // Each matching view needs at most one pending reread, regardless of the number of writes.
-  const publishChange = (id?: string) =>
-    sql.afterCommit(
-      Effect.sync(() => {
-        for (const { ticket, queue } of watchers) {
-          if (id === undefined || id === ticket.id || id === ticket.projectId)
-            Queue.offerUnsafe(queue, undefined);
-        }
-      }),
-    );
+  const { watch, publishChange } = makeChanges(sql);
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM tickets t WHERE ${where}`.pipe(
       Effect.flatMap(decodeRows),
@@ -111,48 +96,25 @@ const make = Effect.gen(function* () {
 
   return {
     publishChange,
-    watch: <A, E, R>(
-      ticket: Pick<Ticket, "id" | "projectId">,
-      read: Effect.Effect<A, E, R>,
-      observe?: (notify: () => void) => Effect.Effect<void, never, Scope>,
-      initialRead: Effect.Effect<A, E, R> = read,
-    ) =>
-      Stream.unwrap(
-        Effect.acquireRelease(
-          Queue.dropping<void>(1).pipe(
-            Effect.map((queue) => {
-              const watcher = { ticket, queue };
-              watchers.add(watcher);
-              return watcher;
-            }),
-          ),
-          (watcher) =>
-            Effect.sync(() => {
-              watchers.delete(watcher);
-              Queue.shutdownUnsafe(watcher.queue);
-            }),
-        ).pipe(
-          Effect.tap(
-            ({ queue }) =>
-              observe?.(() => {
-                Queue.offerUnsafe(queue, undefined);
-              }) ?? Effect.void,
-          ),
-          Effect.map(({ queue }) =>
-            Stream.concat(
-              Stream.fromEffect(initialRead),
-              Stream.fromQueue(queue).pipe(Stream.mapEffect(() => read)),
-            ),
-          ),
-        ),
-      ),
+    watch,
     transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
     get: (id: string) => read(sql`t.id = ${id}`).pipe(first),
-    getByStepId: (stepId: string) =>
+    /** Writers acquire the ticket before reading its views or touching children. */
+    lock: (id: string) => read(sql`t.id = ${id} FOR NO KEY UPDATE OF t`).pipe(first),
+    getExecution: (id: string) =>
+      sql<{ execution: string }>`SELECT execution FROM tickets WHERE id = ${id}`.pipe(
+        Effect.map(([row]) => row!.execution),
+        Effect.orDie,
+      ),
+    getByStepId: (stepId: string, lock = false) =>
       sql`SELECT ${sql.literal(COLUMNS)} FROM ticket_steps ts
           JOIN tickets t ON t.id = ts.ticket_id
-        WHERE ts.step_id = ${stepId}`.pipe(Effect.flatMap(decodeRows), Effect.orDie, first),
+        WHERE ts.step_id = ${stepId} ${lock ? sql`FOR NO KEY UPDATE OF t` : sql``}`.pipe(
+        Effect.flatMap(decodeRows),
+        Effect.orDie,
+        first,
+      ),
     listStepSummaries: (stepIds: ReadonlyArray<string>) =>
       stepIds.length === 0
         ? Effect.succeed(
@@ -208,20 +170,20 @@ const make = Effect.gen(function* () {
             WHERE ts.ticket_id = t.id AND ts.assignee = ${id})
           ORDER BY t.created_at, t.id`,
       ),
-    insert: (ticket: Ticket) =>
+    insert: (ticket: Ticket, execution: string) =>
       Effect.gen(function* () {
         const row = yield* encodeRow(ticket);
         yield* sql`INSERT INTO tickets (id, project_id, workflow_version_id, title, description,
-              status, creator_user_id, steps, created_at)
+              status, creator_user_id, steps, created_at, execution)
             VALUES (${row.id}, ${row.projectId}, ${row.workflowVersionId}, ${row.title},
-              ${row.description}, ${row.status}, ${row.creatorUserId}, ${row.steps}, ${row.createdAt})`;
+              ${row.description}, ${row.status}, ${row.creatorUserId}, ${row.steps}, ${row.createdAt}, ${execution})`;
         yield* publishChange(ticket.id);
       }).pipe(Effect.orDie),
-    update: (ticket: Ticket) =>
+    update: (ticket: Ticket, execution: string) =>
       Effect.gen(function* () {
         const row = yield* encodeRow(ticket);
         yield* sql`UPDATE tickets SET title = ${row.title}, description = ${row.description},
-              status = ${row.status}, steps = ${row.steps}
+              status = ${row.status}, steps = ${row.steps}, execution = ${execution}
             WHERE id = ${row.id}`;
         yield* publishChange(ticket.id);
       }).pipe(Effect.orDie),
@@ -329,17 +291,22 @@ const make = Effect.gen(function* () {
               FROM jsonb_array_elements(${keys}::jsonb) AS elem
             ON CONFLICT DO NOTHING`;
         }).pipe(Effect.orDie),
-      calculationsForRecords: (
-        records: ReadonlyArray<readonly [collectionId: string, key: string]>,
-      ) =>
-        Effect.gen(function* () {
-          const keys = yield* encodeStepResultInputs(records);
-          return yield* sql<{ id: string }>`SELECT DISTINCT inputs.ticket_id AS id
-            FROM jsonb_array_elements(${keys}::jsonb) AS k JOIN step_result_inputs AS inputs
-              ON inputs.collection_id = (k ->> 0)
-              AND inputs.record_key = (k ->> 1)
-            WHERE inputs.step_definition_id <> ''`;
-        }).pipe(Effect.orDie),
+      schedule: (ticketId: string) =>
+        sql`INSERT INTO pending_calculations (ticket_id) VALUES (${ticketId})
+          ON CONFLICT (ticket_id) DO UPDATE SET revision = pending_calculations.revision + 1`.pipe(
+          Effect.asVoid,
+          Effect.orDie,
+        ),
+      pending: sql<{ readonly id: string; readonly revision: string }>`
+        SELECT ticket_id AS id, revision::text FROM pending_calculations ORDER BY ticket_id`.pipe(
+        Effect.orDie,
+      ),
+      /** Leave any edits committed during the calculation queued for the next turn. */
+      acknowledge: (ticketId: string, revision: string) =>
+        sql`DELETE FROM pending_calculations WHERE ticket_id = ${ticketId} AND revision = ${revision}`.pipe(
+          Effect.asVoid,
+          Effect.orDie,
+        ),
     },
     completedSteps: {
       has: (stepId: string) =>

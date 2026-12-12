@@ -3,6 +3,7 @@ import { automationRunningTools } from "./automation-running.ts";
 import { benchmarkingTools } from "./benchmarking.ts";
 import { collectionTools } from "./collections.ts";
 import { progressReportingTools, runReportingTools } from "./reporting.ts";
+import { stepReviewTools } from "./step-review.ts";
 import { stepCompletionTools } from "./step-completion.ts";
 import { stepOperationTools } from "./step-operations.ts";
 
@@ -14,6 +15,7 @@ export const programs: Readonly<Record<string, (environment: ToolEnvironment) =>
   "report-tools": progressReportingTools,
   "run-report-tools": runReportingTools,
   "step-completion-tools": stepCompletionTools,
+  "step-review-tools": stepReviewTools,
   "step-tools": stepOperationTools,
   "collection-tools": collectionTools,
   "benchmark-tools": benchmarkingTools,

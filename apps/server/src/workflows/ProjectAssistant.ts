@@ -6,6 +6,7 @@ import {
 } from "@t45/contracts/models/Workflow";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
+import { memberIds } from "../auth/Authority.ts";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import { ProjectRepository } from "./ProjectRepository.ts";
 import { SUPPORT_BOARD } from "./SupportBoard.ts";
@@ -18,17 +19,34 @@ export const makeAccess = Effect.gen(function* () {
   const projects = yield* ProjectRepository;
   const tickets = yield* TicketRepository;
   const workflows = yield* WorkflowRepository;
+
+  const memberSteps = Effect.fnUntraced(function* (projectId: string, actorId: string) {
+    const [own = [], ...others] = yield* Effect.forEach(
+      yield* memberIds(actorId),
+      (id) => projects.members.stepIdsOf(projectId, id),
+      { concurrency: "unbounded" },
+    );
+    return own.filter((step) => others.every((grants) => grants.includes(step)));
+  });
+  const memberships = Effect.fnUntraced(function* (actorId: string) {
+    const [own = [], ...others] = yield* Effect.forEach(
+      yield* memberIds(actorId),
+      projects.members.listForUser,
+      { concurrency: "unbounded" },
+    );
+    return own.filter(({ projectId, stepId }) =>
+      others.every((grants) =>
+        grants.some((row) => row.projectId === projectId && row.stepId === stepId),
+      ),
+    );
+  });
   /**
    * Finds a project for one of its people: an active member of a step of its workflow. `steps`
    * holds those steps' definition ids.
    */
   const load = Effect.fnUntraced(function* (actorId: string, projectId: string) {
     const [actor, project, stepIds] = yield* Effect.all(
-      [
-        activeActor(actorId),
-        projects.get(projectId),
-        projects.members.stepIdsOf(projectId, actorId),
-      ],
+      [activeActor(actorId), projects.get(projectId), memberSteps(projectId, actorId)],
       { concurrency: "unbounded" },
     );
     if (
@@ -44,11 +62,10 @@ export const makeAccess = Effect.gen(function* () {
   });
   /** The projects whose board `actorId` opens: unarchived, adopted, with a step they work on. */
   const list = Effect.fnUntraced(function* (actorId: string) {
-    const [memberships, allProjects] = yield* Effect.all(
-      [projects.members.listForUser(actorId), projects.list],
-      { concurrency: "unbounded" },
-    );
-    const memberOf = new Set(memberships.map((member) => member.projectId));
+    const [steps, allProjects] = yield* Effect.all([memberships(actorId), projects.list], {
+      concurrency: "unbounded",
+    });
+    const memberOf = new Set(steps.map((member) => member.projectId));
     return allProjects.filter(
       (project) =>
         !project.isArchived && project.workflowVersionId !== null && memberOf.has(project.id),
@@ -73,7 +90,7 @@ export const makeAccess = Effect.gen(function* () {
         workflows.versions.get(ticket.workflowVersionId),
         projects.get(ticket.projectId),
         actor !== null
-          ? projects.members.stepIdsOf(ticket.projectId, actorId)
+          ? memberSteps(ticket.projectId, actorId)
           : Effect.succeed([] as ReadonlyArray<string>),
       ],
       { concurrency: "unbounded" },
@@ -142,5 +159,5 @@ export const makeAccess = Effect.gen(function* () {
   });
   const seesStep = (actorId: string, ticketId: string, stepId: string) =>
     Effect.map(projectOfStep(actorId, ticketId, stepId), (projectId) => projectId !== null);
-  return { load, list, seesStep, projectOfStep, stepViewerAccess };
+  return { load, list, seesStep, projectOfStep, stepViewerAccess, memberSteps, memberships };
 });

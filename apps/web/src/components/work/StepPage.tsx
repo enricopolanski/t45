@@ -65,6 +65,7 @@ import { ProposalReview } from "./ProposalReview";
 import { RecordEntryReview } from "./RecordEntryReview";
 import { attachStepFile, FieldInputs, type FileEntry, StepFields, uploadFile } from "./StepFields";
 import { ConfirmedRecord, ReadOnlyStepFieldCard } from "./StepInputs";
+import { MessageData, ProgramResult, programStatuses } from "./ProgramResult";
 import { StepStatus } from "./StepStatus";
 import { StepSubSteps } from "./StepSubSteps";
 import { WorkFrame } from "./WorkFrame";
@@ -196,7 +197,10 @@ export function StepPage({
     );
   }
 
-  const actions = stepActions(view.ticket, view.step, view.canCancelTicket);
+  const actions = {
+    ...stepActions(view.ticket, view.step, view.canCancelTicket),
+    canMarkDone: view.canComplete,
+  };
   const step = { stepId: view.step.id };
   const isHistorical = view.completedStep !== undefined;
   const runs = view.automations.flatMap((automation) => automation.runs);
@@ -209,7 +213,9 @@ export function StepPage({
   const tab =
     (picked?.key === tabKey ? picked.tab : null) ??
     (isHistorical || runs.length > 0 ? "progress" : "data");
-  const incomplete = view.subSteps.filter((step) => step.status.type !== "completed");
+  const incomplete = view.subSteps.filter(
+    (step) => step.status.type !== "completed" && step.status.type !== "left",
+  );
   const reviewFields = view.recordReviews.flatMap((review) => {
     const group = view.fields.find((field) => field.key === review.groupFieldId);
     return group === undefined ? [] : [{ group, review }];
@@ -537,6 +543,20 @@ export function StepPage({
           {status?.(view) ?? (
             <StepStatus view={view} actions={actions} busy={busy} act={act} onMarkDone={markDone} />
           )}
+          {view.step.message && (
+            <section className="rounded-lg border p-3 text-sm">
+              <h3 className="font-semibold">{view.step.message.type}</h3>
+              <MessageData data={view.step.message.data} />
+            </section>
+          )}
+          {view.programRuns.map(({ slot, execution }) => (
+            <details key={execution.id} className="rounded-lg border p-3 text-sm">
+              <summary className="cursor-pointer font-semibold">
+                {slot} · {t(programStatuses[execution.status])}
+              </summary>
+              <ProgramResult execution={execution} />
+            </details>
+          ))}
           {hasInstructions ? (
             <Tabs defaultValue="overview">
               <TabsList>
@@ -576,6 +596,12 @@ export function StepPage({
 }
 
 export const stepperStatus = {
+  left: {
+    label: "Left",
+    Icon: CircleIcon,
+    marker: "bg-muted text-muted-foreground",
+    text: "text-muted-foreground",
+  },
   completed: {
     label: "Done",
     Icon: CheckIcon,
@@ -1185,7 +1211,8 @@ function ItemHeader({ view }: { readonly view: StepView }) {
   const hasStepper = (view.stepNavigation?.length ?? 0) > 0;
   const current =
     view.otherSteps.find(
-      ({ step: other }) => other.id !== step.id && other.status.type !== "completed",
+      ({ step: other }) =>
+        other.id !== step.id && other.status.type !== "completed" && other.status.type !== "left",
     )?.name ?? null;
   return (
     <header className="flex flex-col gap-2">

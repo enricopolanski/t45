@@ -21,6 +21,7 @@ export interface DraftState {
   readonly nextPhases?: ReadonlyArray<DraftPhase>;
   readonly when: WhenDraft;
   readonly isStartableByAgents?: boolean;
+  readonly requiresMembership?: boolean;
   /** The JSON Schema of each run's result, as the form's JSON text; empty for none. */
   readonly resultSchemaText?: string;
   /** The run queue's name, empty for none, and how many of its runs run at once, as typed. */
@@ -183,6 +184,7 @@ export function settingsFromDraft(
       prompt,
       agentId: draft.agentId,
       isStartableByAgents: draft.isStartableByAgents ?? false,
+      requiresMembership: draft.requiresMembership ?? false,
       ...(draft.stepContext === undefined ? {} : { stepContext: draft.stepContext }),
       ...(firstPhaseTitle === "" ? {} : { firstPhaseTitle }),
       nextPhases: nextPhases.flatMap(({ agentId, ...phase }) =>
