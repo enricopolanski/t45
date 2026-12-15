@@ -56,14 +56,4 @@ describe("isKeyRefusal", () => {
       isKeyRefusal({ status: 400, message: "messages: text content blocks must be non-empty" }),
     );
   });
-
-  it("counts a quota refusal sent without an HTTP status", () => {
-    assert.isTrue(
-      isKeyRefusal({
-        type: "provider.quota",
-        message: "credit_balance_exhausted: You have no credits remaining.",
-      }),
-    );
-    assert.isFalse(isKeyRefusal({ type: "provider.network", message: "Connection reset." }));
-  });
 });

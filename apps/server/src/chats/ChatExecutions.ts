@@ -450,11 +450,10 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
                 refusal.error !== undefined
               ) {
                 isKeyRefused = true;
-                const { status, message } = refusal.error;
                 yield* refuseKey(
                   collectionRecords,
                   keyName,
-                  status === undefined ? message : `${status} ${message}`,
+                  `${refusal.error.status} ${refusal.error.message}`,
                 );
               }
               if (saved.inputsTaken) yield* publish(chatId, "inputs");
