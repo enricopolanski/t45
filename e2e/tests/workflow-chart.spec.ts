@@ -27,29 +27,30 @@ test("a document goes back to its author until every review it needs accepts it"
   const { userId } = (await (await page.request.get("/api/auth/session")).json()) as {
     userId: string;
   };
-  const step = (stepId: string, index: number, name: string, parentStepId: string | null = null) =>
-    ({ type: "add_step", stepId, parentStepId, index, name }) as const;
+  const step = (
+    id: string,
+    name: string,
+    fields: ReadonlyArray<unknown> = [],
+    subSteps: ReadonlyArray<unknown> = [],
+  ) => ({ id, name, instructions: "", fields, subSteps });
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Document revision",
-    edits: [
-      step("drafting", 0, "Drafting"),
-      step("reviewing", 1, "Reviewing"),
-      step("approving", 2, "Approving"),
-      step("technical", 0, "Technical review", "reviewing"),
-      step("editorial", 1, "Editorial review", "reviewing"),
-      step("lawyer", 2, "Legal review", "reviewing"),
-      {
-        type: "add_field",
-        stepId: "drafting",
-        index: 0,
-        field: { id: "summary", type: "text", label: "Summary" },
-      },
-      {
-        type: "add_field",
-        stepId: "drafting",
-        index: 1,
-        field: { id: "needs_legal", type: "boolean", label: "Needs legal review" },
-      },
+    steps: [
+      step("drafting", "Drafting", [
+        { id: "summary", type: "text", label: "Summary" },
+        { id: "needs_legal", type: "boolean", label: "Needs legal review" },
+      ]),
+      step(
+        "reviewing",
+        "Reviewing",
+        [],
+        [
+          step("technical", "Technical review"),
+          step("editorial", "Editorial review"),
+          step("lawyer", "Legal review"),
+        ],
+      ),
+      step("approving", "Approving"),
     ],
   });
 

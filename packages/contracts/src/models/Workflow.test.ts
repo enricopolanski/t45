@@ -11,18 +11,16 @@ import {
   type Ticket,
   type TicketAccess,
   type Project,
-  type WorkflowEdit,
   type WorkflowVersion,
-  applyWorkflowEdits,
   approvedValue,
   automationTriggerOf,
+  canFollow,
   canAttachAgent,
   canSeeStep,
   changedLayouts,
   isLayoutChangeOnly,
   mentions,
   setLayouts,
-  definitionProblem,
   endVisits,
   linearWorkflow,
   latestVisit,
@@ -54,7 +52,6 @@ import {
   stepCompletionRefusal,
   stepEntryRefusal,
   withOpenCandidates,
-  stepIds,
   stepsAssignedUnder,
   ticketAccess,
   ticketStartRefusal,
@@ -483,101 +480,35 @@ describe("ticket progression", () => {
   });
 });
 
-describe("editing a version's steps", () => {
-  const child = definition("child01");
-  const steps = [definition("first01", [child]), definition("second01")];
-  const apply = (edits: ReadonlyArray<WorkflowEdit>, used = stepIds(steps)) => {
-    const edited = applyWorkflowEdits(linearWorkflow(steps), edits, used);
-    if (edited === null) return null;
-    assert.isNull(definitionProblem(edited));
-    return stepsOf(edited);
-  };
+describe("a workflow's next version", () => {
+  const versions = [
+    linearWorkflow([definition("first01", [definition("child01")]), definition("second01")]),
+    linearWorkflow([definition("first01"), definition("second01")]),
+  ];
+  const canFollowWith = (...steps: ReadonlyArray<StepDefinition>) =>
+    canFollow(versions, linearWorkflow(steps));
 
-  it("renames and moves a step under the id it had", () => {
-    const edited = apply([
-      { type: "rename_step", stepId: "first01", name: "Intake" },
-      { type: "move_step", stepId: "first01", index: 1 },
-    ]);
-    assert.deepEqual(
-      edited?.map((step) => [step.id, step.name]),
-      [
-        ["second01", "second01"],
-        ["first01", "Intake"],
-      ],
-    );
-    assert.deepEqual(
-      edited?.[1]?.subSteps.map((step) => step.id),
-      [child.id],
-    );
+  it("keeps, moves and adds steps, but none under the id of one that left", () => {
+    assert.isTrue(canFollowWith(definition("second01"), definition("first01")));
+    assert.isTrue(canFollowWith(definition("first01", [definition("added01")])));
+    assert.isFalse(canFollowWith(definition("second01", [definition("child01")])));
   });
 
-  it("adds a step only under an id the workflow never had", () => {
-    const add = (stepId: string): WorkflowEdit => ({
-      type: "add_step",
-      stepId,
-      parentStepId: "second01",
-      index: 0,
-      name: "Check",
-    });
-    assert.deepEqual(
-      apply([add("added01")])?.[1]?.subSteps.map((step) => step.id),
-      ["added01"],
-    );
-    // A removed step doesn't come back under another parent.
-    assert.equal(apply([{ type: "remove_step", stepId: "child01" }, add("child01")]), null);
-    assert.equal(apply([add("gone001")], [...stepIds(steps), "gone001"]), null);
-    assert.equal(apply([add("added01"), add("added01")]), null);
-  });
-
-  it("changes a step's fields by their ids, and refuses what doesn't fit", () => {
+  it("has no two steps or fields of one id", () => {
     const field = { id: "field01", label: "Total", type: "number" } as const;
-    const added = apply([{ type: "add_field", stepId: "child01", index: 0, field }]);
-    assert.deepEqual(added?.[0]?.subSteps[0]?.fields, [field]);
-    assert.equal(
-      apply([
-        { type: "add_field", stepId: "child01", index: 0, field },
-        { type: "add_field", stepId: "child01", index: 0, field },
-      ]),
-      null,
-    );
-    assert.equal(apply([{ type: "remove_field", stepId: "child01", fieldId: "field01" }]), null);
-    assert.equal(apply([{ type: "move_step", stepId: "first01", index: 2 }]), null);
-    assert.equal(apply([{ type: "rename_step", stepId: "missing1", name: "Lost" }]), null);
-  });
-
-  it("binds an input to a step once, and unbinds only what is bound", () => {
-    const input = { stepId: "first01", fieldId: "field01" };
-    const bind = { type: "bind_input", stepId: "second01", input } as const;
-    const unbind = { ...bind, type: "unbind_input" } as const;
-    assert.deepEqual(apply([bind])?.[1]?.inputs, [input]);
-    assert.equal(apply([bind, bind]), null);
-    assert.equal(apply([unbind]), null);
-    assert.deepEqual(apply([bind, unbind])?.[1]?.inputs, []);
-  });
-
-  it("attaches an automation to a step once, and detaches only what is attached", () => {
-    const automationId = AutomationId.make("automation01");
-    const attach = { type: "attach_automation", stepId: "second01", automationId } as const;
-    const detach = { ...attach, type: "detach_automation" } as const;
-    assert.deepEqual(apply([attach])?.[1]?.automationIds, [automationId]);
-    assert.equal(apply([attach, attach]), null);
-    assert.equal(apply([detach]), null);
-    assert.deepEqual(apply([attach, detach])?.[1]?.automationIds, []);
+    assert.isFalse(canFollowWith(definition("added01"), definition("added01")));
+    assert.isTrue(canFollowWith(definition("first01", [], { fields: [field] })));
+    assert.isFalse(canFollowWith(definition("first01", [], { fields: [field, field] })));
   });
 });
 
 describe("starting a step's automations", () => {
   it("runs one on demand unless the step says what starts it", () => {
     const automationId = AutomationId.make("automation01");
-    const edits: ReadonlyArray<WorkflowEdit> = [
-      { type: "attach_automation", stepId: root.id, automationId },
-      { type: "set_automation_trigger", stepId: root.id, automationId, trigger: "step_entry" },
-    ];
-    const [starting] = applyWorkflowEdits(linearWorkflow([root]), edits, [])!.views;
+    const starting = { automationTriggers: { [automationId]: "step_entry" } } as const;
     assert.equal(automationTriggerOf(root, automationId), "on_demand");
-    assert.equal(automationTriggerOf(starting!, automationId), "step_entry");
-    assert.equal(automationTriggerOf(starting!, "automation02"), "on_demand");
-    assert.isNull(applyWorkflowEdits(linearWorkflow([root]), edits.slice(1), []));
+    assert.equal(automationTriggerOf(starting, automationId), "step_entry");
+    assert.equal(automationTriggerOf(starting, "automation02"), "on_demand");
   });
 });
 

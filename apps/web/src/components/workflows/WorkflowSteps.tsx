@@ -17,12 +17,12 @@ import { ChartDefinition } from "./ChartDefinition";
 import { StepRouting } from "./StepRouting";
 import {
   blankStep,
-  draftEdits,
   draftProblem,
   draftSteps,
   type EditedWorkflow,
   inputSourcesFor,
   listEntries,
+  savedDraft,
   stepPath,
   updateStep,
   withSteps,
@@ -126,7 +126,7 @@ export function WorkflowSteps({
       api("workflows.saveWorkflowDraft", {
         versionId: version.id,
         revision: version.revision,
-        edits: draftEdits(version, draft),
+        ...savedDraft(draft),
       }),
     );
   };

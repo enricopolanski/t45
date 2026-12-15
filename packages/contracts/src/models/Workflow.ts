@@ -34,16 +34,7 @@ import {
 } from "./StepCalculator.ts";
 import { Chart } from "./Chart.ts";
 import { StepFlow } from "./StepFlow.ts";
-import {
-  addStep,
-  findWorkflowProblem,
-  linearChart,
-  moveStep,
-  removeStep,
-  viewStates,
-  viewTree,
-  WorkflowEvents,
-} from "./WorkflowChart.ts";
+import { findWorkflowProblem, linearChart, viewTree, WorkflowEvents } from "./WorkflowChart.ts";
 
 /** A field of an earlier step that a step reads: the whole field, a group with all its rows. */
 export const StepInput = CalculatorInput;
@@ -235,7 +226,7 @@ export const toSlug = (value: string) => {
   return slug || null;
 };
 
-export const stepIds = (steps: ReadonlyArray<StepDefinition>) =>
+const stepIds = (steps: ReadonlyArray<StepDefinition>) =>
   stepNodes(steps).map(({ step }) => step.id);
 
 /** Steps in order, each with its sub-steps side by side, as a draft starts a workflow. */
@@ -1484,265 +1475,29 @@ export const canWorkSteps = (
   agent.status === "active" &&
   capabilities.some((capability) => capability.requiredContext?.includes("stepId"));
 
-const stepRef = { stepId: StringId };
-
-/**
- * One change to a version's steps. Steps and a step's own fields are named by id: renaming or
- * moving one keeps its id, and nothing moves a sub-step to another parent.
- */
-export const WorkflowEdit = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("add_step"),
-    /** An id no version of the workflow ever had. */
-    ...stepRef,
-    /** The step it becomes a sub-step of; null for a step of the workflow itself. */
-    parentStepId: Schema.NullOr(StringId),
-    index: NonNegativeInt,
-    name: TrimmedNonEmptyString,
-  }),
-  Schema.Struct({ type: Schema.Literal("remove_step"), ...stepRef }),
-  Schema.Struct({
-    type: Schema.Literal("set_step_calculator"),
-    ...stepRef,
-    calculator: Schema.NullOr(StepCalculator),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("set_step_flow"),
-    ...stepRef,
-    flow: Schema.NullOr(StepFlow),
-  }),
-  Schema.Struct({
-    type: Schema.Literal("set_calculator_labels"),
-    ...stepRef,
-    labels: CalculatorLabels,
-  }),
-  Schema.Struct({ type: Schema.Literal("rename_step"), ...stepRef, name: TrimmedNonEmptyString }),
-  /** The workflow's own events, all of them: what leads on from its steps besides their being done. */
-  Schema.Struct({ type: Schema.Literal("set_events"), events: WorkflowEvents }),
-  /** Replaces the whole chart, whose states show the same views: how the ticket goes through them. */
-  Schema.Struct({ type: Schema.Literal("set_chart"), chart: Chart }),
-  Schema.Struct({
-    type: Schema.Literal("set_automation_trigger"),
-    ...stepRef,
-    automationId: AutomationId,
-    trigger: AutomationTrigger,
-  }),
-  /** Moves the step among its siblings. */
-  Schema.Struct({ type: Schema.Literal("move_step"), ...stepRef, index: NonNegativeInt }),
-  Schema.Struct({
-    type: Schema.Literal("set_step_instructions"),
-    ...stepRef,
-    instructions: Schema.String,
-  }),
-  Schema.Struct({ type: Schema.Literal("set_step_summary"), ...stepRef, summary: Schema.String }),
-  Schema.Struct({
-    type: Schema.Literal("set_title_placeholder"),
-    ...stepRef,
-    titlePlaceholder: Schema.String,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("set_step_done_when_approved"),
-    ...stepRef,
-    isDoneWhenApproved: Schema.Boolean,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("add_field"),
-    ...stepRef,
-    index: NonNegativeInt,
-    field: Field,
-  }),
-  Schema.Struct({ type: Schema.Literal("remove_field"), ...stepRef, fieldId: FieldPathSegment }),
-  /** Replaces the step's field that has this field's id; a group comes with its own fields. */
-  Schema.Struct({ type: Schema.Literal("change_field"), ...stepRef, field: Field }),
-  Schema.Struct({
-    type: Schema.Literal("move_field"),
-    ...stepRef,
-    fieldId: FieldPathSegment,
-    index: NonNegativeInt,
-  }),
-  Schema.Struct({
-    type: Schema.Literals(["attach_automation", "detach_automation"]),
-    ...stepRef,
-    automationId: AutomationId,
-  }),
-  Schema.Struct({
-    type: Schema.Literals(["bind_input", "unbind_input"]),
-    ...stepRef,
-    input: StepInput,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("set_provided_inputs"),
-    ...stepRef,
-    inputs: Schema.Array(ProvidedInput),
-  }),
-]);
-export type WorkflowEdit = typeof WorkflowEdit.Type;
-
 type Views = ReadonlyArray<View>;
-
-const placeAt = <A>(list: ReadonlyArray<A>, index: number, entry: A) =>
-  index > list.length ? null : list.toSpliced(index, 0, entry);
-
-const moveTo = <A>(list: ReadonlyArray<A>, from: number, to: number) =>
-  from < 0 || to >= list.length ? null : list.toSpliced(from, 1).toSpliced(to, 0, list[from]!);
 
 export const isSameInput = (input: StepInput) => (other: StepInput) =>
   other.stepId === input.stepId && other.fieldId === input.fieldId;
 
-const applyWorkflowEdit = (
-  definition: WorkflowDefinition,
-  edit: WorkflowEdit,
-): WorkflowDefinition | null => {
-  const { chart, views } = definition;
-  const fieldIndex = (view: View, fieldId: string) =>
-    view.fields.findIndex((field) => field.id === fieldId);
-  const withFields = (fields: ReadonlyArray<Field> | null) => (fields === null ? null : { fields });
-  const withChart = (next: Chart | null) => (next === null ? null : { ...definition, chart: next });
-  const changeView = (stepId: string, change: (view: View) => Partial<View> | null) => {
-    const index = views.findIndex(({ id }) => id === stepId);
-    const changed = index < 0 ? null : change(views[index]!);
-    return changed === null
-      ? null
-      : { ...definition, views: views.with(index, { ...views[index]!, ...changed }) };
-  };
-  /** The view without one of its settings. */
-  const clearOf = (stepId: string, key: "calculator" | "flow") => {
-    const index = views.findIndex(({ id }) => id === stepId);
-    if (index < 0) return null;
-    const { [key]: _, ...view } = views[index]!;
-    return { ...definition, views: views.with(index, view) };
-  };
-  switch (edit.type) {
-    case "add_step": {
-      const next = addStep(chart, edit.parentStepId, edit.index, edit.stepId);
-      const added: View = {
-        id: edit.stepId,
-        name: edit.name,
-        instructions: "",
-        fields: [],
-        inputs: [],
-        providedInputs: [],
-        automationIds: [],
-      };
-      return next === null ? null : { ...definition, chart: next, views: [...views, added] };
-    }
-    case "remove_step": {
-      const next = removeStep(chart, edit.stepId);
-      if (next === null) return null;
-      const shown = new Set(viewStates(next).map(({ viewId }) => viewId));
-      return { ...definition, chart: next, views: views.filter(({ id }) => shown.has(id)) };
-    }
-    case "move_step":
-      return withChart(moveStep(chart, edit.stepId, edit.index));
-    case "set_events":
-      return { ...definition, events: edit.events };
-    case "set_chart":
-      return { ...definition, chart: edit.chart };
-    case "set_automation_trigger":
-      return changeView(edit.stepId, ({ automationIds, automationTriggers }) =>
-        automationIds.includes(edit.automationId)
-          ? { automationTriggers: { ...automationTriggers, [edit.automationId]: edit.trigger } }
-          : null,
-      );
-    case "set_step_calculator": {
-      const { calculator } = edit;
-      return calculator === null
-        ? clearOf(edit.stepId, "calculator")
-        : changeView(edit.stepId, () => ({ calculator }));
-    }
-    case "set_step_flow": {
-      const { flow } = edit;
-      return flow === null
-        ? clearOf(edit.stepId, "flow")
-        : changeView(edit.stepId, () => ({ flow }));
-    }
-    case "set_calculator_labels":
-      return changeView(edit.stepId, ({ calculator }) =>
-        calculator === undefined ? null : { calculator: { ...calculator, labels: edit.labels } },
-      );
-    case "rename_step":
-      return changeView(edit.stepId, () => ({ name: edit.name }));
-    case "set_step_instructions":
-      return changeView(edit.stepId, () => ({ instructions: edit.instructions }));
-    case "set_step_summary":
-      return changeView(edit.stepId, () => ({ summary: edit.summary }));
-    case "set_title_placeholder":
-      return changeView(edit.stepId, () => ({ titlePlaceholder: edit.titlePlaceholder }));
-    case "set_step_done_when_approved":
-      return changeView(edit.stepId, () => ({ isDoneWhenApproved: edit.isDoneWhenApproved }));
-    case "add_field":
-      return changeView(edit.stepId, (view) =>
-        withFields(placeAt(view.fields, edit.index, edit.field)),
-      );
-    case "remove_field":
-      return changeView(edit.stepId, (view) => {
-        const index = fieldIndex(view, edit.fieldId);
-        return withFields(index < 0 ? null : view.fields.toSpliced(index, 1));
-      });
-    case "change_field":
-      return changeView(edit.stepId, (view) => {
-        const index = fieldIndex(view, edit.field.id);
-        return withFields(index < 0 ? null : view.fields.with(index, edit.field));
-      });
-    case "move_field":
-      return changeView(edit.stepId, (view) =>
-        withFields(moveTo(view.fields, fieldIndex(view, edit.fieldId), edit.index)),
-      );
-    case "attach_automation":
-      return changeView(edit.stepId, ({ automationIds }) =>
-        automationIds.includes(edit.automationId)
-          ? null
-          : { automationIds: [...automationIds, edit.automationId] },
-      );
-    case "detach_automation":
-      return changeView(edit.stepId, ({ automationIds, automationTriggers }) =>
-        automationIds.includes(edit.automationId)
-          ? {
-              automationIds: automationIds.filter((id) => id !== edit.automationId),
-              ...(automationTriggers === undefined
-                ? {}
-                : { automationTriggers: Struct.omit(automationTriggers, [edit.automationId]) }),
-            }
-          : null,
-      );
-    case "bind_input":
-      return changeView(edit.stepId, ({ inputs }) =>
-        inputs.some(isSameInput(edit.input)) ? null : { inputs: [...inputs, edit.input] },
-      );
-    case "unbind_input":
-      return changeView(edit.stepId, ({ inputs }) =>
-        inputs.some(isSameInput(edit.input))
-          ? { inputs: inputs.filter((input) => !isSameInput(edit.input)(input)) }
-          : null,
-      );
-    case "set_provided_inputs":
-      return changeView(edit.stepId, () => ({ providedInputs: edit.inputs }));
-  }
-};
-
 const decodeSteps = Schema.decodeUnknownOption(Steps);
 
 /**
- * The workflow after the edits, applied in order; null when one doesn't fit it or the result's
- * steps aren't valid. `usedStepIds` are the ids every version of the workflow ever had, which a
- * new step can't take: a step that left never comes back under another parent.
+ * Whether the definition can be the workflow's next version: its steps are valid, and none new to
+ * the last of `versions` takes the id of one that left, whose values older tickets hold.
  */
-export const applyWorkflowEdits = (
+export const canFollow = (
+  versions: ReadonlyArray<Pick<WorkflowVersion, "views">>,
   definition: WorkflowDefinition,
-  edits: ReadonlyArray<WorkflowEdit>,
-  usedStepIds: ReadonlyArray<string>,
-): WorkflowDefinition | null => {
-  const taken = new Set(usedStepIds);
-  let next: WorkflowDefinition | null = definition;
-  for (const edit of edits) {
-    if (edit.type === "add_step") {
-      if (taken.has(edit.stepId)) return null;
-      taken.add(edit.stepId);
-    }
-    next = applyWorkflowEdit(next, edit);
-    if (next === null) return null;
-  }
-  return Option.isSome(decodeSteps(stepsOf(next))) ? next : null;
+) => {
+  const ids = definition.views.map(({ id }) => id);
+  const latest = new Set(versions.at(-1)?.views.map(({ id }) => id));
+  const used = new Set(versions.flatMap(({ views }) => views.map(({ id }) => id)));
+  return (
+    hasDistinctIds(ids) &&
+    ids.every((id) => latest.has(id) || !used.has(id)) &&
+    Option.isSome(decodeSteps(stepsOf(definition)))
+  );
 };
 
 /** Why the workflow's chart can't run, or null when it can. */

@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
+import * as Struct from "effect/Struct";
 
 import { AttachmentId } from "./Attachment.ts";
 import { CalculationEdits, CalculationReview } from "./CalculationReview.ts";
@@ -70,6 +71,10 @@ export const StepCalculator = Schema.Struct({
   items: Schema.optionalKey(CalculatorItems),
 });
 export type StepCalculator = typeof StepCalculator.Type;
+/** Whether two calculators bind the same, whatever their labels. */
+export const isSameBinding = Schema.toEquivalence(
+  StepCalculator.mapFields(Struct.omit(["labels"])),
+);
 
 const ScriptExport = Schema.Struct({
   entrypoint: TrimmedNonEmptyString,

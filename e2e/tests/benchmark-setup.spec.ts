@@ -262,42 +262,34 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   const stepDefinitionId = "intake";
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Quote workflow",
-    edits: [
-      { type: "add_step", stepId: stepDefinitionId, parentStepId: null, index: 0, name: "Intake" },
+    steps: [
       {
-        type: "add_field",
-        stepId: stepDefinitionId,
-        index: 0,
-        field: { id: "unit_price", type: "number", label: "Unit price" },
+        id: stepDefinitionId,
+        name: "Intake",
+        instructions: "",
+        fields: [
+          { id: "unit_price", type: "number", label: "Unit price" },
+          {
+            id: "quote_items",
+            type: "group",
+            label: "Quote items",
+            repeatable: true,
+            fields: [
+              { id: "product_name", type: "text", label: "Product" },
+              {
+                id: "specifications",
+                type: "group",
+                label: "Specifications",
+                repeatable: true,
+                fields: [{ id: "finish", type: "text", label: "Finish" }],
+              },
+            ],
+          },
+          { id: "articles", label: "Articles", type: "records", collectionId },
+        ],
+        automationIds: [automation.id],
+        subSteps: [],
       },
-      {
-        type: "add_field",
-        stepId: stepDefinitionId,
-        index: 1,
-        field: {
-          id: "quote_items",
-          type: "group",
-          label: "Quote items",
-          repeatable: true,
-          fields: [
-            { id: "product_name", type: "text", label: "Product" },
-            {
-              id: "specifications",
-              type: "group",
-              label: "Specifications",
-              repeatable: true,
-              fields: [{ id: "finish", type: "text", label: "Finish" }],
-            },
-          ],
-        },
-      },
-      {
-        type: "add_field",
-        stepId: stepDefinitionId,
-        index: 2,
-        field: { id: "articles", label: "Articles", type: "records", collectionId },
-      },
-      { type: "attach_automation", stepId: stepDefinitionId, automationId: automation.id },
     ],
   });
   const { projectId } = await rpc<{ projectId: string }>(page, "workflows.createProject", {

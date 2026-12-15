@@ -70,20 +70,20 @@ test("recalculates manual inputs and completes the step with the approved versio
   });
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Calculation review",
-    edits: [
-      { type: "add_step", stepId: "intake", parentStepId: null, index: 0, name: "Intake" },
-      { type: "add_step", stepId: "review", parentStepId: null, index: 1, name: "Review result" },
+    steps: [
       {
-        type: "add_field",
-        stepId: "intake",
-        index: 0,
-        field: { id: "base_total", type: "number", label: "Base" },
+        id: "intake",
+        name: "Intake",
+        instructions: "",
+        fields: [{ id: "base_total", type: "number", label: "Base" }],
+        subSteps: [],
       },
       {
-        type: "add_field",
-        stepId: "review",
-        index: 0,
-        field: { id: "value_out", type: "number", label: "Total" },
+        id: "review",
+        name: "Review result",
+        instructions: "",
+        fields: [{ id: "value_out", type: "number", label: "Total" }],
+        subSteps: [],
       },
     ],
   });

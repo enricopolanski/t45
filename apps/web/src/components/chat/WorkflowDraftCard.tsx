@@ -8,7 +8,6 @@ import { api } from "../../rpc/api";
 import { describeFailure } from "../../lib/failures";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
-import { editsBetween } from "../workflows/workflowLogic";
 
 /** Which drafts this browser saved as workflows, so a reload opens the same workflow. */
 const createdKey = (itemId: string) => `t45.workflowDraft.workflow.${itemId}`;
@@ -64,7 +63,7 @@ export function WorkflowDraftCard(props: {
     setError(null);
     void api("workflows.createWorkflow", {
       name: draft.name,
-      edits: editsBetween([], draft.steps),
+      steps: draft.steps,
     })
       .then(
         (created) => {

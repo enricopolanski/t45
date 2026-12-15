@@ -41,7 +41,6 @@ import {
   Ticket,
   Project,
   Workflow,
-  WorkflowEdit,
   WorkflowVersion,
 } from "../models/Workflow.ts";
 import { WorkflowEvent } from "../models/WorkflowChart.ts";
@@ -562,8 +561,8 @@ export const Workflows = RpcGroup.make(
   Rpc.make("createWorkflow", {
     payload: {
       name: TrimmedNonEmptyString,
-      /** Applied to the empty draft; omitted, the workflow starts with no steps. */
-      edits: Schema.optionalKey(Schema.Array(WorkflowEdit)),
+      /** Its steps, one after another; omitted, it starts with none. */
+      steps: Schema.optionalKey(Steps),
     },
     success: Schema.Struct({ workflowId: StringId }),
     error: WorkflowErrors,
@@ -580,12 +579,15 @@ export const Workflows = RpcGroup.make(
   /** For good: no new project uses the workflow and none adopts a version of it. */
   Rpc.make("archiveWorkflow", { payload: { workflowId: StringId }, error: WorkflowErrors }),
   /**
-   * Applies the edits, in order, to the workflow's newest version: a draft is overwritten, and a
-   * frozen version gets the next one as a draft. Refused with `stale_draft` unless `versionId` and
+   * Saves the workflow as its newest version: a draft is overwritten, and a frozen version gets the
+   * next one as a draft. Refused with `stale_draft` unless `versionId` and
    * `revision` are that newest version as the caller read it.
    */
   Rpc.make("saveWorkflowDraft", {
-    payload: { ...versionRead, edits: Schema.Array(WorkflowEdit) },
+    payload: {
+      ...versionRead,
+      ...Struct.pick(WorkflowVersion.fields, ["chart", "events", "views"]),
+    },
     error: WorkflowErrors,
   }),
   /** The project adopts no version yet: an admin does that once its people are chosen. */

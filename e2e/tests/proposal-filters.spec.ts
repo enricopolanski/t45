@@ -42,48 +42,36 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
     "workflows.createWorkflow",
     {
       name: "Market analysis workflow",
-      edits: [
+      steps: [
         {
-          type: "add_step",
-          stepId: "source_data",
-          parentStepId: null,
-          index: 0,
+          id: "source_data",
           name: "Source data",
+          instructions: "",
+          fields: [
+            {
+              id: "source_records",
+              label: "Source records",
+              type: "records",
+              collectionId: collection.id,
+            },
+          ],
+          subSteps: [],
         },
         {
-          type: "add_field",
-          stepId: "source_data",
-          index: 0,
-          field: {
-            id: "source_records",
-            label: "Source records",
-            type: "records",
-            collectionId: collection.id,
-          },
-        },
-        {
-          type: "add_step",
-          stepId: "market_analysis",
-          parentStepId: null,
-          index: 1,
+          id: "market_analysis",
           name: "Market analysis",
-        },
-        {
-          type: "add_field",
-          stepId: "market_analysis",
-          index: 0,
-          field: {
-            id: "competitor_products",
-            label: "Competitor products",
-            type: "records",
-            collectionId: collection.id,
-            isReviewed: true,
-          },
-        },
-        {
-          type: "bind_input",
-          stepId: "market_analysis",
-          input: { stepId: "source_data", fieldId: "source_records" },
+          instructions: "",
+          fields: [
+            {
+              id: "competitor_products",
+              label: "Competitor products",
+              type: "records",
+              collectionId: collection.id,
+              isReviewed: true,
+            },
+          ],
+          inputs: [{ stepId: "source_data", fieldId: "source_records" }],
+          subSteps: [],
         },
       ],
     },

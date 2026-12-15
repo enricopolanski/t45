@@ -1,33 +1,18 @@
 import { AGENT_PROTOCOL } from "@t45/contracts/models/AgentProgram";
 import { Automation, Phase, RunQueue } from "@t45/contracts/models/Automation";
 import { automationProgram } from "@t45/contracts/models/AutomationProgram";
-import { compile, snapshotAt } from "@t45/contracts/models/Chart";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import { Grant } from "@t45/contracts/models/Grant";
-import {
-  Failure,
-  Implementation,
-  PROGRAM_FORMAT,
-  ProgramProtocol,
-} from "@t45/contracts/models/Program";
+import { Implementation, PROGRAM_FORMAT, ProgramProtocol } from "@t45/contracts/models/Program";
 import { ValueSchema } from "@t45/contracts/models/ValueSchema";
 import { generateId } from "@t45/contracts/models/primitives";
 import {
   AutomationTrigger,
   linearWorkflow,
-  stepNodes,
   Steps,
-  stepsOf,
   WorkflowVersion,
 } from "@t45/contracts/models/Workflow";
-import {
-  runSlotOf,
-  TicketInput,
-  TicketOutcome,
-  ticketStateOf,
-  WORKFLOW_EFFECTS,
-  workflowProgram,
-} from "@t45/contracts/models/WorkflowProgram";
+import { TicketInput, TicketOutcome, workflowProgram } from "@t45/contracts/models/WorkflowProgram";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -525,16 +510,8 @@ const decodeTickets = Schema.decodeUnknownSync(
       projectId: Schema.String,
       title: Schema.String,
       description: Schema.String,
-      status: Schema.fromJsonString(Schema.Struct({ type: Schema.String })),
+      outcome: TicketOutcome.fields.outcome,
       creatorUserId: Schema.NullOr(Schema.String),
-      steps: Schema.fromJsonString(
-        Schema.Array(
-          Schema.Struct({
-            stepDefinitionId: Schema.String,
-            status: Schema.Struct({ type: Schema.String }),
-          }),
-        ),
-      ),
       createdAt: Schema.String,
     }),
   ),
@@ -542,20 +519,21 @@ const decodeTickets = Schema.decodeUnknownSync(
 const encodeTicketInput = Schema.encodeSync(Schema.fromJsonString(TicketInput));
 const encodeGrant = Schema.encodeSync(Schema.fromJsonString(Grant));
 const encodeOutcome = Schema.encodeSync(Schema.fromJsonString(TicketOutcome));
-const encodeFailure = Schema.encodeSync(Schema.fromJsonString(Failure));
-const toJsonInput = Schema.encodeSync(Schema.toCodecJson(TicketInput));
-const UNPLACED = "The ticket's steps don't match its workflow version, so it couldn't carry over.";
+const UPGRADED = encodeJson({
+  type: "cancelled",
+  reason: "Open when T45 was upgraded to a new workflow engine. Start it again to go on.",
+});
 
 /**
  * Every ticket becomes an execution of its workflow's program under its own id, pinning the
  * version its workflow version's chart publishes, hashed as publishing it hashes: versions with the
- * same chart share one. An open ticket runs on from where its steps stand, and a closed one ended
- * with its outcome. Each version's chart is compiled once and its tickets go in one statement,
- * however many there are.
+ * same chart share one. Each ended with its outcome: those still open are cancelled, with what was
+ * entered in them kept to read.
  */
 const carryTickets = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const now = DateTime.formatIso(yield* DateTime.now);
+  yield* sql`UPDATE tickets SET status = ${UPGRADED} WHERE status::jsonb ->> 'type' = 'open'`;
   const versions = decodeVersions(
     yield* sql`SELECT v.id, w.id AS "workflowId", w.name AS "workflowName",
         v.chart, v.events, v.views
@@ -563,7 +541,7 @@ const carryTickets = Effect.gen(function* () {
       WHERE EXISTS (SELECT 1 FROM tickets t WHERE t.workflow_version_id = v.id)
       ORDER BY w.id, v.number`,
   );
-  const published = new Map<string, number>();
+  const numbers = new Map<string, number>();
   const programs = new Map<string, { id: string; name: string; head_version: number }>();
   const programVersions: Array<{
     program_id: string;
@@ -571,15 +549,15 @@ const carryTickets = Effect.gen(function* () {
     protocol: string;
     implementation: string;
   }> = [];
-  const charts = versions.map((version) => {
+  const published = versions.map((version) => {
     const { protocol, implementation } = workflowProgram(version);
     const protocolText = encodeProtocol(protocol);
     const implementationText = encodeImplementation(implementation);
     const key = encodeJson([version.workflowId, protocolText, implementationText]);
-    let number = published.get(key);
+    let number = numbers.get(key);
     if (number === undefined) {
       number = (programs.get(version.workflowId)?.head_version ?? 0) + 1;
-      published.set(key, number);
+      numbers.set(key, number);
       programs.set(version.workflowId, {
         id: version.workflowId,
         name: version.workflowName,
@@ -592,7 +570,7 @@ const carryTickets = Effect.gen(function* () {
         implementation: implementationText,
       });
     }
-    return { version, number, chart: implementation.chart };
+    return { version, number };
   });
   yield* sql`INSERT INTO programs (id, kind, name, head_version, created_at, updated_at)
     SELECT r.id, 'workflow', r.name, r.head_version, ${now}, ${now}
@@ -606,11 +584,11 @@ const carryTickets = Effect.gen(function* () {
         'effect', 'idempotent'::text)::text), ${now}
     FROM jsonb_to_recordset(${encodeJson(programVersions)}::jsonb)
       AS r(program_id text, version integer, protocol text, implementation text)`;
-  for (const { version, number, chart } of charts) {
-    const machine = compile(chart, { effects: WORKFLOW_EFFECTS });
+  for (const { version, number } of published) {
     const tickets = decodeTickets(
-      yield* sql`SELECT id, project_id AS "projectId", title, description, status,
-          creator_user_id AS "creatorUserId", steps, created_at AS "createdAt"
+      yield* sql`SELECT id, project_id AS "projectId", title, description,
+          status::jsonb ->> 'type' AS outcome, creator_user_id AS "creatorUserId",
+          created_at AS "createdAt"
         FROM tickets WHERE workflow_version_id = ${version.id}`,
     );
     const rows = tickets.map((ticket) => {
@@ -622,17 +600,8 @@ const carryTickets = Effect.gen(function* () {
         values: {},
         command: "workflows.startTicket",
       };
-      const outcome =
-        ticket.status.type === "done" || ticket.status.type === "cancelled"
-          ? ticket.status.type
-          : null;
-      const value = outcome === null ? ticketStateOf(version, ticket) : null;
-      const status = outcome !== null ? "done" : value === null ? "failed" : "running";
       return {
         id: ticket.id,
-        status,
-        snapshot:
-          value === null ? null : encodeJson(snapshotAt(machine, chart, value, toJsonInput(input))),
         authority: encodeGrant({
           chain: [
             { kind: "project", id: ticket.projectId },
@@ -641,53 +610,29 @@ const carryTickets = Effect.gen(function* () {
           scope: { projectId: ticket.projectId, ticketId: ticket.id },
         }),
         input: encodeTicketInput(input),
-        output: outcome === null ? null : encodeOutcome({ outcome }),
-        failure:
-          status === "failed" ? encodeFailure({ reason: "failed", message: UNPLACED }) : null,
+        output: encodeOutcome({ outcome: ticket.outcome }),
         created_at: ticket.createdAt,
       };
     });
-    yield* sql`INSERT INTO executions (id, program_id, version, root_id, status, snapshot, children,
-        authority, input, output, failure, created_at, updated_at, ended_at)
-      SELECT r.id, ${version.workflowId}, ${number}::integer, r.id, r.status, r.snapshot, '{}',
-        r.authority, r.input, r.output, r.failure, r.created_at, ${now},
-        CASE WHEN r.status = 'running' THEN NULL ELSE ${now} END
-      FROM jsonb_to_recordset(${encodeJson(rows)}::jsonb) AS r(id text, status text,
-        snapshot text, authority text, input text, output text, failure text, created_at text)`;
+    yield* sql`INSERT INTO executions (id, program_id, version, root_id, status, children,
+        authority, input, output, created_at, updated_at, ended_at)
+      SELECT r.id, ${version.workflowId}, ${number}::integer, r.id, 'done', '{}',
+        r.authority, r.input, r.output, r.created_at, ${now}, ${now}
+      FROM jsonb_to_recordset(${encodeJson(rows)}::jsonb) AS r(id text, authority text,
+        input text, output text, created_at text)`;
   }
-  const slots = versions.flatMap((version) =>
-    stepNodes(stepsOf(version)).flatMap(({ step }) =>
-      step.automationIds.flatMap((automationId) => {
-        const slot = runSlotOf(stepsOf(version), step.id, automationId, false);
-        return slot === null
-          ? []
-          : [
-              {
-                version_id: version.id,
-                step_definition_id: step.id,
-                automation_id: automationId,
-                slot,
-              },
-            ];
-      }),
-    ),
-  );
-  return slots;
 });
 
 /**
  * Every automation run becomes an execution of its automation, as the runtime starts one: its
  * phases' chats are its agent children, and it ended as its last phase ended. A run on a step is
- * its ticket's child in the slot the chart gives that automation's runs, so what the ticket
- * decides next, such as whether every entry automation finished, sees the runs from before; a run
- * an agent started is the child of the run or conversation whose agent started it, within its
- * scope; any other run is a root. A later phase joins the latest run of its automation on its
- * step, as run pages numbered them before.
+ * its ticket's child; a run an agent started is the child of the run or conversation whose agent
+ * started it, within its scope; any other run is a root. A later phase joins the latest run of its
+ * automation on its step, as run pages numbered them before.
  */
-const carryRuns = (slots: Effect.Success<typeof carryTickets>) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`WITH numbered AS (
+const carryRuns = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`WITH numbered AS (
         SELECT o.chat_id, c.created_at, k.run_key,
           count(*) FILTER (WHERE o.trigger->>'phase' IS NULL)
             OVER (PARTITION BY k.run_key ORDER BY c.created_at, c.id) AS opened
@@ -704,9 +649,10 @@ const carryRuns = (slots: Effect.Success<typeof carryTickets>) =>
         INSERT INTO executions (id, program_id, version, root_id, parent_id, slot, status, children,
             authority, input, output, failure, created_at, updated_at, ended_at)
           SELECT DISTINCT ON (p.run_id) p.run_id, o.trigger->>'automationId', 1,
-            COALESCE(place.ticket_id, p.run_id), place.ticket_id, place.slot, tail.status, '{}',
+            COALESCE(work.id, p.run_id), work.id,
+            CASE WHEN work.id IS NOT NULL THEN 'run-' || p.run_id END, tail.status, '{}',
             jsonb_build_object(
-              'chain', COALESCE(place.chain, '[]'::jsonb) || CASE
+              'chain', COALESCE(work.authority::jsonb -> 'chain', '[]'::jsonb) || CASE
                   WHEN starter.id IS NOT NULL
                     THEN jsonb_build_array(jsonb_build_object('kind', 'user', 'id', starter.id))
                   ELSE '[]'::jsonb END
@@ -725,15 +671,7 @@ const carryRuns = (slots: Effect.Success<typeof carryTickets>) =>
           JOIN chat_origins o ON o.chat_id = p.first_id
           LEFT JOIN users starter ON starter.id = o.trigger->>'startedByActorId'
           LEFT JOIN tickets ticket ON ticket.id = o.trigger->>'ticketId'
-          LEFT JOIN (SELECT s.step_id, r.automation_id, r.slot, t.id AS ticket_id,
-                t.authority::jsonb -> 'chain' AS chain
-              FROM ticket_steps s JOIN tickets tk ON tk.id = s.ticket_id
-              JOIN executions t ON t.id = tk.id
-              JOIN jsonb_to_recordset(${encodeJson(slots)}::jsonb)
-                AS r(version_id text, step_definition_id text, automation_id text, slot text)
-                ON r.version_id = tk.workflow_version_id AND r.step_definition_id = s.step_definition_id
-            ) place ON place.step_id = o.trigger->>'stepId'
-              AND place.automation_id = o.trigger->>'automationId'
+          LEFT JOIN executions work ON work.id = ticket.id
           ORDER BY p.run_id, tail.created_at DESC, tail.id DESC
           RETURNING id, root_id, authority)
       UPDATE executions l SET parent_id = r.id, root_id = r.root_id,
@@ -743,7 +681,7 @@ const carryRuns = (slots: Effect.Success<typeof carryTickets>) =>
               'version', 1)))::text
         FROM phases p JOIN runs r ON r.id = p.run_id JOIN chat_origins o ON o.chat_id = p.chat_id
         WHERE l.id = p.chat_id`;
-    yield* sql`WITH RECURSIVE started(id, chain, scope, root_id) AS (
+  yield* sql`WITH RECURSIVE started(id, chain, scope, root_id) AS (
         SELECT e.id, e.authority::jsonb -> 'chain', e.authority::jsonb -> 'scope', e.root_id
         FROM executions e JOIN chat_origins o ON o.chat_id = e.id
         WHERE o.trigger->>'type' IS DISTINCT FROM 'agent'
@@ -769,7 +707,7 @@ const carryRuns = (slots: Effect.Success<typeof carryTickets>) =>
         JOIN started starter ON starter.id = o.trigger->>'parentChatId'
         JOIN executions leaf ON leaf.id = s.id
         WHERE e.id IN (leaf.id, leaf.parent_id)`;
-  });
+});
 
 /**
  * A benchmark run records the admin who started it and the one who last resumed it, whom its
@@ -862,5 +800,6 @@ export default Effect.gen(function* () {
     yield* sql.unsafe(statement);
   }
   yield* chartWorkflows;
-  yield* carryRuns(yield* carryTickets);
+  yield* carryTickets;
+  yield* carryRuns;
 });

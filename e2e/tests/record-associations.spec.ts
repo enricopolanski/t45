@@ -30,22 +30,22 @@ test("associates linked records with the source field chosen in the step editor"
   const fieldKey = "responses";
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Document review",
-    edits: [
-      { type: "add_step", stepId: source.stepId, parentStepId: null, index: 0, name: "Intake" },
-      { type: "add_step", stepId: review, parentStepId: null, index: 1, name: "Review" },
+    steps: [
       {
-        type: "add_field",
-        stepId: source.stepId,
-        index: 0,
-        field: { id: source.fieldId, label: "Documents", type: "records", collectionId },
+        id: source.stepId,
+        name: "Intake",
+        instructions: "",
+        fields: [{ id: source.fieldId, label: "Documents", type: "records", collectionId }],
+        subSteps: [],
       },
       {
-        type: "add_field",
-        stepId: review,
-        index: 0,
-        field: { id: fieldKey, label: "Responses", type: "records", collectionId },
+        id: review,
+        name: "Review",
+        instructions: "",
+        fields: [{ id: fieldKey, label: "Responses", type: "records", collectionId }],
+        inputs: [source],
+        subSteps: [],
       },
-      { type: "bind_input", stepId: review, input: source },
     ],
   });
 

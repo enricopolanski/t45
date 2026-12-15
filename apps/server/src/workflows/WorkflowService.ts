@@ -86,7 +86,7 @@ import {
   stepsOf,
   currentStep,
   ticketStartRefusal,
-  applyWorkflowEdits,
+  canFollow,
   changedLayouts,
   changedCalculatorPresentation,
   isLayoutChangeOnly,
@@ -95,7 +95,6 @@ import {
   canAttachAgent,
   canEditWorkflow,
   canSetWorkflowEditors,
-  stepIds,
   stepNodes,
   type WorkflowActor,
   findStep,
@@ -144,7 +143,6 @@ import {
   type Workflow,
   type TicketAccess,
   type WorkflowDefinition,
-  type WorkflowEdit,
   type WorkflowVersion,
   Refused as WorkflowRefused,
 } from "@t45/contracts/models/Workflow";
@@ -165,6 +163,7 @@ import { completingEvent, DONE, stepEvents, viewKey } from "@t45/contracts/model
 import type { AssignmentView } from "@t45/contracts/resources/Assignments";
 import {
   applyScriptResultValues,
+  isSameBinding,
   readScriptCalculator,
   readScriptExport,
   readScriptResultValues,
@@ -1574,18 +1573,21 @@ const make = Effect.gen(function* () {
     return workflow;
   });
 
-  /** Each automation the edits attach must be one `actorId` may attach to the workflow. */
+  /** What the steps bind that `saved` doesn't must be what `actorId` may bind to the workflow. */
   const requireAttachable = (
     actorId: string,
     workflow: Workflow,
-    edits: ReadonlyArray<WorkflowEdit>,
+    saved: WorkflowDefinition["views"],
     steps: ReadonlyArray<StepDefinition>,
   ) =>
     Effect.forEach(
-      edits,
-      Effect.fnUntraced(function* (edit) {
-        if (edit.type === "set_step_calculator" && edit.calculator !== null) {
-          const calculator = edit.calculator;
+      stepNodes(steps),
+      Effect.fnUntraced(function* ({ step: { id, calculator, automationIds } }) {
+        const before = saved.find((view) => view.id === id);
+        if (
+          calculator !== undefined &&
+          (before?.calculator === undefined || !isSameBinding(before.calculator, calculator))
+        ) {
           if (
             (calculator.kind === "script" &&
               (!(yield* scripts.options(workflow, actorId)).some(
@@ -1596,16 +1598,17 @@ const make = Effect.gen(function* () {
               !(yield* scripts.canAttachExport(workflow, calculator, actorId)))
           )
             return yield* refuse("invalid_calculator");
-          return;
         }
-        if (edit.type !== "attach_automation") return;
-        const automation = yield* automations.get(edit.automationId);
-        const agent = automation === null ? null : yield* agents.get(automation.agentId);
-        if (
-          agent === null ||
-          !canAttachAgent(agent, workflow, actorId, yield* capabilities.listForAgent(agent.id))
-        )
-          return yield* refuse("invalid_automations");
+        for (const automationId of automationIds) {
+          if (before?.automationIds.includes(automationId)) continue;
+          const automation = yield* automations.get(automationId);
+          const agent = automation === null ? null : yield* agents.get(automation.agentId);
+          if (
+            agent === null ||
+            !canAttachAgent(agent, workflow, actorId, yield* capabilities.listForAgent(agent.id))
+          )
+            return yield* refuse("invalid_automations");
+        }
       }),
       { discard: true },
     );
@@ -1626,27 +1629,25 @@ const make = Effect.gen(function* () {
         return yield* refuse("invalid_attachment");
   });
 
-  /** The workflow after the edits, refused when they don't fit it or its tickets couldn't run it. */
-  const editedBy = Effect.fnUntraced(function* (
+  /** Refuses what can't be the workflow's next version, or that its tickets couldn't run. */
+  const requireSavable = Effect.fnUntraced(function* (
+    versions: ReadonlyArray<WorkflowVersion>,
     definition: WorkflowDefinition,
-    edits: ReadonlyArray<WorkflowEdit>,
-    usedStepIds: ReadonlyArray<string>,
   ) {
-    const edited = applyWorkflowEdits(definition, edits, usedStepIds);
-    if (edited === null) return yield* refuse("invalid_edit");
-    const problem = definitionProblem(edited);
+    if (!canFollow(versions, definition)) return yield* refuse("invalid_edit");
+    const problem = definitionProblem(definition);
     if (problem !== null)
       return yield* new WorkflowRefused({ reason: "invalid_chart", detail: problem });
-    if (!hasValidInputs(stepsOf(edited))) return yield* refuse("invalid_input");
-    return edited;
+    if (!hasValidInputs(stepsOf(definition))) return yield* refuse("invalid_input");
   });
 
   const createWorkflow = Effect.fnUntraced(function* (
     actorId: string,
     input: Payload<"createWorkflow">,
   ) {
-    const definition = yield* editedBy(linearWorkflow([]), input.edits ?? [], []);
-    const steps = stepsOf(definition);
+    const steps = input.steps ?? [];
+    const definition = linearWorkflow(steps);
+    yield* requireSavable([], definition);
     const workflow: Workflow = {
       id: generateId(),
       name: input.name,
@@ -1655,7 +1656,7 @@ const make = Effect.gen(function* () {
       isArchived: false,
     };
     if (!(yield* scripts.validate(steps, workflow))) return yield* refuse("invalid_calculator");
-    yield* requireAttachable(actorId, workflow, input.edits ?? [], steps);
+    yield* requireAttachable(actorId, workflow, [], steps);
     yield* workflows.save(workflow);
     yield* bindExportTemplates(actorId, workflow.id, steps);
     yield* workflows.versions.save({
@@ -1716,18 +1717,14 @@ const make = Effect.gen(function* () {
     const latest = versions.at(-1)!;
     if (latest.id !== read.id || latest.revision !== input.revision)
       return yield* refuse("stale_draft");
-    const definition = yield* editedBy(
-      latest,
-      input.edits,
-      versions.flatMap((version) => stepIds(stepsOf(version))),
-    );
-    const { chart, events, views } = definition;
-    const steps = stepsOf(definition);
+    const { chart, events, views } = input;
+    const steps = stepsOf(input);
+    yield* requireSavable(versions, input);
     if (!(yield* scripts.validate(steps, workflow))) return yield* refuse("invalid_calculator");
-    yield* requireAttachable(actorId, workflow, input.edits, steps);
+    yield* requireAttachable(actorId, workflow, latest.views, steps);
     yield* bindExportTemplates(actorId, workflow.id, steps);
     const saved: WorkflowVersion =
-      latest.isFrozen && !isLayoutChangeOnly(latest, definition)
+      latest.isFrozen && !isLayoutChangeOnly(latest, input)
         ? {
             id: generateId(),
             workflowId: workflow.id,

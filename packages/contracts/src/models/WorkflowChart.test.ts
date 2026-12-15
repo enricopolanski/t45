@@ -4,14 +4,15 @@ import { type AnyMachineSnapshot, createActor, initialTransition, transition } f
 import { AutomationId } from "./Automation.ts";
 import { type Chart, compile, findProblems } from "./Chart.ts";
 import {
-  applyWorkflowEdits,
   definitionProblem,
   linearWorkflow,
+  type StepDefinition,
   stepsOf,
   type WorkflowDefinition,
-  type WorkflowEdit,
 } from "./Workflow.ts";
 import {
+  moveStep,
+  removeStep,
   setStepCondition,
   setStepEvents,
   setSubStepOrder,
@@ -30,13 +31,16 @@ import {
 } from "./WorkflowProgram.ts";
 
 const host = { effects: WORKFLOW_EFFECTS };
-const addStep = (stepId: string, index: number, parentStepId: string | null = null) =>
-  ({ type: "add_step", stepId, parentStepId, index, name: stepId }) satisfies WorkflowEdit;
-const edited = (definition: WorkflowDefinition, ...edits: ReadonlyArray<WorkflowEdit>) => {
-  const next = applyWorkflowEdits(definition, edits, []);
-  assert.isNotNull(next);
-  return next!;
-};
+const step = (id: string, ...subSteps: ReadonlyArray<StepDefinition>): StepDefinition => ({
+  id,
+  name: id,
+  instructions: "",
+  fields: [],
+  inputs: [],
+  providedInputs: [],
+  automationIds: [],
+  subSteps,
+});
 
 /** The definition with its chart changed by each of these in turn. */
 const charted = (
@@ -54,22 +58,17 @@ const events = (stepId: string, on: On) => (chart: Chart) => setStepEvents(chart
  * then approved. A reviewer or the approver sends it back to drafting, saying why.
  */
 const revision = charted(
-  edited(
-    linearWorkflow([]),
-    addStep("drafting", 0),
-    addStep("reviewing", 1),
-    addStep("approving", 2),
-    addStep("technical", 0, "reviewing"),
-    addStep("editorial", 1, "reviewing"),
-    addStep("lawyer", 2, "reviewing"),
-    {
-      type: "set_events",
-      events: {
-        SUBMITTED: { label: "Submit", isCompletion: true },
-        REJECTED: { label: "Reject", isReasonRequired: true },
-      },
+  {
+    ...linearWorkflow([
+      step("drafting"),
+      step("reviewing", step("technical"), step("editorial"), step("lawyer")),
+      step("approving"),
+    ]),
+    events: {
+      SUBMITTED: { label: "Submit", isCompletion: true },
+      REJECTED: { label: "Reject", isReasonRequired: true },
     },
-  ),
+  },
   events("drafting", { SUBMITTED: { target: "#reviewing" } }),
   events("reviewing", { REJECTED: { target: "#drafting" } }),
   events("approving", { REJECTED: { target: "#drafting" } }),
@@ -191,14 +190,9 @@ describe("a workflow authored as a chart", () => {
   it("runs sub-steps one after another, and parallel ones before another", () => {
     // Technical and editorial at once, then legal.
     const mixed = charted(
-      edited(
-        linearWorkflow([]),
-        addStep("reviewing", 0),
-        addStep("experts", 0, "reviewing"),
-        addStep("lawyer", 1, "reviewing"),
-        addStep("technical", 0, "experts"),
-        addStep("editorial", 1, "experts"),
-      ),
+      linearWorkflow([
+        step("reviewing", step("experts", step("technical"), step("editorial")), step("lawyer")),
+      ]),
       (chart) => setSubStepOrder(chart, "reviewing", true),
     );
     assert.isNull(definitionProblem(mixed));
@@ -215,27 +209,23 @@ describe("a workflow authored as a chart", () => {
   });
 
   it("resumes the reviews where they were through a history state", () => {
-    const { chart } = revision;
-    const resuming = edited(revision, {
-      type: "set_chart",
-      chart: {
-        ...chart,
-        states: {
-          ...chart.states,
-          drafting: {
-            view: "drafting",
-            on: { SUBMITTED: { target: "#reviewing.last" } },
-          },
-          reviewing: {
-            ...chart.states["reviewing"]!,
-            states: {
-              ...chart.states["reviewing"]!.states,
-              last: { type: "history", default: "#reviewing" },
-            },
+    const resuming = charted(revision, (chart) => ({
+      ...chart,
+      states: {
+        ...chart.states,
+        drafting: {
+          view: "drafting",
+          on: { SUBMITTED: { target: "#reviewing.last" } },
+        },
+        reviewing: {
+          ...chart.states["reviewing"]!,
+          states: {
+            ...chart.states["reviewing"]!.states,
+            last: { type: "history", default: "#reviewing" },
           },
         },
       },
-    });
+    }));
     assert.isNull(definitionProblem(resuming));
     const ticket = open(resuming);
     ticket.send("SUBMITTED", from("drafting"));
@@ -247,21 +237,16 @@ describe("a workflow authored as a chart", () => {
   });
 
   it("refuses a chart its tickets couldn't run", () => {
-    const problemOf = (...edits: ReadonlyArray<WorkflowEdit>) =>
-      definitionProblem(edited(revision, ...edits));
-    const leading = (stepId: string, target: string): WorkflowEdit => ({
-      type: "set_chart",
-      chart: setStepEvents(revision.chart, stepId, { REJECTED: { target } })!,
-    });
+    const problemOf = (change: Partial<WorkflowDefinition>) =>
+      definitionProblem({ ...revision, ...change });
+    const leading = (stepId: string, target: string) =>
+      charted(revision, events(stepId, { REJECTED: { target } }));
     // A review runs beside the others, so it can't lead to one, nor can a step lead into itself.
     assert.include(problemOf(leading("technical", "#reviewing.editorial")), "can't follow it");
     assert.include(problemOf(leading("reviewing", "#reviewing.editorial")), "can't follow it");
     assert.include(problemOf(leading("drafting", "#elsewhere")), "does not exist");
-    assert.include(problemOf({ type: "set_events", events: {} }), "doesn't name the event");
-    assert.include(
-      problemOf({ type: "set_chart", chart: linearWorkflow([]).chart }),
-      "at least one state",
-    );
+    assert.include(problemOf({ events: {} }), "doesn't name the event");
+    assert.include(problemOf({ chart: linearWorkflow([]).chart }), "at least one state");
     assert.deepStrictEqual(targetableSteps(revision.chart, "technical"), [
       "drafting",
       "reviewing",
@@ -276,20 +261,23 @@ describe("a workflow authored as a chart", () => {
     const always = charted(revision, (chart) => setStepCondition(chart, "lawyer", null));
     assert.strictEqual(stepRef(always.chart, "lawyer"), "#reviewing.lawyer");
     assert.isNull(stepBehavior(always.chart, "lawyer").when);
-    const moved = edited(
+    const moved = charted(
       revision,
-      { type: "move_step", stepId: "approving", index: 1 },
-      { type: "remove_step", stepId: "lawyer" },
+      (chart) => moveStep(chart, "approving", 1),
+      (chart) => removeStep(chart, "lawyer"),
     );
     assert.deepStrictEqual(stepBehavior(moved.chart, "approving").on, {
       REJECTED: { target: "#drafting" },
     });
-    const redirected = edited(
-      charted(revision, events("approving", { REJECTED: { target: "#reviewing" } })),
-      { type: "remove_step", stepId: "reviewing" },
+    assert.isNull(
+      definitionProblem({ ...moved, views: revision.views.filter(({ id }) => id !== "lawyer") }),
+    );
+    const redirected = charted(
+      revision,
+      events("approving", { REJECTED: { target: "#reviewing" } }),
+      (chart) => removeStep(chart, "reviewing"),
     );
     assert.deepStrictEqual(stepBehavior(redirected.chart, "approving").on, {});
-    assert.isNull(definitionProblem(moved));
   });
 
   it("finds where an open ticket stands from its latest visits", () => {
@@ -322,23 +310,18 @@ describe("a workflow authored as a chart", () => {
 describe("the automations that follow a step's entry automations", () => {
   const ids = ["extract", "compare", "summarize"].map((id) => AutomationId.make(id));
   const [extract, compare, summarize] = ids as [AutomationId, AutomationId, AutomationId];
-  const trigger = (
-    automationId: AutomationId,
-    trigger: "step_entry" | "entry_automations_finished",
-  ) => ({ type: "set_automation_trigger", stepId: "intake", automationId, trigger }) as const;
-  const definition = edited(
-    linearWorkflow([]),
-    addStep("intake", 0),
-    addStep("closing-up", 1),
-    ...ids.map((automationId): WorkflowEdit => ({
-      type: "attach_automation",
-      stepId: "intake",
-      automationId,
-    })),
-    trigger(extract, "step_entry"),
-    trigger(compare, "step_entry"),
-    trigger(summarize, "entry_automations_finished"),
-  );
+  const definition = linearWorkflow([
+    {
+      ...step("intake"),
+      automationIds: ids,
+      automationTriggers: {
+        [extract]: "step_entry",
+        [compare]: "step_entry",
+        [summarize]: "entry_automations_finished",
+      },
+    },
+    step("closing-up"),
+  ]);
   const slot = (automation: string) => runSlotOf(stepsOf(definition), "intake", automation, false)!;
   const started = () => {
     const ticket = open(definition);
