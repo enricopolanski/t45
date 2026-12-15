@@ -104,10 +104,10 @@ test("recalculates manual inputs and completes the step with the approved versio
     version: {
       id: string;
       revision: number;
-      steps: ReadonlyArray<{ id: string; calculator?: unknown }>;
+      views: ReadonlyArray<{ id: string; calculator?: unknown }>;
     };
   }>(page, "workflows.getWorkflow", { workflowId });
-  expect(version.steps.find(({ id }) => id === "review")?.calculator).toMatchObject({
+  expect(version.views.find(({ id }) => id === "review")?.calculator).toMatchObject({
     review: true,
     id: automation.id,
   });

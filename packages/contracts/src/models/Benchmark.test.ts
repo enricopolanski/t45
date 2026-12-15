@@ -21,6 +21,7 @@ import {
   type StepDefinition,
   type Ticket,
   type WorkflowVersion,
+  linearWorkflow,
   occupiedStep,
 } from "./Workflow.ts";
 import { AutomationId } from "./Automation.ts";
@@ -46,7 +47,7 @@ it("creates the recorded step from its inputs when the ticket has already advanc
     number: 1,
     revision: 0,
     isFrozen: true,
-    steps: [definition, { ...definition, id: "review", name: "Review" }],
+    ...linearWorkflow([definition, { ...definition, id: "review", name: "Review" }]),
   };
   const quote = "00000000-0000-4000-8000-000000000001.pdf";
   const ticket: Ticket = {
@@ -110,10 +111,10 @@ it("replays only the recorded step anew, keeping its siblings and parent as capt
     number: 1,
     revision: 0,
     isFrozen: true,
-    steps: [
+    ...linearWorkflow([
       reviewStep("review", [reviewStep("technical"), reviewStep("legal"), reviewStep("editorial")]),
       reviewStep("approval"),
-    ],
+    ]),
   };
   const proposal = {
     id: "proposal",
@@ -375,7 +376,14 @@ it("places a benchmark on the step definition its cases run on, whether made for
           editorUserIds: [],
           isArchived: false,
         },
-        version: { id: "v", workflowId, number: 1, revision: 0, isFrozen: true, steps: [] },
+        version: {
+          id: "v",
+          workflowId,
+          number: 1,
+          revision: 0,
+          isFrozen: true,
+          ...linearWorkflow([]),
+        },
         project: {
           id: "project",
           workflowId,

@@ -19,6 +19,7 @@ import { getFlowProblems, StepFlow } from "@t45/contracts/models/StepFlow";
 import {
   findStep,
   stepNodes,
+  stepsOf,
   type Workflow,
   type WorkflowVersion,
 } from "@t45/contracts/models/Workflow";
@@ -189,7 +190,7 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
               .map(({ workflow, version }) => ({
                 workflowId: workflow.id,
                 name: workflow.name,
-                steps: stepNodes(version.steps).map(({ step, parentId }) => ({
+                steps: stepNodes(stepsOf(version)).map(({ step, parentId }) => ({
                   stepId: step.id,
                   name: step.name,
                   ...(parentId === null ? {} : { parentStepId: parentId }),
@@ -214,7 +215,7 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
             { workflowId: target.workflowId },
           );
           const step =
-            findStep(version.steps, target.stepId)?.step ?? refuse("There is no such step.");
+            findStep(stepsOf(version), target.stepId)?.step ?? refuse("There is no such step.");
           // The automations the step runs, each with its phases as add_step_cases reads them.
           const all = await readDecoded<ReadonlyArray<AutomationSummary>>("automations.list");
           const automations = step.automationIds.flatMap((id) =>

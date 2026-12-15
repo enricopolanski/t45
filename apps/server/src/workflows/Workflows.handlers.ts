@@ -38,8 +38,6 @@ export const layer = Workflows.middleware(Authorization).toLayer(
       "workflows.createProject": (input) => asViewer((id) => workflows.createProject(id, input)),
       "workflows.adoptWorkflowVersion": (input) =>
         asViewer((id) => workflows.adoptWorkflowVersion(id, input)),
-      "workflows.moveOpenTickets": (input) =>
-        asViewer((id) => workflows.moveOpenTickets(id, input)),
       "workflows.updateProject": (input) => asViewer((id) => workflows.updateProject(id, input)),
       "workflows.addStepMember": (input) => asViewer((id) => workflows.addStepMember(id, input)),
       "workflows.removeStepMember": (input) =>
@@ -105,6 +103,8 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         Effect.flatMap(caller, (actor) => workflows.confirmRecordEntry(actor, input)),
       "workflows.markStepDone": (input) =>
         Effect.flatMap(caller, (actor) => workflows.markStepDone(actor, input)),
+      "workflows.sendStepEvent": (input) =>
+        Effect.flatMap(caller, (actor) => workflows.sendStepEvent(actor, input)),
       "workflows.runStepAutomation": (input) =>
         asViewer((id) => workflows.runStepAutomation(id, input)),
       "workflows.stopStepAutomation": (input) =>

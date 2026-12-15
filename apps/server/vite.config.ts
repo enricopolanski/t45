@@ -21,7 +21,8 @@ export default mergeConfig(
             output: ["dist/bin.mjs", "dist/bin.mjs.map"],
           },
         },
-        test: { command: "vp test run" },
+        // Without it here, a run never sees it and the tests use the default database.
+        test: { command: "vp test run", cache: { env: ["TEST_DATABASE_URL"] } },
         build: {
           command: "node scripts/build.ts",
           dependsOn: ["build:bundle", "@t45/web#build"],

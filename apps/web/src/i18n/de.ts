@@ -253,14 +253,6 @@ export const de = {
   "{0} steps": "{0} Schritte",
   "{0} sub-step": "{0} Teilschritt",
   "{0} sub-steps": "{0} Teilschritte",
-  "{0} stays on its version: the adopted one no longer has a step it went through.":
-    "{0} behält seine Version: Der übernommenen fehlt ein Schritt, den es durchlaufen hat.",
-  "{0} stays on its version: in the adopted one, a step it went through comes after its current step.":
-    "{0} behält seine Version: In der übernommenen kommt ein Schritt, den es durchlaufen hat, nach seinem aktuellen Schritt.",
-  "{0} stays on its version: in the adopted one, its step has sub-steps it never entered.":
-    "{0} behält seine Version: In der übernommenen hat sein Schritt Teilschritte, die es nie begonnen hat.",
-  "{0} stays on its version: an event of its waits for someone to retry or discard it.":
-    "{0} behält seine Version: Ein Ereignis wartet darauf, dass jemand es wiederholt oder verwirft.",
   "{0} was not saved with this draft. Attach it again to send it.":
     "{0} wurde nicht mit diesem Entwurf gespeichert. Hänge die Datei erneut an, um sie zu senden.",
   "{0}, an agent": "{0}, ein Agent",
@@ -759,9 +751,6 @@ export const de = {
   "Move {0} left": "{0} nach links verschieben",
   "Move {0} right": "{0} nach rechts verschieben",
   "Move {0} up": "{0} nach oben verschieben",
-  Move: "Verschieben",
-  "Move open tickets to this version": "Offene Tickets auf diese Version verschieben",
-  "Moved: {0}": "Verschoben: {0}",
   "Multiple choices": "Mehrfachauswahl",
   "Multiple entries": "Mehrere Einträge",
   "My work": "Meine Aufgaben",
@@ -879,8 +868,6 @@ export const de = {
   "Open step": "Schritt öffnen",
   "Open tickets": "Offene Tickets",
   "Open tickets assigned to {0}": "Offene Tickets von {0}",
-  "Open tickets on an older version: {0}. Each moves to the same steps in version {1}; one whose steps it changed stays on its own.":
-    "Offene Tickets auf einer älteren Version: {0}. Jedes wechselt auf dieselben Schritte in Version {1}; eines, dessen Schritte sie geändert hat, behält seine.",
   "Open workflow": "Workflow öffnen",
   "Option {0}": "Option {0}",
   Optional: "Optional",
@@ -1676,6 +1663,40 @@ export const de = {
   Tasks: "Aufgaben",
   "What callers pass to start it and what its assignee returns, as JSON Schema.":
     "Was Aufrufer zum Start übergeben und was die zuständige Person zurückgibt, als JSON Schema.",
+  "Add an event of another step": "Ereignis eines anderen Schritts hinzufügen",
+  "Add event": "Ereignis hinzufügen",
+  Apply: "Anwenden",
+  "Asks why": "Fragt nach dem Grund",
+  "Chart definition": "Diagrammdefinition",
+  "Completes the step": "Schließt den Schritt ab",
+  "Enter this step": "Diesen Schritt beginnen",
+  "Fix how the steps follow one another before saving.":
+    "Korrigiere vor dem Speichern, wie die Schritte aufeinander folgen.",
+  "Marking it done goes on to the step after it.":
+    "Nach dem Abschließen geht es mit dem nächsten Schritt weiter.",
+  "Moving on": "Wie es weitergeht",
+  "Name of the event {0}": "Name des Ereignisses {0}",
+  "New event": "Neues Ereignis",
+  "Or one of another step": "Oder eines anderen Schritts",
+  "Sub-steps follow one another instead of running side by side":
+    "Teilschritte folgen aufeinander, statt nebeneinander zu laufen",
+  "The whole statechart behind the steps, as JSON, for what the steps above don't offer. Each state's view is a step.":
+    "Das ganze Zustandsdiagramm hinter den Schritten als JSON, für alles, was die Schritte oben nicht bieten. Die Ansicht jedes Zustands ist ein Schritt.",
+  "Value to enter {0}": "Wert, um {0} zu beginnen",
+  "What whoever gets it next should know": "Was die nächste zuständige Person wissen sollte",
+  "When to enter {0}": "Wann {0} beginnt",
+  "Where the ticket goes from this step. Going back to a step opens it again as a new visit, and the earlier one stays in the ticket.":
+    "Wohin das Ticket von diesem Schritt aus geht. Geht es zu einem Schritt zurück, wird er als neuer Durchgang geöffnet; der frühere bleibt im Ticket.",
+  "Where {0} goes from {1}": "Wohin {0} von {1} führt",
+  always: "immer",
+  "e.g. Approve, Send back": "z. B. Freigeben, Zurückgeben",
+  "goes to": "führt zu",
+  "moved the item on": "hat das Ticket weitergeleitet",
+  "only when {0} is": "nur wenn {0} ist",
+  "under a condition set in the chart definition":
+    "unter einer Bedingung aus der Diagrammdefinition",
+  "what the chart definition says": "wie in der Diagrammdefinition festgelegt",
+  "{0} by {1}": "{0} von {1}",
 } as const;
 
 export type Message = keyof typeof de;

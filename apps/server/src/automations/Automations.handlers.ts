@@ -23,6 +23,7 @@ import {
   canWorkSteps,
   findStep,
   isActionable,
+  stepsOf,
 } from "@t45/contracts/models/Workflow";
 import * as Struct from "effect/Struct";
 import { findDialectProblems, type ValueSchema } from "@t45/contracts/models/ValueSchema";
@@ -137,7 +138,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
                 ticketTitle: ticket.title,
                 isRunnable: ticket.status.type === "open" && isActionable(step),
                 attachedAutomationIds: new Set<AutomationId>(
-                  findStep(version.steps, step.stepDefinitionId)?.step.automationIds ?? [],
+                  findStep(stepsOf(version), step.stepDefinitionId)?.step.automationIds ?? [],
                 ),
               },
             ] as const,

@@ -1,18 +1,30 @@
 import * as Schema from "effect/Schema";
 import { Field } from "@t45/contracts/models/Field";
-import { applyWorkflowEdits, stepIds } from "@t45/contracts/models/Workflow";
+import {
+  applyWorkflowEdits,
+  linearWorkflow,
+  stepIds,
+  stepsOf,
+} from "@t45/contracts/models/Workflow";
+import { setStepEvents, stepBehavior } from "@t45/contracts/models/WorkflowChart";
 import type { DraftField, DraftStep } from "./workflowLogic";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   cleanSteps,
+  draftEdits,
+  draftProblem,
+  draftSteps,
   editsBetween,
+  eventName,
   inputSourcesFor,
   retypeField,
   moveEntry,
   stepPath,
   updateStep,
   withOptions,
+  withoutUnusedEvents,
+  withSteps,
 } from "./workflowLogic";
 
 const encodeFields = Schema.encodeSync(Schema.Array(Field));
@@ -132,7 +144,13 @@ describe("editsBetween", () => {
   ]);
   /** The saved steps after the edits that lead to `edited`, as the server applies them. */
   const resave = (edited: ReadonlyArray<DraftStep>) =>
-    applyWorkflowEdits(saved, editsBetween(saved, cleanSteps(edited)), stepIds(saved));
+    stepsOf(
+      applyWorkflowEdits(
+        linearWorkflow(saved),
+        editsBetween(saved, cleanSteps(edited)),
+        stepIds(saved),
+      )!,
+    );
 
   it("leads from the saved steps to the edited ones", () => {
     const edited = [
@@ -170,7 +188,45 @@ describe("editsBetween", () => {
   });
 
   it("builds a new workflow's steps from nothing", () => {
-    expect(applyWorkflowEdits([], editsBetween([], saved), [])).toEqual(saved);
+    expect(stepsOf(applyWorkflowEdits(linearWorkflow([]), editsBetween([], saved), [])!)).toEqual(
+      saved,
+    );
+  });
+});
+
+describe("a draft whose steps lead elsewhere than on", () => {
+  const steps = cleanSteps([step("drafting", "Drafting"), step("reviewing", "Reviewing")]);
+  const draft = {
+    ...linearWorkflow(steps),
+    events: { REJECT: { label: "Reject", isReasonRequired: true } },
+  };
+  const rejecting = {
+    ...draft,
+    chart: setStepEvents(draft.chart, "reviewing", { REJECT: { target: "#drafting" } })!,
+  };
+
+  it("keeps where its events lead as steps are added and moved, and saves as it stands", () => {
+    const [drafting, reviewing] = draftSteps(rejecting);
+    const edited = withSteps(rejecting, [drafting!, step("checking", "Checking"), reviewing!]);
+    expect(stepBehavior(edited.chart, "reviewing").on).toEqual({ REJECT: { target: "#drafting" } });
+    expect(draftProblem(edited)).toBeNull();
+    const saved = linearWorkflow(steps);
+    const resaved = applyWorkflowEdits(saved, draftEdits(saved, edited), stepIds(steps))!;
+    expect(resaved.chart).toEqual(edited.chart);
+    expect(resaved.events).toEqual(edited.events);
+    expect(stepsOf(resaved).map(({ id }) => id)).toEqual(["drafting", "checking", "reviewing"]);
+  });
+
+  it("drops an event with the step it led to, which then no step takes", () => {
+    const edited = withSteps(rejecting, [step("intake1", "Intake"), draftSteps(rejecting)[1]!]);
+    expect(stepBehavior(edited.chart, "reviewing").on).toEqual({});
+    expect(withoutUnusedEvents(edited).events).toEqual({});
+  });
+
+  it("names an event after its label, unlike any the workflow or its host has", () => {
+    expect(eventName("Send back", {})).toBe("SEND_BACK");
+    expect(eventName("Reject", draft.events)).toBe("REJECT_2");
+    expect(eventName("Block", {})).toBe("BLOCK_2");
   });
 });
 

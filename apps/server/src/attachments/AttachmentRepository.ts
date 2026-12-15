@@ -107,6 +107,8 @@ export class AttachmentRepository extends Context.Service<
       claimant: Claimant,
     ) => Effect.Effect<ReadonlyArray<Attachment>>;
     readonly forStep: (stepId: string) => Effect.Effect<ReadonlyArray<Attachment>>;
+    /** Hands the files one visit's fields hold to the next visit of the same step. */
+    readonly moveToStep: (from: string, to: string) => Effect.Effect<void>;
     readonly bindToChat: (
       chatId: ChatId,
       files: ReadonlyArray<ChatAttachment>,
@@ -258,6 +260,10 @@ const make = Effect.gen(function* () {
       selectInOrder(ids, sql`${inJsonList(sql, "id", ids)} AND ${uploadedBy(claimant)}`),
 
     forStep: (stepId) => select(sql`step_id = ${stepId} ORDER BY created_at, id`),
+
+    moveToStep: (from, to) =>
+      sql`UPDATE attachments SET step_id = ${to} WHERE step_id = ${from}
+          AND field_key IS NOT NULL`.pipe(Effect.asVoid, Effect.orDie),
 
     bindToChat: Effect.fnUntraced(function* (chatId, files, from) {
       const unavailable = () => new Refused({ reason: "file_unavailable" });

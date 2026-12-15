@@ -21,9 +21,9 @@ import {
 import { resolveFieldPath, type Field } from "@t45/contracts/models/Field";
 import {
   findStep,
+  stepsOf,
   putTicketStep,
   type Step,
-  StepDefinition,
   stepInTicket,
   topLevelStep,
   type WorkflowVersion,
@@ -111,22 +111,16 @@ const hasRecordImage = Effect.fnUntraced(function* (
   return false;
 });
 
-/** The steps with the automation offered on the step definition, as a benchmarked variant needs. */
+/** The views with the automation offered on the step, as a benchmarked variant needs. */
 const offerAutomation = (
-  steps: ReadonlyArray<StepDefinition>,
+  views: WorkflowVersion["views"],
   stepDefinitionId: string,
   automationId: AutomationId,
-): ReadonlyArray<StepDefinition> =>
-  steps.map(
-    (step) =>
-      new StepDefinition({
-        ...step,
-        automationIds:
-          step.id === stepDefinitionId && !step.automationIds.includes(automationId)
-            ? [...step.automationIds, automationId]
-            : step.automationIds,
-        subSteps: offerAutomation(step.subSteps, stepDefinitionId, automationId),
-      }),
+) =>
+  views.map((view) =>
+    view.id === stepDefinitionId && !view.automationIds.includes(automationId)
+      ? { ...view, automationIds: [...view.automationIds, automationId] }
+      : view,
   );
 
 const seed = Effect.fnUntraced(function* (job: SandboxJob) {
@@ -167,8 +161,8 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
         : {
             version: {
               ...workflow.version,
-              steps: offerAutomation(
-                workflow.version.steps,
+              views: offerAutomation(
+                workflow.version.views,
                 target.stepDefinitionId,
                 automation.automation.id,
               ),
@@ -299,7 +293,7 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
   if (ticket !== undefined && ticket !== workflow?.ticket) yield* tickets.update(ticket);
   // The ticket runs as any does, so that what its step's tools change reaches it.
   if (workflow !== undefined && ticket?.status.type === "open")
-    yield* startTicketAt(workflow.workflow, workflow.version.steps, ticket);
+    yield* startTicketAt(workflow.workflow, workflow.version, ticket);
   return { text, handoff, files, workflow };
 });
 
@@ -438,7 +432,7 @@ const evaluate = Effect.fnUntraced(function* (
       const step = ticket === null ? null : stepInTicket(ticket, check.stepId);
       actual = check._tag === "stepField" ? step?.values[check.fieldId] : step?.status.type;
       if (check._tag === "stepField" && step !== null && version !== undefined) {
-        const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+        const definition = findStep(stepsOf(version), step.stepDefinitionId)?.step;
         const resolved = resolveFieldPath(definition?.fields ?? [], check.fieldId);
         if (typeof resolved !== "string") {
           [field] = getOutputFields([resolved.field]);
@@ -727,7 +721,7 @@ const runAutomation = Effect.fnUntraced(function* (
   const slot =
     target === null
       ? null
-      : runSlotOf(workflow.version.steps, target.stepDefinitionId, automationId, false);
+      : runSlotOf(stepsOf(workflow.version), target.stepDefinitionId, automationId, false);
   const runId =
     slot === null ? undefined : (yield* runtime.lastChildren(workflow.ticket.id))[slot]?.id;
   const isHeld =

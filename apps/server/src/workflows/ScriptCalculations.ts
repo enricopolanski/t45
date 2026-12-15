@@ -27,6 +27,8 @@ import {
 import {
   currentStep,
   findStep,
+  latestVisit,
+  stepsOf,
   getComparisonSources,
   openProposals,
   ownFields,
@@ -302,9 +304,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
     const version = loadedVersion ?? (yield* workflows.versions.get(ticket.workflowVersionId));
     if (version === null) return null;
     const interests = new Map<string, Set<string>>();
-    const calculation = ticket.steps.findLast(
-      ({ stepDefinitionId }) => stepDefinitionId === destination.id,
-    )?.calculation;
+    const calculation = latestVisit(ticket, destination.id)?.calculation;
     const [workflow, automation, sources] = yield* Effect.all(
       [
         workflows.get(version.workflowId),
@@ -312,10 +312,8 @@ export const makeScriptCalculations = Effect.gen(function* () {
         Effect.forEach(
           Object.entries(binding.inputs),
           Effect.fnUntraced(function* ([name, input]) {
-            const source = ticket.steps.find(
-              ({ stepDefinitionId }) => stepDefinitionId === input.stepId,
-            );
-            const field = getInputField(version.steps, input);
+            const source = latestVisit(ticket, input.stepId);
+            const field = getInputField(stepsOf(version), input);
             if (field?.type === "records" && input.records !== undefined) {
               const [read, itemCollection] = yield* Effect.all(
                 [
@@ -367,7 +365,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
     const [program, canRead] = yield* Effect.all(
       [
         getProgram(automation, workflow),
-        canReadRecordInputs(workflow.creatorUserId, version.steps, binding),
+        canReadRecordInputs(workflow.creatorUserId, stepsOf(version), binding),
       ],
       { concurrency: "unbounded" },
     );
@@ -510,7 +508,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
   ): Effect.fn.Return<ReadonlyArray<RaisedEvent>> {
     const active = ticket.status.type === "open" ? currentStep(ticket) : null;
     const destination =
-      active === null ? undefined : findStep(version.steps, active.stepDefinitionId)?.step;
+      active === null ? undefined : findStep(stepsOf(version), active.stepDefinitionId)?.step;
     const binding = destination?.calculator;
     if (destination === undefined || binding?.kind !== "script") return [];
     const prepared = yield* readRequest(ticket, destination, version);
@@ -562,7 +560,8 @@ export const makeScriptCalculations = Effect.gen(function* () {
     const active = fresh?.status.type === "open" ? currentStep(fresh) : null;
     if (fresh === null || active?.stepDefinitionId !== destinationId) return;
     const version = yield* workflows.versions.get(fresh.workflowVersionId);
-    const destination = version === null ? undefined : findStep(version.steps, destinationId)?.step;
+    const destination =
+      version === null ? undefined : findStep(stepsOf(version), destinationId)?.step;
     if (version === null || destination === undefined) return;
     const input = yield* readRequest(fresh, destination, version);
     if (input?.revision !== revision) return;
@@ -716,7 +715,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
     return Object.values(destination.calculator?.inputs ?? {}).flatMap((input) => {
       const found = findStep(steps, input.stepId)?.step;
       const field = getInputField(steps, input);
-      const held = ticket.steps.find(({ stepDefinitionId }) => stepDefinitionId === input.stepId);
+      const held = latestVisit(ticket, input.stepId);
       if (
         !input.records?.includeProposals ||
         found === undefined ||
@@ -789,9 +788,9 @@ export const makeScriptCalculations = Effect.gen(function* () {
     const input = config === undefined ? undefined : binding?.inputs[config.input];
     if (config === undefined || input?.records === undefined) return null;
     const version = loadedVersion ?? (yield* workflows.versions.get(ticket.workflowVersionId));
-    const field = version === null ? undefined : getInputField(version.steps, input);
+    const field = version === null ? undefined : getInputField(stepsOf(version), input);
     if (version === null || field?.type !== "records") return null;
-    const source = ticket.steps.find(({ stepDefinitionId }) => stepDefinitionId === input.stepId);
+    const source = latestVisit(ticket, input.stepId);
     const [collection, linked] = yield* Effect.all(
       [
         collections.get(field.collectionId),
@@ -810,7 +809,7 @@ export const makeScriptCalculations = Effect.gen(function* () {
       ]),
     );
     const excludedItems = step.calculation?.excludedItems ?? {};
-    const candidateInputs = readCandidateInputs(ticket, version.steps, destination, step);
+    const candidateInputs = readCandidateInputs(ticket, stepsOf(version), destination, step);
     return {
       view: {
         ...config,

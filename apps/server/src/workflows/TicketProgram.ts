@@ -1,9 +1,9 @@
 /**
- * A ticket is an execution of its workflow's program, pinned to the chart of its version's steps,
+ * A ticket is an execution of its workflow's program, pinned to its workflow version's chart,
  * under the ticket's own id. It acts for its project, which answers for its tickets.
  */
 import type { Principal } from "@t45/contracts/models/Grant";
-import type { StepDefinition, Ticket, Workflow } from "@t45/contracts/models/Workflow";
+import type { Ticket, Workflow, WorkflowDefinition } from "@t45/contracts/models/Workflow";
 import { TicketInput, ticketStateOf, workflowProgram } from "@t45/contracts/models/WorkflowProgram";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -16,12 +16,12 @@ const encodeInput = Schema.encodeSync(Schema.toCodecJson(TicketInput));
 /** The program a version's tickets run: one version for every workflow version of the same structure. */
 export const ticketPublication = (
   workflow: Pick<Workflow, "id" | "name">,
-  steps: ReadonlyArray<StepDefinition>,
+  definition: WorkflowDefinition,
 ): Publication => ({
   id: workflow.id,
   kind: "workflow",
   name: workflow.name,
-  ...workflowProgram(steps),
+  ...workflowProgram(definition),
   effect: "idempotent",
 });
 
@@ -38,13 +38,15 @@ export const ticketInput = (input: TicketInput) => encodeInput(input);
  */
 export const startTicketAt = (
   workflow: Pick<Workflow, "id" | "name">,
-  steps: ReadonlyArray<StepDefinition>,
+  definition: WorkflowDefinition,
   ticket: Ticket,
 ) =>
   Effect.gen(function* () {
-    const value = ticketStateOf(steps, ticket);
+    const value = ticketStateOf(definition, ticket);
     if (value === null) return yield* Effect.die(new Error("The ticket has no step to stand on."));
-    const version = yield* (yield* ProgramRepository).ensure(ticketPublication(workflow, steps));
+    const version = yield* (yield* ProgramRepository).ensure(
+      ticketPublication(workflow, definition),
+    );
     yield* (yield* Runtime)
       .startAt({
         executionId: ticket.id,

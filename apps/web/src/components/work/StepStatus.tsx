@@ -9,7 +9,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ReasonDialog } from "./ReasonDialog";
-import { type StepAct, type StepActions, stepStatus } from "./workLogic";
+import { type StepAct, type StepActions, type StepMove, stepStatus } from "./workLogic";
 
 const REASONS = {
   block: {
@@ -28,6 +28,8 @@ const REASONS = {
   },
 } as const;
 
+type StepEvent = StepView["events"][number];
+
 /**
  * The open step's status, like a ticket's: a button naming where it stands that opens the moves
  * the viewer can make from there. Those who oversee the project also cancel the item there, for
@@ -38,13 +40,15 @@ export function StepStatus({
   actions,
   busy,
   act,
-  onMarkDone,
+  moveOn,
+  checkComplete,
 }: {
   readonly view: StepView;
   readonly actions: StepActions;
   readonly busy: boolean;
   readonly act: StepAct;
-  readonly onMarkDone: () => void;
+  readonly moveOn: StepMove;
+  readonly checkComplete: () => boolean;
 }) {
   const t = useTranslation();
   const stepId = view.step.id;
@@ -55,15 +59,45 @@ export function StepStatus({
       : item.status.type === "done"
         ? ({ label: "Done", variant: "success" } as const)
         : stepStatus(view.step);
-  const [asking, setAsking] = useState({ reason: "block" as keyof typeof REASONS, open: false });
-  const ask = (reason: keyof typeof REASONS) => setAsking({ reason, open: true });
+  const [asking, setAsking] = useState<{
+    readonly reason: keyof typeof REASONS | StepEvent;
+    readonly open: boolean;
+  }>({ reason: "block", open: false });
+  const ask = (reason: keyof typeof REASONS | StepEvent) => setAsking({ reason, open: true });
+  const markDone = () => {
+    if (checkComplete())
+      void moveOn(() => api("workflows.markStepDone", { stepId, commandId: randomUUID() }));
+  };
+  const sendEvent = ({ event, isCompletion = false }: StepEvent, reason?: string) =>
+    moveOn(
+      () =>
+        api("workflows.sendStepEvent", {
+          stepId,
+          commandId: randomUUID(),
+          event,
+          ...(reason === undefined ? {} : { reason }),
+        }),
+      { isLeaving: !isCompletion, isQuiet: reason !== undefined },
+    );
   const groups = [
     [
-      actions.canMarkDone && (
-        <MenuItem key="done" onClick={onMarkDone}>
+      actions.canMarkDone && view.isCompletedByDone && (
+        <MenuItem key="done" onClick={markDone}>
           {t("Mark done")}
         </MenuItem>
       ),
+      ...(actions.canMarkDone ? view.events : []).map((event) => (
+        <MenuItem
+          key={`event-${event.event}`}
+          onClick={() => {
+            if (event.isCompletion === true && !checkComplete()) return;
+            if (event.isReasonRequired === true) ask(event);
+            else void sendEvent(event);
+          }}
+        >
+          {event.label}
+        </MenuItem>
+      )),
     ],
     [
       actions.canBlock && (
@@ -99,7 +133,21 @@ export function StepStatus({
       </div>
     );
   }
-  const reason = REASONS[asking.reason];
+  const { reason } = asking;
+  const asked =
+    typeof reason === "string"
+      ? {
+          title: t(REASONS[reason].title),
+          placeholder: t(REASONS[reason].placeholder),
+          confirmLabel: t(REASONS[reason].confirmLabel),
+          confirm: (text: string) => act(() => REASONS[reason].send(view, text), true),
+        }
+      : {
+          title: reason.label,
+          placeholder: t("What whoever gets it next should know"),
+          confirmLabel: reason.label,
+          confirm: (text: string) => sendEvent(reason, text),
+        };
   return (
     <div>
       <Menu>
@@ -121,14 +169,14 @@ export function StepStatus({
         </MenuPopup>
       </Menu>
       <ReasonDialog
-        key={asking.reason}
+        key={typeof reason === "string" ? reason : reason.event}
         open={asking.open}
         onOpenChange={(open) => setAsking({ ...asking, open })}
-        title={t(reason.title)}
-        placeholder={t(reason.placeholder)}
-        confirmLabel={t(reason.confirmLabel)}
-        isReasonOptional={asking.reason === "cancel"}
-        onConfirm={(text) => act(() => reason.send(view, text), true)}
+        title={asked.title}
+        placeholder={asked.placeholder}
+        confirmLabel={asked.confirmLabel}
+        isReasonOptional={reason === "cancel"}
+        onConfirm={asked.confirm}
       />
     </div>
   );

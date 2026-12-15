@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { AutomationId } from "../models/Automation.ts";
+import { EventName } from "../models/Chart.ts";
 import { ChatId, Report } from "../models/Chat.ts";
 import { PhaseNumber, RunStatus } from "../models/ChatOrigin.ts";
 import { Attachment, AttachmentId } from "../models/Attachment.ts";
@@ -36,12 +37,14 @@ import {
   Slug,
   Step,
   StepDefinition,
+  Steps,
   Ticket,
   Project,
   Workflow,
   WorkflowEdit,
   WorkflowVersion,
 } from "../models/Workflow.ts";
+import { WorkflowEvent } from "../models/WorkflowChart.ts";
 import { Refused as ChatRefused } from "../models/Chat.ts";
 import { AccessDenied } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
@@ -423,6 +426,10 @@ export const StepView = Schema.Struct({
   ),
   canCancelTicket: Schema.Boolean,
   step: Step,
+  /** Whether marking it done completes it; otherwise an event of its own does. */
+  isCompletedByDone: Schema.Boolean,
+  /** The events of the workflow its members may send from it, besides its being done. */
+  events: Schema.Array(Schema.Struct({ event: EventName, ...WorkflowEvent.fields })),
   definition: Schema.Struct(
     Struct.pick(StepDefinition.fields, ["name", "instructions", "providedInputs"]),
   ),
@@ -593,7 +600,7 @@ export const Workflows = RpcGroup.make(
   }),
   /**
    * New tickets of the project start on this version of its workflow, which is frozen from now on;
-   * tickets already started stay on theirs until `moveOpenTickets`. Refused with `stale_draft`
+   * tickets already started stay on theirs. Refused with `stale_draft`
    * when the version was saved after `revision`, and with `step_without_members` until each of its
    * steps has an active member.
    */
@@ -602,25 +609,6 @@ export const Workflows = RpcGroup.make(
       ...project,
       ...versionRead,
     },
-    error: WorkflowErrors,
-  }),
-  /**
-   * Moves the project's open tickets on an older version of its workflow to the adopted one, each
-   * standing on the steps it stands on. A ticket stays on its version when the adopted one lost a
-   * step it entered, puts a step it entered after its own or gives its step sub-steps it never
-   * entered, or while an event of its waits for someone to retry or discard it.
-   */
-  Rpc.make("moveOpenTickets", {
-    payload: project,
-    success: Schema.Struct({
-      moved: Schema.Array(Schema.Struct(Struct.pick(Ticket.fields, ["id", "title"]))),
-      stayed: Schema.Array(
-        Schema.Struct({
-          ...Struct.pick(Ticket.fields, ["id", "title"]),
-          reason: Schema.Literals(["step_removed", "step_reentered", "sub_steps_added", "parked"]),
-        }),
-      ),
-    }),
     error: WorkflowErrors,
   }),
   /** Omitted fields are left unchanged. */
@@ -632,7 +620,6 @@ export const Workflows = RpcGroup.make(
       slug: Schema.optionalKey(Schema.NullOr(Slug)),
       defaultAssignees: Schema.optionalKey(Project.fields.defaultAssignees),
       stepHistoryAccess: Project.fields.stepHistoryAccess,
-      automationTriggers: Project.fields.automationTriggers,
       /** Refused with `last_admin` when it leaves no active admin. */
       adminUserIds: Schema.optionalKey(Project.fields.adminUserIds),
     },
@@ -668,7 +655,7 @@ export const Workflows = RpcGroup.make(
     success: Schema.Struct({
       projectId: StringId,
       name: Schema.String,
-      steps: WorkflowVersion.fields.steps,
+      steps: Steps,
     }),
     error: WorkflowErrors,
   }),
@@ -950,6 +937,20 @@ export const Workflows = RpcGroup.make(
   }),
   Rpc.make("markStepDone", {
     payload: { ...step, ...command },
+    success: Schema.Struct({ nextStepId: Schema.NullOr(StringId) }),
+    error: WorkflowErrors,
+  }),
+  /**
+   * Sends one of the workflow's events from the step, which leads the ticket where its chart says.
+   * Refused with `reason_required` when the event asks why and nobody says.
+   */
+  Rpc.make("sendStepEvent", {
+    payload: {
+      ...step,
+      ...command,
+      event: EventName,
+      reason: Schema.optionalKey(TrimmedNonEmptyString),
+    },
     success: Schema.Struct({ nextStepId: Schema.NullOr(StringId) }),
     error: WorkflowErrors,
   }),

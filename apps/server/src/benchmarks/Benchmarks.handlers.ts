@@ -20,7 +20,7 @@ import {
   type Rubric,
 } from "@t45/contracts/models/Benchmark";
 import { runModel } from "@t45/contracts/models/Provider";
-import { findStep } from "@t45/contracts/models/Workflow";
+import { findStep, stepsOf } from "@t45/contracts/models/Workflow";
 import {
   RUN_REPORTING_CAPABILITY_ID,
   REPORTING_CAPABILITY_ID,
@@ -745,7 +745,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
         Effect.gen(function* () {
           const task = yield* loadTask(taskId, repository.lockTask);
           const latest = (yield* workflows.versions.listForWorkflow(workflowId)).at(-1);
-          const step = latest === undefined ? undefined : findStep(latest.steps, stepId)?.step;
+          const step = latest === undefined ? undefined : findStep(stepsOf(latest), stepId)?.step;
           if (step === undefined) return yield* refuse("This step is unavailable.");
           // The automations the step's chart runs, each with its phases as its program runs them.
           const stepAutomations = yield* Effect.forEach(step.automationIds, (id) =>
@@ -931,7 +931,7 @@ export const layer = Benchmarks.middleware(Authorization).toLayer(
             if (!stepNames.has(key)) {
               const workflow = yield* workflows.get(step.workflowId);
               const latest = (yield* workflows.versions.listForWorkflow(step.workflowId)).at(-1);
-              const found = latest === undefined ? null : findStep(latest.steps, step.stepId);
+              const found = latest === undefined ? null : findStep(stepsOf(latest), step.stepId);
               stepNames.set(
                 key,
                 workflow === null || found === null

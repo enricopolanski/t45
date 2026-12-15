@@ -51,16 +51,19 @@ export function Choice<V extends string>({
   value,
   choices,
   onChange,
+  disabled = false,
 }: {
   readonly label: string;
   readonly value: V;
   readonly choices: Readonly<Record<V, ReactNode>>;
   readonly onChange: (value: V) => void;
+  readonly disabled?: boolean;
 }) {
   const keys = Object.keys(choices).filter((key): key is V => key in choices);
   return (
     <Select
       value={value}
+      disabled={disabled}
       onValueChange={(choice) => {
         const chosen = keys.find((key) => key === choice);
         if (chosen !== undefined) onChange(chosen);

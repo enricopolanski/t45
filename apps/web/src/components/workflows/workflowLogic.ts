@@ -1,12 +1,25 @@
 import type { Message } from "~/i18n/locale";
+import { Chart, transitionsOf } from "@t45/contracts/models/Chart";
 import {
+  applyWorkflowEdits,
+  automationTriggerOf,
   isSameInput,
+  linearWorkflow,
   type StepDefinition,
   type StepDefinitionEncoded,
   type StepInput,
+  Steps,
+  stepsOf,
+  type WorkflowDefinition,
   type WorkflowEdit,
-  WorkflowVersion,
 } from "@t45/contracts/models/Workflow";
+import {
+  findWorkflowProblem,
+  isReservedEvent,
+  viewStates,
+  viewTree,
+  WorkflowEvents,
+} from "@t45/contracts/models/WorkflowChart";
 import { Field } from "@t45/contracts/models/Field";
 import * as Schema from "effect/Schema";
 
@@ -16,7 +29,111 @@ export type DraftField = typeof Field.Encoded;
 export type FieldType = DraftField["type"];
 export type DraftStep = StepDefinitionEncoded;
 
-export const cleanSteps = Schema.decodeSync(WorkflowVersion.fields.steps);
+/** A workflow's version as it's edited: its chart, the events it takes and the views it shows. */
+export interface EditedWorkflow {
+  readonly chart: Chart;
+  readonly events: WorkflowEvents;
+  readonly views: ReadonlyArray<Omit<DraftStep, "subSteps">>;
+}
+
+export const cleanSteps = Schema.decodeSync(Steps);
+const cleanEvents = Schema.decodeSync(WorkflowEvents);
+
+/** The draft's steps, in the order its chart has them and nested as it nests them. */
+export const draftSteps = ({ chart, views }: EditedWorkflow): ReadonlyArray<DraftStep> =>
+  viewTree(chart, views);
+
+const flatViews = (steps: ReadonlyArray<DraftStep>): EditedWorkflow["views"] =>
+  steps.flatMap(({ subSteps, ...view }) => [view, ...flatViews(subSteps)]);
+
+/** The step with nothing but its place, to tell how two lists of steps differ in that. */
+const outline = ({ id, subSteps }: DraftStep): StepDefinition => ({
+  id,
+  name: id,
+  instructions: "",
+  fields: [],
+  inputs: [],
+  providedInputs: [],
+  automationIds: [],
+  subSteps: subSteps.map(outline),
+});
+
+/** The draft with these steps: its chart adds, removes and moves what they do, the rest kept. */
+export const withSteps = (
+  draft: EditedWorkflow,
+  steps: ReadonlyArray<DraftStep>,
+): EditedWorkflow => {
+  const was = draftSteps(draft).map(outline);
+  const { views } = linearWorkflow(was);
+  const edits = editsBetween(was, steps.map(outline));
+  const { chart } = applyWorkflowEdits({ ...draft, views }, edits, []) ?? draft;
+  return { ...draft, chart, views: flatViews(steps) };
+};
+
+/** Why tickets couldn't follow the draft, or null when they can. */
+export const draftProblem = ({ chart, events, views }: EditedWorkflow) =>
+  findWorkflowProblem(
+    chart,
+    events,
+    views.map(({ id }) => id),
+  );
+
+/** The edits that turn the saved version into the draft. */
+export const draftEdits = (
+  saved: WorkflowDefinition,
+  draft: EditedWorkflow,
+): ReadonlyArray<WorkflowEdit> => {
+  const steps = editsBetween(stepsOf(saved), cleanSteps(draftSteps(draft)));
+  const events = cleanEvents(draft.events);
+  const stepped = applyWorkflowEdits(saved, steps, [])?.chart;
+  return [
+    ...steps,
+    ...(JSON.stringify(events) === JSON.stringify(saved.events)
+      ? []
+      : [{ type: "set_events" as const, events }]),
+    ...(JSON.stringify(stepped) === JSON.stringify(draft.chart)
+      ? []
+      : [{ type: "set_chart" as const, chart: draft.chart }]),
+  ];
+};
+
+/** The draft without the events no step of it takes any more. */
+export const withoutUnusedEvents = (draft: EditedWorkflow): EditedWorkflow => {
+  const taken = new Set(
+    viewStates(draft.chart).flatMap(({ state }) => Object.keys(state.on ?? {})),
+  );
+  return {
+    ...draft,
+    events: Object.fromEntries(Object.entries(draft.events).filter(([event]) => taken.has(event))),
+  };
+};
+
+/** An event's name from its label, unlike those the workflow has: "Send back" is SEND_BACK. */
+export const eventName = (label: string, events: WorkflowEvents) => {
+  const words = label
+    .normalize("NFD")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim()
+    .replaceAll(" ", "_")
+    .toUpperCase();
+  const name = /^[A-Z]/.test(words) ? words : `EVENT_${words}`;
+  const isTaken = (candidate: string) =>
+    isReservedEvent(candidate) || events[candidate] !== undefined;
+  let free = name;
+  for (let count = 2; isTaken(free); count += 1) free = `${name}_${count}`;
+  return free;
+};
+
+/** Where a transition leads when that is all it says; undefined when the chart says more. */
+export const plainTarget = (transitions: NonNullable<StepOn[string]>) => {
+  const [transition, ...others] = transitionsOf(transitions);
+  return others.length === 0 &&
+    typeof transition?.target === "string" &&
+    Object.keys(transition).length === 1
+    ? transition.target
+    : undefined;
+};
+type StepOn = NonNullable<Chart["states"][string]["on"]>;
 
 const isSameField = Schema.toEquivalence(Field);
 
@@ -155,6 +272,12 @@ export function editsBetween(
       ...step.automationIds
         .filter((automationId) => !old?.automationIds.includes(automationId))
         .map((automationId) => ({ type: "attach_automation" as const, stepId, automationId })),
+      ...step.automationIds.flatMap((automationId) => {
+        const trigger = automationTriggerOf(step, automationId);
+        return trigger === automationTriggerOf(old ?? {}, automationId)
+          ? []
+          : [{ type: "set_automation_trigger" as const, stepId, automationId, trigger }];
+      }),
       ...ofSteps(stepId, old?.subSteps ?? [], step.subSteps),
     ];
   };

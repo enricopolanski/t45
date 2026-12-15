@@ -7,7 +7,7 @@ import { automationProgram } from "./AutomationProgram.ts";
 import type { ProgramProtocol } from "./Program.ts";
 import { SCRIPT_PROTOCOL } from "./StepCalculator.ts";
 import { checkValue, findDialectProblems } from "./ValueSchema.ts";
-import type { StepDefinition } from "./Workflow.ts";
+import { linearWorkflow, type StepDefinition } from "./Workflow.ts";
 import { workflowProgram } from "./WorkflowProgram.ts";
 
 describe("a schema defined in T45's dialect", () => {
@@ -83,12 +83,14 @@ describe("the protocols T45 writes for its own programs", () => {
       },
       () => 1,
     ).protocol,
-    workflow: workflowProgram([
-      step("intake-01", [step("check-01", [])], {
-        calculator: { id: "script-1", version: 0, kind: "script", inputs: {}, outputs: {} },
-      }),
-      step("approve-01", []),
-    ]).protocol,
+    workflow: workflowProgram(
+      linearWorkflow([
+        step("intake-01", [step("check-01", [])], {
+          calculator: { id: "script-1", version: 0, kind: "script", inputs: {}, outputs: {} },
+        }),
+        step("approve-01", []),
+      ]),
+    ).protocol,
     script: SCRIPT_PROTOCOL,
   };
 

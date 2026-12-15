@@ -1,12 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
-import {
-  Ticket,
-  WorkflowVersion,
-  lastAdminRefusal,
-  stepCompletionRefusal,
-} from "./models/Workflow.ts";
+import { Ticket, Steps, lastAdminRefusal, stepCompletionRefusal } from "./models/Workflow.ts";
 
 const at = "2026-10-26T12:00:00.000Z";
 
@@ -30,7 +25,7 @@ const rawTicket = {
   createdAt: at,
 };
 const decodeTicket = Schema.decodeUnknownSync(Schema.toCodecJson(Ticket));
-const decodeSteps = Schema.decodeUnknownSync(WorkflowVersion.fields.steps);
+const decodeSteps = Schema.decodeUnknownSync(Steps);
 const definition = {
   id: "def001",
   name: "Review",

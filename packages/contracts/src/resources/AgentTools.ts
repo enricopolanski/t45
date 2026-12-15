@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { Workflow, WorkflowVersion } from "../models/Workflow.ts";
+import { Steps, Workflow } from "../models/Workflow.ts";
 
 /**
  * The workflow draft tool's identity in OpenCode messages. The chat shows its result for the member to save.
@@ -23,6 +23,6 @@ export const STEP_COMPLETION_CAPABILITY_ID = "step-completion";
 
 export const WorkflowDraft = Schema.Struct({
   name: Workflow.fields.name,
-  steps: WorkflowVersion.fields.steps,
+  steps: Steps,
 });
 export type WorkflowDraft = typeof WorkflowDraft.Type;

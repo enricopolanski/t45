@@ -1,7 +1,7 @@
 import * as UserRepository from "../org/UserRepository.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { WorkflowVersion } from "@t45/contracts/models/Workflow";
+import { linearWorkflow, StepDefinition } from "@t45/contracts/models/Workflow";
 import { generateId } from "@t45/contracts/models/primitives";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -36,7 +36,7 @@ export const layer = Layer.mergeAll(
 );
 
 const at = DateTime.makeUnsafe("2026-10-23T09:00:00.000Z");
-const steps = Schema.decodeSync(WorkflowVersion.fields.steps)([
+const steps = Schema.decodeSync(Schema.Array(StepDefinition))([
   { id: "collect", name: "Collect", instructions: "", fields: [], subSteps: [] },
 ]);
 
@@ -61,7 +61,7 @@ export const seedStep = (ticketId: string, assignee: string) =>
       number: 1,
       revision: 0,
       isFrozen: true,
-      steps,
+      ...linearWorkflow(steps),
     });
     const projects = yield* ProjectRepository.ProjectRepository;
     yield* projects.insert({

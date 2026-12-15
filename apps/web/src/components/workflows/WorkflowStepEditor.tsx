@@ -4,7 +4,7 @@ import { getScriptOutputFields, type CalculatorLabels } from "@t45/contracts/mod
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
 import type { DraftField, DraftStep, inputSourcesFor } from "./workflowLogic";
 import { XIcon } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 
 import { useApiQuery } from "../../state/rpc";
 import { collectionListQuery } from "../collections/collectionQueries";
@@ -153,6 +153,7 @@ export function WorkflowStepEditor({
   calculators,
   precedingStepId,
   position,
+  routing,
   onChange,
   onOpenSubStep,
   disabled,
@@ -166,6 +167,8 @@ export function WorkflowStepEditor({
   readonly precedingStepId?: string | undefined;
   /** Its place among the workflow's steps, with moving and removing it; null for a sub-step. */
   readonly position: Placement | null;
+  /** How a ticket comes to the step and goes on from it, edited in the workflow's chart. */
+  readonly routing: ReactNode;
   readonly onChange: (step: DraftStep) => void;
   readonly onOpenSubStep: (key: string) => void;
   readonly disabled: boolean;
@@ -506,9 +509,9 @@ export function WorkflowStepEditor({
               </p>
             </div>
             <StepAutomationsEditor
-              automationIds={step.automationIds ?? []}
+              step={step}
               disabled={disabled}
-              onChange={(automationIds) => onChange({ ...step, automationIds })}
+              onChange={(automations) => onChange({ ...step, ...automations })}
             />
             <label className="mt-1 flex w-fit items-center gap-2 text-sm">
               <Switch
@@ -525,6 +528,8 @@ export function WorkflowStepEditor({
               )}
             </p>
           </div>
+          <hr />
+          {routing}
           <hr />
           <div className="flex flex-col gap-2">
             <div className="flex flex-col gap-0.5">

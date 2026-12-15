@@ -69,8 +69,10 @@ import { attachStepFile, FieldInputs, type FileEntry, StepFields, uploadFile } f
 import { ConfirmedRecord, ReadOnlyStepFieldCard } from "./StepInputs";
 import { StepStatus } from "./StepStatus";
 import { StepSubSteps } from "./StepSubSteps";
+import { useWorkDirectory } from "./useWorkDirectory";
 import { WorkFrame } from "./WorkFrame";
 import {
+  actorName,
   AUTOMATION_SKIP_REASONS,
   summarizeHistory,
   missingFields,
@@ -78,6 +80,7 @@ import {
   runTitle,
   type StepAct,
   type StepActions,
+  type StepMove,
   stepActions,
   stepNameParts,
 } from "./workLogic";
@@ -257,26 +260,22 @@ export function StepPage({
   const missing = triedDone ? empty : [];
   const unfinished = triedDone ? incomplete : [];
   const unconfirmed = triedDone ? pendingReviews : [];
-  const complete = () => {
-    void act(async () => {
-      const { nextStepId } = await api("workflows.markStepDone", {
-        ...step,
-        commandId: randomUUID(),
-      });
+  const moveOn: StepMove = (send, { isLeaving = false, isQuiet } = {}) =>
+    act(async () => {
+      const { nextStepId } = await send();
       if (nextStepId) await navigate({ to: "/my-work/$stepId", params: { stepId: nextStepId } });
-      else if (view.parents.length === 0) await navigate({ to: "/my-work" });
-    });
-  };
-  const markDone = () => {
+      else if (isLeaving || view.parents.length === 0) await navigate({ to: "/my-work" });
+    }, isQuiet);
+  /** Whether the step can be completed; when it can't, the page shows what's missing. */
+  const checkComplete = () => {
     setTriedDone(true);
     setError(null);
     // What's missing shows, and is filled in, on the Data tab.
     setPickedTab("data");
-    if (empty.length === 0 && incomplete.length === 0 && pendingReviews.length === 0) {
-      if (view.calculatedReview && !view.calculatedReview.result?.isApproved) {
-        setError(t("Approve the current results before completing this step."));
-      } else complete();
-    }
+    if (empty.length > 0 || incomplete.length > 0 || pendingReviews.length > 0) return false;
+    if (!view.calculatedReview || view.calculatedReview.result?.isApproved) return true;
+    setError(t("Approve the current results before completing this step."));
+    return false;
   };
   const saveField = (fieldKey: string, value: FieldValue) =>
     void act(() =>
@@ -534,6 +533,7 @@ export function StepPage({
                 )}
               </p>
             ) : null}
+            <ArrivalNotice view={view} />
             {error && <ErrorText text={error} />}
             <TabsPanel value="progress">
               <StepProgress view={view} />
@@ -565,7 +565,14 @@ export function StepPage({
         </div>
         <div className={cn("flex flex-col gap-3", isChatOpen && "hidden")}>
           {status?.(view) ?? (
-            <StepStatus view={view} actions={actions} busy={busy} act={act} onMarkDone={markDone} />
+            <StepStatus
+              view={view}
+              actions={actions}
+              busy={busy}
+              act={act}
+              moveOn={moveOn}
+              checkComplete={checkComplete}
+            />
           )}
           {hasInstructions ? (
             <Tabs defaultValue="overview">
@@ -641,7 +648,7 @@ function StepNotice({
 }: {
   readonly text: string;
   readonly detail?: ReactNode;
-  readonly action: ReactNode;
+  readonly action?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info/24 bg-info/6 px-4 py-3 text-sm">
@@ -654,6 +661,20 @@ function StepNotice({
       </div>
       {action}
     </div>
+  );
+}
+
+/** Why the ticket came to this step, when whoever sent it here said so. */
+function ArrivalNotice({ view }: { readonly view: StepView }) {
+  const t = useTranslation();
+  const directory = useWorkDirectory();
+  const { arrival } = view.step;
+  if (arrival === undefined || arrival.reason === null) return null;
+  return (
+    <StepNotice
+      text={t("{0} by {1}", arrival.label, actorName(directory, arrival.actorId))}
+      detail={<span className="whitespace-pre-wrap">{arrival.reason}</span>}
+    />
   );
 }
 

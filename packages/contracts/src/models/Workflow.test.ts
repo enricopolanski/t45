@@ -22,7 +22,12 @@ import {
   isLayoutChangeOnly,
   mentions,
   setLayouts,
-  completeTicketStep,
+  definitionProblem,
+  endVisits,
+  linearWorkflow,
+  latestVisit,
+  stepsOf,
+  type View,
   currentStep,
   hasValidInputs,
   intersectTicketAccess,
@@ -92,7 +97,7 @@ const versionOf = (steps: ReadonlyArray<StepDefinition>): WorkflowVersion => ({
   number: 1,
   revision: 0,
   isFrozen: true,
-  steps,
+  ...linearWorkflow(steps),
 });
 
 const root = definition("root001");
@@ -453,31 +458,40 @@ describe("ticket progression", () => {
       parentStepId: step.id,
     };
     const withChild = putTicketStep(ticket, child);
-    const completedChild = completeTicketStep(withChild, [root], child, at);
-    assert.equal(currentStep(completedChild.ticket)?.id, step.id);
-    assert.equal(completedChild.ticket.status.type, "open");
-    assert.equal(completedChild.next, null);
-    const completedRoot = completeTicketStep(completedChild.ticket, [root], step, at);
-    assert.equal(completedRoot.ticket.status.type, "done");
-    assert.equal(currentStep(completedRoot.ticket), null);
+    const completedChild = endVisits(withChild, [childDefinition.id], false, at);
+    assert.equal(currentStep(completedChild)?.id, step.id);
+    assert.equal(completedChild.status.type, "open");
+    const completedRoot = endVisits(completedChild, [root.id], true, at);
+    assert.equal(completedRoot.status.type, "done");
+    assert.equal(currentStep(completedRoot), null);
   });
 
-  it("completing a root leaves the ticket open for the next root", () => {
-    const next = definition("next001");
-    const result = completeTicketStep(ticket, [root, next], step, at);
-    assert.equal(result.ticket.status.type, "open");
-    assert.equal(result.ticket.steps[0]?.status.type, "completed");
-    assert.equal(result.next?.id, next.id);
-    const entered = { ...step, id: "nextstep01", stepDefinitionId: next.id };
-    assert.equal(currentStep(putTicketStep(result.ticket, entered)), entered);
+  it("entering a step again makes a new visit, which what follows reads", () => {
+    const left = endVisits(ticket, [root.id], false, at);
+    const again = { ...step, id: "againstep01", values: { title: "Second draft" } };
+    const ticketAgain = putTicketStep(left, again);
+    assert.equal(currentStep(ticketAgain), again);
+    assert.equal(latestVisit(ticketAgain, root.id), again);
+    assert.equal(ticketAgain.steps[0]?.status.type, "completed");
+    // Leaving it again ends the new visit alone.
+    const at2 = DateTime.makeUnsafe("2026-12-03T10:00:00.000Z");
+    const ended = endVisits(ticketAgain, [root.id], false, at2);
+    assert.deepEqual(
+      ended.steps.map(({ status }) => status.at),
+      [at, at2],
+    );
   });
 });
 
 describe("editing a version's steps", () => {
   const child = definition("child01");
   const steps = [definition("first01", [child]), definition("second01")];
-  const apply = (edits: ReadonlyArray<WorkflowEdit>, used = stepIds(steps)) =>
-    applyWorkflowEdits(steps, edits, used);
+  const apply = (edits: ReadonlyArray<WorkflowEdit>, used = stepIds(steps)) => {
+    const edited = applyWorkflowEdits(linearWorkflow(steps), edits, used);
+    if (edited === null) return null;
+    assert.isNull(definitionProblem(edited));
+    return stepsOf(edited);
+  };
 
   it("renames and moves a step under the id it had", () => {
     const edited = apply([
@@ -553,19 +567,17 @@ describe("editing a version's steps", () => {
 });
 
 describe("starting a step's automations", () => {
-  it("runs one on demand unless the project starts it on that step's entry", () => {
+  it("runs one on demand unless the step says what starts it", () => {
     const automationId = AutomationId.make("automation01");
-    const starting = {
-      ...project,
-      automationTriggers: [{ stepId: root.id, automationId, trigger: "step_entry" as const }],
-    };
-    assert.equal(automationTriggerOf(project, root.id, automationId), "on_demand");
-    assert.equal(automationTriggerOf(starting, root.id, automationId), "step_entry");
-    assert.equal(automationTriggerOf(starting, "next001", automationId), "on_demand");
-    assert.equal(
-      automationTriggerOf(starting, root.id, AutomationId.make("automation02")),
-      "on_demand",
-    );
+    const edits: ReadonlyArray<WorkflowEdit> = [
+      { type: "attach_automation", stepId: root.id, automationId },
+      { type: "set_automation_trigger", stepId: root.id, automationId, trigger: "step_entry" },
+    ];
+    const [starting] = applyWorkflowEdits(linearWorkflow([root]), edits, [])!.views;
+    assert.equal(automationTriggerOf(root, automationId), "on_demand");
+    assert.equal(automationTriggerOf(starting!, automationId), "step_entry");
+    assert.equal(automationTriggerOf(starting!, "automation02"), "on_demand");
+    assert.isNull(applyWorkflowEdits(linearWorkflow([root]), edits.slice(1), []));
   });
 });
 
@@ -580,11 +592,14 @@ describe("laying out a group", () => {
       ...(layout && { layout }),
     }) as Field;
   const stepsWith = (field: Field, extra: Partial<StepDefinition> = {}) =>
-    decodeStepDefinitions([
-      definition("first01", [definition("child01", [], { fields: [field], ...extra })]),
-    ]);
-  const layoutOf = (steps: ReadonlyArray<StepDefinition>) => {
-    const field = steps[0]!.subSteps[0]!.fields[0]!;
+    linearWorkflow(
+      decodeStepDefinitions([
+        definition("first01", [definition("child01", [], { fields: [field], ...extra })]),
+      ]),
+    );
+  const childOf = (views: ReadonlyArray<View>) => views.find(({ id }) => id === "child01")!;
+  const layoutOf = (views: ReadonlyArray<View>) => {
+    const field = childOf(views).fields[0]!;
     return field.type === "group" ? field.layout : null;
   };
   const sorted = { table: { sortBy: [{ field: "name01", direction: "asc" as const }] } };
@@ -594,12 +609,14 @@ describe("laying out a group", () => {
     const edited = stepsWith(group(sorted));
     assert.isTrue(isLayoutChangeOnly(saved, edited));
     assert.isFalse(isLayoutChangeOnly(saved, stepsWith(group(sorted), { name: "Renamed" })));
-    const layouts = changedLayouts(saved, edited);
+    const layouts = changedLayouts(saved.views, edited.views);
     assert.deepEqual([...layouts.keys()], ["child01/group01"]);
-    const older = setLayouts(stepsWith(group(), { instructions: "Older" }), layouts);
+    const older = setLayouts(stepsWith(group(), { instructions: "Older" }).views, layouts);
     assert.deepEqual(layoutOf(older), sorted);
-    assert.equal(older[0]!.subSteps[0]!.instructions, "Older");
-    assert.isUndefined(layoutOf(setLayouts(edited, changedLayouts(edited, saved))));
+    assert.equal(childOf(older).instructions, "Older");
+    assert.isUndefined(
+      layoutOf(setLayouts(edited.views, changedLayouts(edited.views, saved.views))),
+    );
   });
 });
 

@@ -18,7 +18,9 @@ const encodeRow = Schema.encodeEffect(Row);
 const VersionRow = Schema.Struct({
   ...WorkflowVersion.fields,
   isFrozen: Schema.BooleanFromBit,
-  steps: Schema.fromJsonString(WorkflowVersion.fields.steps),
+  chart: Schema.fromJsonString(WorkflowVersion.fields.chart),
+  events: Schema.fromJsonString(WorkflowVersion.fields.events),
+  views: Schema.fromJsonString(WorkflowVersion.fields.views),
 });
 const decodeVersions = Schema.decodeUnknownEffect(Schema.Array(VersionRow));
 const encodeVersion = Schema.encodeEffect(VersionRow);
@@ -26,7 +28,7 @@ const encodeVersion = Schema.encodeEffect(VersionRow);
 const COLUMNS = `id, name, creator_user_id AS "creatorUserId", editor_user_ids AS "editorUserIds",
   is_archived AS "isArchived"`;
 const VERSION_COLUMNS = `id, workflow_id AS "workflowId", number, revision,
-  is_frozen AS "isFrozen", steps`;
+  is_frozen AS "isFrozen", chart, events, views`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -53,8 +55,8 @@ const make = Effect.gen(function* () {
         sql`EXISTS (SELECT 1 FROM workflow_versions v
           WHERE v.workflow_id = workflows.id
             AND jsonb_path_exists(
-              v.steps::jsonb,
-              '$.**.automationIds[*] ? (@ == $id)',
+              v.views::jsonb,
+              '$[*].automationIds[*] ? (@ == $id)',
               jsonb_build_object('id', ${automationId}::text)
             ))`,
       ),
@@ -90,17 +92,18 @@ const make = Effect.gen(function* () {
             }),
           ),
         ),
-      /** Inserts the version, or replaces the steps, revision and frozen state of the one with its id. */
+      /** Inserts the version, or replaces the chart, views, revision and frozen state of the one with its id. */
       save: (version: WorkflowVersion) =>
         Effect.gen(function* () {
           frozenVersions.delete(version.id);
           const row = yield* encodeVersion(version);
           yield* sql`INSERT INTO workflow_versions (id, workflow_id, number, revision, is_frozen,
-                steps)
+                chart, events, views)
               VALUES (${row.id}, ${row.workflowId}, ${row.number}, ${row.revision},
-                ${row.isFrozen}, ${row.steps})
+                ${row.isFrozen}, ${row.chart}, ${row.events}, ${row.views})
               ON CONFLICT (id) DO UPDATE SET revision = excluded.revision,
-                is_frozen = excluded.is_frozen, steps = excluded.steps`;
+                is_frozen = excluded.is_frozen, chart = excluded.chart,
+                events = excluded.events, views = excluded.views`;
           yield* sql.afterCommit(
             Effect.sync(() => {
               frozenVersions.delete(version.id);

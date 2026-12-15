@@ -225,12 +225,6 @@ const make = Effect.gen(function* () {
             WHERE id = ${row.id}`;
         yield* publishChange(ticket.id);
       }).pipe(Effect.orDie),
-    /** Puts a ticket on another version of its workflow, as its execution moves there. */
-    moveToVersion: (id: string, workflowVersionId: string) =>
-      Effect.gen(function* () {
-        yield* sql`UPDATE tickets SET workflow_version_id = ${workflowVersionId} WHERE id = ${id}`;
-        yield* publishChange(id);
-      }).pipe(Effect.orDie),
     comments: (stepId: string) =>
       sql<Record<string, unknown>>`SELECT id, author_id AS "author", body, translations,
             created_at AS "createdAt", step_id AS "stepId"
@@ -252,7 +246,7 @@ const make = Effect.gen(function* () {
       sql<{ readonly count: number }>`SELECT COUNT(*)::int AS count FROM tickets t
           JOIN workflow_versions v ON v.id = t.workflow_version_id
         WHERE jsonb_path_exists(
-            v.steps::jsonb,
+            v.views::jsonb,
             '$.** ? (@.type == "records" && @.collectionId == $cid)',
             jsonb_build_object('cid', ${collectionId}::text)
           )
@@ -368,7 +362,7 @@ const make = Effect.gen(function* () {
         sql<{ id: string; projectId: string }>`SELECT t.id, t.project_id AS "projectId"
           FROM tickets t JOIN workflow_versions v ON v.id = t.workflow_version_id
           WHERE ${sql.literal(IS_OPEN)} AND EXISTS (SELECT 1
-            FROM jsonb_array_elements(v.steps::jsonb) AS s
+            FROM jsonb_array_elements(v.views::jsonb) AS s
             JOIN automations a ON a.id = (s -> 'calculator' ->> 'id')
             WHERE a.agent_id = ${agentId})`.pipe(Effect.orDie),
     },

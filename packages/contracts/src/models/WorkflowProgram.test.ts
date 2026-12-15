@@ -1,20 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { type AnyMachineSnapshot, createActor, initialTransition, transition } from "xstate";
 
 import { AutomationId } from "./Automation.ts";
 import { Chart, compile, findProblems, snapshotAt } from "./Chart.ts";
 import { checkProtocolEvent, ProgramProtocol } from "./Program.ts";
-import type { StepDefinition, Ticket } from "./Workflow.ts";
+import { linearWorkflow, type StepDefinition, type Ticket } from "./Workflow.ts";
 import {
   CALCULATE,
   CLOSED,
   REVIEWS,
   runSlotOf,
   START_RUN,
-  ticketStateIn,
   ticketStateOf,
   WORKFLOW_EFFECTS,
   workflowProgram,
@@ -40,7 +38,7 @@ const intake = definition("intake-01", [checker], ["automation-1"]);
 const approval = definition("approve-01");
 const steps = [intake, approval];
 const host = { effects: WORKFLOW_EFFECTS };
-const { protocol, implementation } = workflowProgram(steps);
+const { protocol, implementation } = workflowProgram(linearWorkflow(steps));
 const { chart } = implementation;
 const machine = compile(chart, host);
 const decodeChart = Schema.decodeUnknownSync(Chart);
@@ -97,11 +95,10 @@ describe("a workflow version published as a program", () => {
   });
 
   it("depends on the steps' structure alone, not on what they show", () => {
-    const renamed = workflowProgram([
-      { ...intake, name: "Renamed", instructions: "New." },
-      approval,
-    ]);
-    assert.deepStrictEqual(renamed, workflowProgram(steps));
+    const renamed = workflowProgram(
+      linearWorkflow([{ ...intake, name: "Renamed", instructions: "New." }, approval]),
+    );
+    assert.deepStrictEqual(renamed, workflowProgram(linearWorkflow(steps)));
   });
 
   it("opens the ticket and enters the first step with its sub-steps, parent first", () => {
@@ -110,8 +107,8 @@ describe("a workflow version published as a program", () => {
       effects(opened).map(({ name, params }) => [name, params]),
       [
         ["open", null],
-        ["enter", { step: intake.id }],
-        ["enter", { step: checker.id }],
+        ["enter", { step: intake.id, event: "xstate.init", from: null, reason: null }],
+        ["enter", { step: checker.id, event: "xstate.init", from: null, reason: null }],
       ],
     );
     assert.deepStrictEqual(opened[0].value, {
@@ -139,7 +136,7 @@ describe("a workflow version published as a program", () => {
   });
 
   it("keys states and slots by the steps' ids, so reordering steps keeps them", () => {
-    const reordered = workflowProgram([approval, intake]).implementation.chart;
+    const reordered = workflowProgram(linearWorkflow([approval, intake])).implementation.chart;
     assert.strictEqual(reordered.initial, "s_approve-01");
     assert.sameMembers(Object.keys(reordered.states), Object.keys(chart.states));
     assert.deepStrictEqual(
@@ -278,7 +275,7 @@ describe("a workflow version published as a program", () => {
         },
       ],
     };
-    const value = ticketStateOf(steps, ticket)!;
+    const value = ticketStateOf(linearWorkflow(steps), ticket)!;
     assert.deepStrictEqual(value, {
       "s_intake-01": { status: "blocked", "s_check-01": "completed" },
     });
@@ -288,7 +285,7 @@ describe("a workflow version published as a program", () => {
     const unblocked = send(snapshot, "UNBLOCK", { step: intake.id })!;
     const done = send(unblocked[0], "DONE", { step: intake.id, keep: null })!;
     assert.deepStrictEqual(done[0].value, { "s_approve-01": { status: "working" } });
-    assert.isNull(ticketStateOf(steps, { ...ticket, status: { type: "done" } }));
+    assert.isNull(ticketStateOf(linearWorkflow(steps), { ...ticket, status: { type: "done" } }));
   });
 
   it("calculates a top step again whenever the host finds new inputs, keeping where it stands", () => {
@@ -296,7 +293,10 @@ describe("a workflow version published as a program", () => {
       ...definition("quote-01", [definition("price-01")]),
       calculator: { id: "script-1", version: 0, kind: "script", inputs: {}, outputs: {} },
     };
-    const calculating = compile(workflowProgram([calculated]).implementation.chart, host);
+    const calculating = compile(
+      workflowProgram(linearWorkflow([calculated])).implementation.chart,
+      host,
+    );
     const at = (snapshot: AnyMachineSnapshot, type: string, payload: unknown, output?: unknown) => {
       const restored = createActor(calculating, {
         snapshot: JSON.parse(JSON.stringify(calculating.getPersistedSnapshot(snapshot))),
@@ -339,66 +339,5 @@ describe("a workflow version published as a program", () => {
     ]);
     assert.isNull(at(done[0], CALCULATE, calculate("r2")));
     assert.isNotNull(at(done[0], CALCULATE, calculate("r3")));
-  });
-
-  it("moves an open ticket to another version by its steps' ids, or says why it stays", () => {
-    const at = DateTime.makeUnsafe("2026-12-01T10:00:00.000Z");
-    const entered = (
-      id: string,
-      step: StepDefinition,
-      parentStepId: string | null,
-      type: "working" | "completed",
-    ) => ({
-      id,
-      stepDefinitionId: step.id,
-      parentStepId,
-      status: { type, at },
-      assignee: null,
-      values: {},
-    });
-    const ticket: Pick<Ticket, "status" | "steps"> = {
-      status: { type: "open" },
-      steps: [
-        entered("i1", intake, null, "completed"),
-        entered("i2", checker, "i1", "completed"),
-        entered("i3", approval, null, "working"),
-      ],
-    };
-    // Steps added before and after it, and a calculator on it, leave it on its step.
-    const review = definition("review-01");
-    const calculated: StepDefinition = {
-      ...approval,
-      calculator: { id: "script-1", version: 0, kind: "script", inputs: {}, outputs: {} },
-    };
-    const next = [review, intake, calculated, definition("ship-01")];
-    const moved = ticketStateIn(next, ticket);
-    assert.deepStrictEqual(
-      moved,
-      Result.succeed({ "s_approve-01": { status: "working", calculation: "idle" } }),
-    );
-    const { chart: nextChart } = workflowProgram(next).implementation;
-    const nextMachine = compile(nextChart, host);
-    const placed = createActor(nextMachine, {
-      snapshot: JSON.parse(
-        JSON.stringify(snapshotAt(nextMachine, nextChart, Result.getOrThrow(moved), input)),
-      ),
-    }).getSnapshot() as AnyMachineSnapshot;
-    const [done] = transition(nextMachine, placed, {
-      type: "DONE",
-      payload: { step: approval.id, keep: null },
-    }) as Step;
-    assert.deepStrictEqual(done.value, { "s_ship-01": { status: "working" } });
-    // A version without a step the ticket entered, one that puts a step it went through after its
-    // own, or one with sub-steps it never entered, keeps it.
-    assert.deepStrictEqual(ticketStateIn([checker, approval], ticket), Result.fail("step_removed"));
-    assert.deepStrictEqual(ticketStateIn([intake], ticket), Result.fail("step_removed"));
-    assert.deepStrictEqual(
-      ticketStateIn([approval, intake], ticket),
-      Result.fail("step_reentered"),
-    );
-    assert.deepStrictEqual(
-      ticketStateIn([intake, definition(approval.id, [review])], ticket),
-      Result.fail("sub_steps_added"),
-    );
   });
 });

@@ -30,7 +30,7 @@ import {
   REPORTING_CAPABILITY_ID,
   RUN_REPORTING_CAPABILITY_ID,
 } from "@t45/contracts/resources/AgentTools";
-import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
+import { findStep, stepInTicket, stepsOf } from "@t45/contracts/models/Workflow";
 import { isKeyRefusal, runModel } from "@t45/contracts/models/Provider";
 import {
   ExecutionFailed,
@@ -414,7 +414,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
     const version =
       ticket === null ? null : yield* workflows.versions.get(ticket.workflowVersionId);
     const definition =
-      step === null || version === null ? null : findStep(version.steps, step.stepDefinitionId);
+      step === null || version === null ? null : findStep(stepsOf(version), step.stepDefinitionId);
     if (ticket === null || definition === null) return `Work titled "${titleOf(chat)}".`;
     return [
       `Item: ${ticket.title}`,

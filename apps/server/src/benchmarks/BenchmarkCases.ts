@@ -34,6 +34,7 @@ import {
 import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
 import {
   findStep,
+  stepsOf,
   type Step,
   stepInTicket,
   type Ticket,
@@ -163,13 +164,13 @@ export const loadStepContext = Effect.fnUntraced(function* (
   if (project === null || version === null || step === null)
     return yield* refuse("This run's workflow step is unavailable.");
   const workflow = yield* workflows.get(project.workflowId);
-  const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+  const definition = findStep(stepsOf(version), step.stepDefinitionId)?.step;
   if (workflow === null || definition === undefined)
     return yield* refuse("This run's workflow definition is unavailable.");
   if (!(yield* listReachedStepIds([stepId])).has(stepId))
     // Named as the workflow step people join, whose members are its sub-steps' too.
     return yield* refuse(
-      `You don't see the step "${findStep(version.steps, topLevelStep(ticket, step).stepDefinitionId)!.step.name}" of project "${project.name}", where this run worked. While its ticket is on that step, join the step to see it. After the ticket moves on, it shows only to members of the step the ticket is on, when the project's history access lets that step consult it; once the ticket is closed, also to anyone who is a member of all the workflow's steps. An agent must be such a member too, in a chat held in that project.`,
+      `You don't see the step "${findStep(stepsOf(version), topLevelStep(ticket, step).stepDefinitionId)!.step.name}" of project "${project.name}", where this run worked. While its ticket is on that step, join the step to see it. After the ticket moves on, it shows only to members of the step the ticket is on, when the project's history access lets that step consult it; once the ticket is closed, also to anyone who is a member of all the workflow's steps. An agent must be such a member too, in a chat held in that project.`,
     );
   const snapshot =
     step.status.type === "completed" ? yield* tickets.completedSteps.get(stepId) : null;
@@ -269,7 +270,7 @@ const savedStep = (example: BenchmarkCase) => {
   if (workflow === undefined) return undefined;
   const step = stepInTicket(workflow.ticket, workflow.stepId);
   const definition =
-    step === null ? undefined : findStep(workflow.version.steps, step.stepDefinitionId)?.step;
+    step === null ? undefined : findStep(stepsOf(workflow.version), step.stepDefinitionId)?.step;
   return step === null || definition === undefined
     ? undefined
     : { ticket: workflow.ticket, step, definition };

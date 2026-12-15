@@ -46,7 +46,7 @@ export const ChartKey = Schema.String.check(
   isOwnName,
 );
 /** Event names; `xstate.` events belong to the engine and cannot be authored. */
-const EventName = Schema.String.check(
+export const EventName = Schema.String.check(
   Schema.isPattern(/^[A-Za-z][A-Za-z0-9_.:-]*$/u),
   isOwnName,
   Schema.makeFilter((name: string) => !name.startsWith("xstate."), {
@@ -204,6 +204,9 @@ const Invoke = Schema.Struct({
 export type Invoke = typeof Invoke.Type;
 type Spawn = Extract<Action, { type: "spawn" }>;
 
+/** What a state does on each event. */
+const StateEvents = Schema.Record(EventName, TransitionsSchema);
+
 export interface State {
   readonly type?: "parallel" | "final" | "history";
   readonly history?: "shallow" | "deep";
@@ -238,7 +241,7 @@ export const State: Schema.Codec<State> = Schema.Struct({
   view: Schema.optionalKey(Schema.String),
   entry: Schema.optionalKey(Schema.Array(ActionSchema)),
   exit: Schema.optionalKey(Schema.Array(ActionSchema)),
-  on: Schema.optionalKey(Schema.Record(EventName, TransitionsSchema)),
+  on: Schema.optionalKey(StateEvents),
   always: Schema.optionalKey(TransitionsSchema),
   after: Schema.optionalKey(
     Schema.Record(Schema.String.check(Schema.isPattern(/^\d+$/u)), TransitionsSchema),
@@ -255,7 +258,7 @@ export const Chart = Schema.Struct({
   /** Run when an execution starts and when it ends: children spawned here live as long as it does. */
   entry: Schema.optionalKey(Schema.Array(ActionSchema)),
   exit: Schema.optionalKey(Schema.Array(ActionSchema)),
-  on: Schema.optionalKey(Schema.Record(EventName, TransitionsSchema)),
+  on: Schema.optionalKey(StateEvents),
   /** The data an execution starts with, besides its input. */
   data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
   /** Read when the chart reaches a top-level final state. */
@@ -362,7 +365,7 @@ const nodesOf = (chart: Chart): ReadonlyArray<Node> => {
 };
 
 /** The state at a path; undefined for the root and for a path the chart doesn't have. */
-const stateAt = (chart: Chart, path: ReadonlyArray<string>) => {
+export const stateAt = (chart: Pick<Chart, "states">, path: ReadonlyArray<string>) => {
   let states: State["states"] = chart.states;
   let state: State | undefined;
   for (const key of path) {
@@ -372,8 +375,9 @@ const stateAt = (chart: Chart, path: ReadonlyArray<string>) => {
   return state;
 };
 
-const resolveRef = (
-  chart: Chart,
+/** The state a reference in the state at `from` names, by its path; null when there is none. */
+export const resolveRef = (
+  chart: Pick<Chart, "states">,
   from: ReadonlyArray<string>,
   ref: string,
 ): ReadonlyArray<string> | null => {
@@ -387,13 +391,13 @@ const resolveRef = (
 const isTransitionList = (transitions: Transitions): transitions is ReadonlyArray<Transition> =>
   Array.isArray(transitions);
 
-const transitionsOf = (transitions: Transitions | undefined): ReadonlyArray<Transition> =>
+export const transitionsOf = (transitions: Transitions | undefined): ReadonlyArray<Transition> =>
   transitions === undefined ? [] : isTransitionList(transitions) ? transitions : [transitions];
 
 const actionsOfTransitions = (transitions: Transitions | undefined) =>
   transitionsOf(transitions).flatMap((transition) => transition.actions ?? []);
 
-const targetsOf = (transition: Transition): ReadonlyArray<string> =>
+export const targetsOf = (transition: Transition): ReadonlyArray<string> =>
   transition.target === undefined
     ? []
     : typeof transition.target === "string"

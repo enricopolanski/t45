@@ -84,6 +84,7 @@ const AGENT_OPERATIONS: ReadonlyMap<string, Operation> = new Map([
   ["workflows.getStepScripts", granted(stepScripts.id)],
   ["workflows.editStepScript", granted(stepScripts.id)],
   ["workflows.markStepDone", granted(STEP_COMPLETION_CAPABILITY_ID)],
+  ["workflows.sendStepEvent", granted(STEP_COMPLETION_CAPABILITY_ID)],
   ["collections.list", granted(...collections)],
   ["collections.getRecord", granted(...collections)],
   ["collections.searchRecords", granted(...collections)],

@@ -256,14 +256,6 @@ export const it = {
   "{0} steps": "{0} passaggi",
   "{0} sub-step": "{0} sottopassaggio",
   "{0} sub-steps": "{0} sottopassaggi",
-  "{0} stays on its version: the adopted one no longer has a step it went through.":
-    "{0} mantiene la sua versione: in quella adottata manca un passaggio che ha già attraversato.",
-  "{0} stays on its version: in the adopted one, a step it went through comes after its current step.":
-    "{0} mantiene la sua versione: in quella adottata un passaggio che ha già attraversato viene dopo il suo passaggio attuale.",
-  "{0} stays on its version: in the adopted one, its step has sub-steps it never entered.":
-    "{0} mantiene la sua versione: in quella adottata il suo passaggio ha sottopassaggi che non ha mai iniziato.",
-  "{0} stays on its version: an event of its waits for someone to retry or discard it.":
-    "{0} mantiene la sua versione: un suo evento attende che qualcuno lo riprovi o lo scarti.",
   "{0} was not saved with this draft. Attach it again to send it.":
     "{0} non è stato salvato con questa bozza. Allegalo di nuovo per inviarlo.",
   "{0}, an agent": "{0}, agente",
@@ -760,9 +752,6 @@ export const it = {
   "Move {0} left": "Sposta {0} a sinistra",
   "Move {0} right": "Sposta {0} a destra",
   "Move {0} up": "Sposta {0} verso l’alto",
-  Move: "Sposta",
-  "Move open tickets to this version": "Sposta i ticket aperti su questa versione",
-  "Moved: {0}": "Spostati: {0}",
   "Multiple choices": "Scelta multipla",
   "Multiple entries": "Più voci",
   "My work": "Il mio lavoro",
@@ -882,8 +871,6 @@ export const it = {
   "Open step": "Apri passaggio",
   "Open tickets": "Ticket aperti",
   "Open tickets assigned to {0}": "Ticket aperti assegnati a {0}",
-  "Open tickets on an older version: {0}. Each moves to the same steps in version {1}; one whose steps it changed stays on its own.":
-    "Ticket aperti su una versione precedente: {0}. Ognuno passa agli stessi passaggi nella versione {1}; quello i cui passaggi sono cambiati mantiene la sua.",
   "Open workflow": "Apri flusso",
   "Option {0}": "Opzione {0}",
   Optional: "Facoltativo",
@@ -1676,4 +1663,38 @@ export const it = {
   Tasks: "Attività",
   "What callers pass to start it and what its assignee returns, as JSON Schema.":
     "Ciò che chi lo chiama passa all’avvio e ciò che l’assegnatario restituisce, come JSON Schema.",
+  "Add an event of another step": "Aggiungi un evento di un altro passaggio",
+  "Add event": "Aggiungi evento",
+  Apply: "Applica",
+  "Asks why": "Chiede il motivo",
+  "Chart definition": "Definizione del diagramma",
+  "Completes the step": "Completa il passaggio",
+  "Enter this step": "Entra in questo passaggio",
+  "Fix how the steps follow one another before saving.":
+    "Correggi l'ordine in cui i passaggi si susseguono prima di salvare.",
+  "Marking it done goes on to the step after it.":
+    "Una volta completato, si va al passaggio successivo.",
+  "Moving on": "Come si prosegue",
+  "Name of the event {0}": "Nome dell'evento {0}",
+  "New event": "Nuovo evento",
+  "Or one of another step": "O uno di un altro passaggio",
+  "Sub-steps follow one another instead of running side by side":
+    "I sottopassaggi si susseguono invece di svolgersi in parallelo",
+  "The whole statechart behind the steps, as JSON, for what the steps above don't offer. Each state's view is a step.":
+    "L'intero diagramma di stato dietro i passaggi, in JSON, per ciò che i passaggi qui sopra non offrono. La vista di ogni stato è un passaggio.",
+  "Value to enter {0}": "Valore per entrare in {0}",
+  "What whoever gets it next should know": "Che cosa deve sapere chi lo riceve",
+  "When to enter {0}": "Quando entrare in {0}",
+  "Where the ticket goes from this step. Going back to a step opens it again as a new visit, and the earlier one stays in the ticket.":
+    "Dove va il ticket da questo passaggio. Tornare a un passaggio lo riapre come nuova visita; quella precedente resta nel ticket.",
+  "Where {0} goes from {1}": "Dove porta {0} da {1}",
+  always: "sempre",
+  "e.g. Approve, Send back": "es. Approva, Rimanda indietro",
+  "goes to": "porta a",
+  "moved the item on": "ha fatto avanzare il ticket",
+  "only when {0} is": "solo quando {0} è",
+  "under a condition set in the chart definition":
+    "a una condizione impostata nella definizione del diagramma",
+  "what the chart definition says": "come dice la definizione del diagramma",
+  "{0} by {1}": "{0} da {1}",
 } satisfies Record<Message, string>;

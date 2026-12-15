@@ -32,7 +32,18 @@ import {
   StepCalculation,
   StepCalculator,
 } from "./StepCalculator.ts";
+import { Chart } from "./Chart.ts";
 import { StepFlow } from "./StepFlow.ts";
+import {
+  addStep,
+  findWorkflowProblem,
+  linearChart,
+  moveStep,
+  removeStep,
+  viewStates,
+  viewTree,
+  WorkflowEvents,
+} from "./WorkflowChart.ts";
 
 /** A field of an earlier step that a step reads: the whole field, a group with all its rows. */
 export const StepInput = CalculatorInput;
@@ -49,24 +60,20 @@ export const ProvidedInput = Schema.Struct({
 });
 export type ProvidedInput = typeof ProvidedInput.Type;
 
-/** A step as it is stored and sent, where a step may leave out its inputs and automations. */
-export interface StepDefinitionEncoded {
-  readonly id: string;
-  readonly name: string;
-  readonly summary?: string;
-  readonly instructions: string;
-  readonly fields: ReadonlyArray<typeof Field.Encoded>;
-  readonly subSteps: ReadonlyArray<StepDefinitionEncoded>;
-  readonly inputs?: ReadonlyArray<StepInput>;
-  readonly providedInputs?: ReadonlyArray<typeof ProvidedInput.Encoded>;
-  readonly titlePlaceholder?: string;
-  readonly automationIds?: ReadonlyArray<string>;
-  readonly isDoneWhenApproved?: boolean;
-  readonly calculator?: StepCalculator;
-  readonly flow?: typeof StepFlow.Encoded;
-}
+/**
+ * What starts an automation attached to a step: a member on demand, or also each ticket entering
+ * the step, the step's entry automations all finishing well, or a person's comment on the step
+ * that mentions it as `@` and its title.
+ */
+export const AutomationTrigger = Schema.Literals([
+  "on_demand",
+  "step_entry",
+  "entry_automations_finished",
+  "mention",
+]);
+export type AutomationTrigger = typeof AutomationTrigger.Type;
 
-export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition")({
+const viewFields = {
   id: StringId.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/u)).annotate({
     description:
       "Identifier unique across all steps and sub-steps in the workflow, of letters, digits, `_` and `-`: it names the step's state in the ticket's program.",
@@ -76,12 +83,6 @@ export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition
   summary: Schema.optionalKey(Schema.String),
   instructions: Schema.String,
   fields: Fields,
-  subSteps: Schema.Array(
-    Schema.suspend((): Schema.Codec<StepDefinition, StepDefinitionEncoded> => StepDefinition),
-  ).annotate({
-    description:
-      "Steps that start with their parent and must all be completed before it can finish.",
-  }),
   /**
    * What the step reads of earlier steps, each a field of a step under an earlier step of the
    * workflow; none when left out. Nothing else of other steps reaches whoever works on it.
@@ -97,6 +98,8 @@ export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition
   automationIds: Schema.UniqueArray(AutomationId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  /** What starts each of its automations; one left out runs on demand. */
+  automationTriggers: Schema.optionalKey(Schema.Record(AutomationId, AutomationTrigger)),
   calculator: Schema.optionalKey(StepCalculator),
   /** How work flows through the step, as drawn for people and benchmarks. */
   flow: Schema.optionalKey(StepFlow),
@@ -106,6 +109,29 @@ export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition
         "Whether the step marks itself done, moving the ticket on, once every record review is confirmed and its fields are complete.",
     }),
   ),
+};
+
+/**
+ * What people see and do while a ticket is in a state of its workflow's chart: the instructions,
+ * the fields, the automations at hand. The chart says when it shows and what follows.
+ */
+export const View = Schema.Struct(viewFields);
+export type View = typeof View.Type;
+
+/** A step as a draft sends it, where it may leave out its inputs and automations. */
+export interface StepDefinitionEncoded extends Schema.Codec.Encoded<typeof View> {
+  readonly subSteps: ReadonlyArray<StepDefinitionEncoded>;
+}
+
+/** A view with those its state holds: a step of the workflow, or a sub-step, as the chart nests them. */
+export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition")({
+  ...viewFields,
+  subSteps: Schema.Array(
+    Schema.suspend((): Schema.Codec<StepDefinition, StepDefinitionEncoded> => StepDefinition),
+  ).annotate({
+    description:
+      "Steps that start with their parent and must all be completed before it can finish.",
+  }),
 }) {}
 
 export const stepNodes = (
@@ -212,7 +238,8 @@ export const toSlug = (value: string) => {
 export const stepIds = (steps: ReadonlyArray<StepDefinition>) =>
   stepNodes(steps).map(({ step }) => step.id);
 
-const Steps = Schema.Array(StepDefinition).check(
+/** Steps in order, each with its sub-steps side by side, as a draft starts a workflow. */
+export const Steps = Schema.Array(StepDefinition).check(
   Schema.makeFilter((steps) => hasDistinctIds(stepIds(steps)), {
     expected: "distinct step ids, sub-steps included",
   }),
@@ -244,8 +271,9 @@ export class Workflow extends Schema.Opaque<Workflow>()(
 ) {}
 
 /**
- * A workflow's steps as one version has them. It is a draft, which a save overwrites, until a
- * project adopts it: then it is frozen for good and the next save makes the following version.
+ * A workflow as one version has it: the chart its tickets run, the views its states show, and the
+ * events whoever works on them sends. It is a draft, which a save overwrites, until a project
+ * adopts it: then it is frozen for good and the next save makes the following version.
  */
 export class WorkflowVersion extends Schema.Opaque<WorkflowVersion>()(
   Schema.Struct({
@@ -256,9 +284,37 @@ export class WorkflowVersion extends Schema.Opaque<WorkflowVersion>()(
     /** Counts a draft's saves, so a save or an adoption of an older draft is refused. */
     revision: NonNegativeInt,
     isFrozen: Schema.Boolean,
-    steps: Steps,
+    chart: Chart,
+    events: WorkflowEvents,
+    views: Schema.Array(View),
   }),
 ) {}
+
+/** What of a version says how its tickets go and what they show. */
+export type WorkflowDefinition = Pick<WorkflowVersion, "chart" | "events" | "views">;
+
+const stepsByDefinition = new WeakMap<
+  ReadonlyArray<View>,
+  { readonly chart: Chart; readonly steps: ReadonlyArray<StepDefinition> }
+>();
+/** The workflow's steps: its views in the order its chart has them, nested as it nests them. */
+export const stepsOf = ({
+  chart,
+  views,
+}: Pick<WorkflowVersion, "chart" | "views">): ReadonlyArray<StepDefinition> => {
+  const known = stepsByDefinition.get(views);
+  if (known?.chart === chart) return known.steps;
+  const steps = viewTree(chart, views);
+  stepsByDefinition.set(views, { chart, steps });
+  return steps;
+};
+
+/** The workflow of steps that follow one another, each completed before the next starts. */
+export const linearWorkflow = (steps: ReadonlyArray<StepDefinition>): WorkflowDefinition => ({
+  chart: linearChart(steps),
+  events: {},
+  views: stepNodes(steps).map(({ step: { subSteps: _, ...view } }) => view),
+});
 
 /** Which earlier step the members of a step can consult after it is completed. */
 export const StepHistoryAccess = Schema.Struct({ stepId: StringId, previousStepId: StringId });
@@ -272,32 +328,12 @@ export const isPreviousStep = (
   return previous >= 0 && previous < steps.findIndex(({ id }) => id === stepId);
 };
 
-/**
- * What starts an automation attached to a step: a member on demand, or also each ticket entering
- * the step, the step's entry automations all finishing well, or a person's comment on the step
- * that mentions it as `@` and its title.
- */
-export const AutomationTrigger = Schema.Literals([
-  "on_demand",
-  "step_entry",
-  "entry_automations_finished",
-  "mention",
-]);
-export type AutomationTrigger = typeof AutomationTrigger.Type;
-
 /** Whether a comment mentions the automation titled `title`: `@` and the title, in any case. */
 export const mentions = (body: string, title: string) =>
   new RegExp(
     `(?<![\\p{L}\\p{N}_])@${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`,
     "iu",
   ).test(body);
-
-/** What starts one automation attached to a step of the workflow, by the step's definition id. */
-export const StepAutomationTrigger = Schema.Struct({
-  stepId: StringId,
-  automationId: AutomationId,
-  trigger: AutomationTrigger,
-});
 
 /** Why entering a step didn't start one of the automations the project runs on its entry. */
 export const AutomationSkipReason = Schema.Literals([
@@ -322,22 +358,16 @@ export class Project extends Schema.Opaque<Project>()(
       Schema.isPropertyNames(StringId),
     ),
     stepHistoryAccess: Schema.optionalKey(Schema.Array(StepHistoryAccess)),
-    /** What starts the automations its workflow's steps attach; those left out run on demand. */
-    automationTriggers: Schema.optionalKey(Schema.Array(StepAutomationTrigger)),
     slug: Schema.NullOr(Slug),
     isArchived: Schema.Boolean,
   }),
 ) {}
 
-/** What starts the automation attached to the step `stepId` in the project: on demand by default. */
+/** What starts the automation attached to the step: on demand by default. */
 export const automationTriggerOf = (
-  project: Pick<Project, "automationTriggers">,
-  stepId: string,
+  step: Pick<View, "automationTriggers">,
   automationId: string,
-): AutomationTrigger =>
-  project.automationTriggers?.find(
-    (entry) => entry.stepId === stepId && entry.automationId === automationId,
-  )?.trigger ?? "on_demand";
+): AutomationTrigger => step.automationTriggers?.[automationId as AutomationId] ?? "on_demand";
 
 const StepStatus = Schema.Union([
   Schema.Struct({
@@ -416,6 +446,18 @@ export class Step extends Schema.Opaque<Step>()(
     /** The step a sub-step belongs to; null for the workflow's own steps. */
     parentStepId: Schema.NullOr(StringId),
     status: StepStatus,
+    /**
+     * The event of the workflow that led the ticket here, by its label, and why its sender sent it:
+     * absent for a step that just follows another.
+     */
+    arrival: Schema.optionalKey(
+      Schema.Struct({
+        label: TrimmedNonEmptyString,
+        reason: Schema.NullOr(Schema.String),
+        fromStepId: StringId,
+        actorId: Schema.NullOr(StringId),
+      }),
+    ),
     assignee: Schema.NullOr(StringId),
     /** The values assigned to the fields of the step */
     values: FieldValues,
@@ -757,6 +799,13 @@ export class Ticket extends Schema.Opaque<Ticket>()(
   }),
 ) {}
 
+/**
+ * The ticket's step for a step of its workflow. The ticket makes a new one each time it enters that
+ * step: what follows reads the latest, and the earlier ones stay as they were left.
+ */
+export const latestVisit = (ticket: Pick<Ticket, "steps">, stepDefinitionId: string) =>
+  ticket.steps.findLast((step) => step.stepDefinitionId === stepDefinitionId);
+
 export const currentStep = (ticket: Ticket) =>
   ticket.steps.find((step) => step.parentStepId === null && step.status.type !== "completed") ??
   null;
@@ -801,6 +850,7 @@ const REFUSALS = {
     "Only this workflow's creator, its editors and organization admins can change it.",
   stale_draft: "This workflow changed since you opened it. Reload it and make your changes again.",
   invalid_edit: "That change doesn't fit the workflow's steps.",
+  invalid_chart: "Tickets couldn't follow this workflow.",
   last_admin: "A project needs at least one active admin.",
   cannot_start_ticket: "You can't start tickets in this project.",
   project_archived: "This project is archived.",
@@ -1053,7 +1103,7 @@ const referencedInputFields = (
   definition: StepDefinition,
 ) =>
   definition.inputs.flatMap((input) => {
-    const source = ticket.steps.find((step) => step.stepDefinitionId === input.stepId);
+    const source = latestVisit(ticket, input.stepId);
     const sourceDefinition = findStep(steps, input.stepId)?.step;
     const field =
       sourceDefinition &&
@@ -1070,7 +1120,7 @@ export const stepInputFields = (
   ticket: Ticket,
   definition: StepDefinition,
 ) => {
-  const own = ticket.steps.find((step) => step.stepDefinitionId === definition.id);
+  const own = latestVisit(ticket, definition.id);
   return [
     ...(own === undefined
       ? []
@@ -1147,7 +1197,7 @@ export const ticketAccess = (
   version: WorkflowVersion,
   ticket: Ticket,
 ): TicketAccess => {
-  if (ticket.status.type !== "open" && version.steps.every((step) => memberOf.has(step.id)))
+  if (ticket.status.type !== "open" && stepsOf(version).every((step) => memberOf.has(step.id)))
     return { type: "all" };
   const step = occupiedStep(ticket);
   return step !== null && memberOf.has(step.stepDefinitionId) ? { type: "step", step } : null;
@@ -1256,25 +1306,29 @@ export const scopedAccess = (scope: Scope | null, ticket: Ticket): TicketAccess 
 export const isWholeProjectScope = (scope: Scope, projectId: string) =>
   scope.projectId === projectId && scope.ticketId === undefined && scope.stepId === undefined;
 
-/** Whether the project's history access lets workflow step `stepId`'s members consult another. */
+/**
+ * Whether workflow step `stepId`'s members consult another: the project's history access lets them,
+ * or it is an earlier visit of their own step.
+ */
 const canConsult = (
   project: Pick<Project, "stepHistoryAccess">,
-  version: Pick<WorkflowVersion, "steps">,
+  version: Pick<WorkflowVersion, "chart" | "views">,
   stepId: string,
   previousStepId: string,
 ) =>
+  stepId === previousStepId ||
   (project.stepHistoryAccess ?? []).some(
     (permission) =>
       permission.stepId === stepId &&
       permission.previousStepId === previousStepId &&
-      isPreviousStep(version.steps, permission),
+      isPreviousStep(stepsOf(version), permission),
   );
 
 /** The page of a completed step may also be read through the project's explicit history access. */
 export const canReadStepHistory = (
   access: TicketAccess,
   project: Pick<Project, "stepHistoryAccess">,
-  version: Pick<WorkflowVersion, "steps">,
+  version: Pick<WorkflowVersion, "chart" | "views">,
   ticket: Ticket,
   step: Step,
 ) => {
@@ -1294,7 +1348,7 @@ export const canReadStepHistory = (
 export const isInScope = (
   scope: Scope | null,
   project: Pick<Project, "stepHistoryAccess">,
-  version: Pick<WorkflowVersion, "steps">,
+  version: Pick<WorkflowVersion, "chart" | "views">,
   ticket: Ticket,
   step: Step,
 ) => {
@@ -1317,7 +1371,7 @@ export const isInScope = (
 export const canWorkOnOrConsultStep = (
   memberOf: ReadonlySet<string>,
   project: Pick<Project, "stepHistoryAccess">,
-  version: Pick<WorkflowVersion, "steps">,
+  version: Pick<WorkflowVersion, "chart" | "views">,
   ticket: Ticket,
   step: Step,
 ) => {
@@ -1344,22 +1398,44 @@ export const putTicketStep = (ticket: Ticket, step: Step): Ticket => {
   return { ...ticket, steps: index < 0 ? [...ticket.steps, step] : ticket.steps.with(index, step) };
 };
 
-/** Completing a child leaves its parent active; completing a root advances or finishes the ticket. */
-export const completeTicketStep = (
+/**
+ * What a new visit to a step goes on from: all its last visit left, but for what people approved or
+ * confirmed there, which is asked again.
+ */
+export const carriedVisit = ({
+  values,
+  proposals,
+  recordAssociations,
+  proposalFilters,
+  calculation,
+}: Step): Pick<
+  Step,
+  "values" | "proposals" | "recordAssociations" | "proposalFilters" | "calculation"
+> => ({
+  values,
+  ...(proposals === undefined ? {} : { proposals }),
+  ...(recordAssociations === undefined ? {} : { recordAssociations }),
+  ...(proposalFilters === undefined ? {} : { proposalFilters }),
+  ...(calculation === undefined
+    ? {}
+    : { calculation: Struct.omit(calculation, ["approvedRevision"]) }),
+});
+
+/** The ticket with its open visits to these steps ended; the last event of all finishes it. */
+export const endVisits = (
   ticket: Ticket,
-  definitions: ReadonlyArray<StepDefinition>,
-  step: Step,
+  stepDefinitionIds: ReadonlyArray<string>,
+  isFinishing: boolean,
   at: DateTime.Utc,
-) => {
-  const completed = putTicketStep(ticket, { ...step, status: { type: "completed", at } });
-  if (step.parentStepId !== null) return { ticket: completed, next: null };
-  const index = definitions.findIndex((definition) => definition.id === step.stepDefinitionId);
-  const next = index < 0 ? null : (definitions[index + 1] ?? null);
-  return {
-    ticket: next === null ? { ...completed, status: { type: "done" as const } } : completed,
-    next,
-  };
-};
+): Ticket => ({
+  ...ticket,
+  steps: ticket.steps.map((step) =>
+    isLive(step) && stepDefinitionIds.includes(step.stepDefinitionId)
+      ? { ...step, status: { type: "completed", at } }
+      : step,
+  ),
+  ...(isFinishing ? { status: { type: "done" } } : {}),
+});
 
 /**
  * Only the members of the first step of the adopted version start tickets; `adopted` is null
@@ -1370,7 +1446,7 @@ export const ticketStartRefusal = (
   project: Project,
   adopted: WorkflowVersion | null,
 ) => {
-  const first = adopted?.steps[0];
+  const first = adopted === null ? undefined : stepsOf(adopted)[0];
   if (first === undefined) return "not_adopted";
   if (project.isArchived) return "project_archived";
   return memberOf.has(first.id) ? null : "cannot_start_ticket";
@@ -1441,6 +1517,16 @@ export const WorkflowEdit = Schema.Union([
     labels: CalculatorLabels,
   }),
   Schema.Struct({ type: Schema.Literal("rename_step"), ...stepRef, name: TrimmedNonEmptyString }),
+  /** The workflow's own events, all of them: what leads on from its steps besides their being done. */
+  Schema.Struct({ type: Schema.Literal("set_events"), events: WorkflowEvents }),
+  /** Replaces the whole chart, whose states show the same views: how the ticket goes through them. */
+  Schema.Struct({ type: Schema.Literal("set_chart"), chart: Chart }),
+  Schema.Struct({
+    type: Schema.Literal("set_automation_trigger"),
+    ...stepRef,
+    automationId: AutomationId,
+    trigger: AutomationTrigger,
+  }),
   /** Moves the step among its siblings. */
   Schema.Struct({ type: Schema.Literal("move_step"), ...stepRef, index: NonNegativeInt }),
   Schema.Struct({
@@ -1492,7 +1578,7 @@ export const WorkflowEdit = Schema.Union([
 ]);
 export type WorkflowEdit = typeof WorkflowEdit.Type;
 
-type StepList = ReadonlyArray<StepDefinition>;
+type Views = ReadonlyArray<View>;
 
 const placeAt = <A>(list: ReadonlyArray<A>, index: number, entry: A) =>
   index > list.length ? null : list.toSpliced(index, 0, entry);
@@ -1500,154 +1586,154 @@ const placeAt = <A>(list: ReadonlyArray<A>, index: number, entry: A) =>
 const moveTo = <A>(list: ReadonlyArray<A>, from: number, to: number) =>
   from < 0 || to >= list.length ? null : list.toSpliced(from, 1).toSpliced(to, 0, list[from]!);
 
-/** The steps with the list holding `stepId` changed; null when no list holds it or `change` refuses. */
-const changeSiblings = (
-  steps: StepList,
-  stepId: string,
-  change: (siblings: StepList, index: number) => StepList | null,
-): StepList | null => {
-  const index = steps.findIndex((step) => step.id === stepId);
-  if (index >= 0) return change(steps, index);
-  for (const [at, step] of steps.entries()) {
-    const subSteps = changeSiblings(step.subSteps, stepId, change);
-    if (subSteps !== null) return steps.with(at, { ...step, subSteps });
-  }
-  return null;
-};
-
-const changeStep = (
-  steps: StepList,
-  stepId: string,
-  change: (step: StepDefinition) => Partial<StepDefinition> | null,
-) =>
-  changeSiblings(steps, stepId, (siblings, index) => {
-    const changed = change(siblings[index]!);
-    return changed === null ? null : siblings.with(index, { ...siblings[index]!, ...changed });
-  });
-
 export const isSameInput = (input: StepInput) => (other: StepInput) =>
   other.stepId === input.stepId && other.fieldId === input.fieldId;
 
-const applyWorkflowEdit = (steps: StepList, edit: WorkflowEdit): StepList | null => {
-  const fieldIndex = (step: StepDefinition, fieldId: string) =>
-    step.fields.findIndex((field) => field.id === fieldId);
+const applyWorkflowEdit = (
+  definition: WorkflowDefinition,
+  edit: WorkflowEdit,
+): WorkflowDefinition | null => {
+  const { chart, views } = definition;
+  const fieldIndex = (view: View, fieldId: string) =>
+    view.fields.findIndex((field) => field.id === fieldId);
   const withFields = (fields: ReadonlyArray<Field> | null) => (fields === null ? null : { fields });
+  const withChart = (next: Chart | null) => (next === null ? null : { ...definition, chart: next });
+  const changeView = (stepId: string, change: (view: View) => Partial<View> | null) => {
+    const index = views.findIndex(({ id }) => id === stepId);
+    const changed = index < 0 ? null : change(views[index]!);
+    return changed === null
+      ? null
+      : { ...definition, views: views.with(index, { ...views[index]!, ...changed }) };
+  };
+  /** The view without one of its settings. */
+  const clearOf = (stepId: string, key: "calculator" | "flow") => {
+    const index = views.findIndex(({ id }) => id === stepId);
+    if (index < 0) return null;
+    const { [key]: _, ...view } = views[index]!;
+    return { ...definition, views: views.with(index, view) };
+  };
   switch (edit.type) {
     case "add_step": {
-      const added = {
+      const next = addStep(chart, edit.parentStepId, edit.index, edit.stepId);
+      const added: View = {
         id: edit.stepId,
         name: edit.name,
         instructions: "",
         fields: [],
-        subSteps: [],
         inputs: [],
         providedInputs: [],
         automationIds: [],
       };
-      return edit.parentStepId === null
-        ? placeAt(steps, edit.index, added)
-        : changeStep(steps, edit.parentStepId, (parent) => {
-            const subSteps = placeAt(parent.subSteps, edit.index, added);
-            return subSteps === null ? null : { subSteps };
-          });
+      return next === null ? null : { ...definition, chart: next, views: [...views, added] };
     }
-    case "set_step_calculator":
-      return changeSiblings(steps, edit.stepId, (siblings, index) => {
-        const { calculator: _, ...definition } = siblings[index]!;
-        return siblings.with(
-          index,
-          edit.calculator === null ? definition : { ...definition, calculator: edit.calculator },
-        );
-      });
-    case "set_step_flow":
-      return changeSiblings(steps, edit.stepId, (siblings, index) => {
-        const { flow: _, ...definition } = siblings[index]!;
-        return siblings.with(
-          index,
-          edit.flow === null ? definition : { ...definition, flow: edit.flow },
-        );
-      });
+    case "remove_step": {
+      const next = removeStep(chart, edit.stepId);
+      if (next === null) return null;
+      const shown = new Set(viewStates(next).map(({ viewId }) => viewId));
+      return { ...definition, chart: next, views: views.filter(({ id }) => shown.has(id)) };
+    }
+    case "move_step":
+      return withChart(moveStep(chart, edit.stepId, edit.index));
+    case "set_events":
+      return { ...definition, events: edit.events };
+    case "set_chart":
+      return { ...definition, chart: edit.chart };
+    case "set_automation_trigger":
+      return changeView(edit.stepId, ({ automationIds, automationTriggers }) =>
+        automationIds.includes(edit.automationId)
+          ? { automationTriggers: { ...automationTriggers, [edit.automationId]: edit.trigger } }
+          : null,
+      );
+    case "set_step_calculator": {
+      const { calculator } = edit;
+      return calculator === null
+        ? clearOf(edit.stepId, "calculator")
+        : changeView(edit.stepId, () => ({ calculator }));
+    }
+    case "set_step_flow": {
+      const { flow } = edit;
+      return flow === null
+        ? clearOf(edit.stepId, "flow")
+        : changeView(edit.stepId, () => ({ flow }));
+    }
     case "set_calculator_labels":
-      return changeStep(steps, edit.stepId, ({ calculator }) =>
+      return changeView(edit.stepId, ({ calculator }) =>
         calculator === undefined ? null : { calculator: { ...calculator, labels: edit.labels } },
       );
-    case "remove_step":
-      return changeSiblings(steps, edit.stepId, (siblings, index) => siblings.toSpliced(index, 1));
-    case "move_step":
-      return changeSiblings(steps, edit.stepId, (siblings, index) =>
-        moveTo(siblings, index, edit.index),
-      );
     case "rename_step":
-      return changeStep(steps, edit.stepId, () => ({ name: edit.name }));
+      return changeView(edit.stepId, () => ({ name: edit.name }));
     case "set_step_instructions":
-      return changeStep(steps, edit.stepId, () => ({ instructions: edit.instructions }));
+      return changeView(edit.stepId, () => ({ instructions: edit.instructions }));
     case "set_step_summary":
-      return changeStep(steps, edit.stepId, () => ({ summary: edit.summary }));
+      return changeView(edit.stepId, () => ({ summary: edit.summary }));
     case "set_title_placeholder":
-      return changeStep(steps, edit.stepId, () => ({ titlePlaceholder: edit.titlePlaceholder }));
+      return changeView(edit.stepId, () => ({ titlePlaceholder: edit.titlePlaceholder }));
     case "set_step_done_when_approved":
-      return changeStep(steps, edit.stepId, () => ({
-        isDoneWhenApproved: edit.isDoneWhenApproved,
-      }));
+      return changeView(edit.stepId, () => ({ isDoneWhenApproved: edit.isDoneWhenApproved }));
     case "add_field":
-      return changeStep(steps, edit.stepId, (step) =>
-        withFields(placeAt(step.fields, edit.index, edit.field)),
+      return changeView(edit.stepId, (view) =>
+        withFields(placeAt(view.fields, edit.index, edit.field)),
       );
     case "remove_field":
-      return changeStep(steps, edit.stepId, (step) => {
-        const index = fieldIndex(step, edit.fieldId);
-        return withFields(index < 0 ? null : step.fields.toSpliced(index, 1));
+      return changeView(edit.stepId, (view) => {
+        const index = fieldIndex(view, edit.fieldId);
+        return withFields(index < 0 ? null : view.fields.toSpliced(index, 1));
       });
     case "change_field":
-      return changeStep(steps, edit.stepId, (step) => {
-        const index = fieldIndex(step, edit.field.id);
-        return withFields(index < 0 ? null : step.fields.with(index, edit.field));
+      return changeView(edit.stepId, (view) => {
+        const index = fieldIndex(view, edit.field.id);
+        return withFields(index < 0 ? null : view.fields.with(index, edit.field));
       });
     case "move_field":
-      return changeStep(steps, edit.stepId, (step) =>
-        withFields(moveTo(step.fields, fieldIndex(step, edit.fieldId), edit.index)),
+      return changeView(edit.stepId, (view) =>
+        withFields(moveTo(view.fields, fieldIndex(view, edit.fieldId), edit.index)),
       );
     case "attach_automation":
-      return changeStep(steps, edit.stepId, ({ automationIds }) =>
+      return changeView(edit.stepId, ({ automationIds }) =>
         automationIds.includes(edit.automationId)
           ? null
           : { automationIds: [...automationIds, edit.automationId] },
       );
     case "detach_automation":
-      return changeStep(steps, edit.stepId, ({ automationIds }) =>
+      return changeView(edit.stepId, ({ automationIds, automationTriggers }) =>
         automationIds.includes(edit.automationId)
-          ? { automationIds: automationIds.filter((id) => id !== edit.automationId) }
+          ? {
+              automationIds: automationIds.filter((id) => id !== edit.automationId),
+              ...(automationTriggers === undefined
+                ? {}
+                : { automationTriggers: Struct.omit(automationTriggers, [edit.automationId]) }),
+            }
           : null,
       );
     case "bind_input":
-      return changeStep(steps, edit.stepId, ({ inputs }) =>
+      return changeView(edit.stepId, ({ inputs }) =>
         inputs.some(isSameInput(edit.input)) ? null : { inputs: [...inputs, edit.input] },
       );
     case "unbind_input":
-      return changeStep(steps, edit.stepId, ({ inputs }) =>
+      return changeView(edit.stepId, ({ inputs }) =>
         inputs.some(isSameInput(edit.input))
           ? { inputs: inputs.filter((input) => !isSameInput(edit.input)(input)) }
           : null,
       );
     case "set_provided_inputs":
-      return changeStep(steps, edit.stepId, () => ({ providedInputs: edit.inputs }));
+      return changeView(edit.stepId, () => ({ providedInputs: edit.inputs }));
   }
 };
 
 const decodeSteps = Schema.decodeUnknownOption(Steps);
 
 /**
- * The steps after the edits, applied in order; null when one doesn't fit them or the result isn't
- * a valid set of steps. `usedStepIds` are the ids every version of the workflow ever had, which a
+ * The workflow after the edits, applied in order; null when one doesn't fit it or the result's
+ * steps aren't valid. `usedStepIds` are the ids every version of the workflow ever had, which a
  * new step can't take: a step that left never comes back under another parent.
  */
 export const applyWorkflowEdits = (
-  steps: StepList,
+  definition: WorkflowDefinition,
   edits: ReadonlyArray<WorkflowEdit>,
   usedStepIds: ReadonlyArray<string>,
-): StepList | null => {
+): WorkflowDefinition | null => {
   const taken = new Set(usedStepIds);
-  let next: StepList | null = steps;
+  let next: WorkflowDefinition | null = definition;
   for (const edit of edits) {
     if (edit.type === "add_step") {
       if (taken.has(edit.stepId)) return null;
@@ -1656,10 +1742,19 @@ export const applyWorkflowEdits = (
     next = applyWorkflowEdit(next, edit);
     if (next === null) return null;
   }
-  return Option.getOrNull(decodeSteps(next));
+  return Option.isSome(decodeSteps(stepsOf(next))) ? next : null;
 };
 
-const encodeSteps = Schema.encodeSync(Steps);
+/** Why the workflow's chart can't run, or null when it can. */
+export const definitionProblem = ({ chart, events, views }: WorkflowDefinition) =>
+  findWorkflowProblem(
+    chart,
+    events,
+    views.map(({ id }) => id),
+  );
+
+const encodeViews = Schema.encodeSync(Schema.Array(View));
+const decodeViews = Schema.decodeUnknownSync(Schema.Array(View));
 
 type FieldLayout = {
   readonly layout?: Layout | undefined;
@@ -1670,7 +1765,7 @@ type FieldLayout = {
 const recordLayoutKey = (path: string, field: Extract<Field, { type: "records" }>) =>
   `records:${path}/${field.id}/${field.collectionId}`;
 
-const fieldLayouts = (steps: StepList): ReadonlyMap<string, FieldLayout> => {
+const fieldLayouts = (views: Views): ReadonlyMap<string, FieldLayout> => {
   const ofFields = (
     fields: ReadonlyArray<Field>,
     path: string,
@@ -1682,11 +1777,11 @@ const fieldLayouts = (steps: StepList): ReadonlyMap<string, FieldLayout> => {
       const key = `${path}/${field.id}`;
       return [[key, { layout: field.layout }], ...ofFields(field.fields, key)];
     });
-  return new Map(stepNodes(steps).flatMap(({ step }) => ofFields(step.fields, step.id)));
+  return new Map(views.flatMap((view) => ofFields(view.fields, view.id)));
 };
 
 /** The fields whose layout `edited` changes from `saved`'s, each with its new layout. */
-export const changedLayouts = (saved: StepList, edited: StepList) => {
+export const changedLayouts = (saved: Views, edited: Views) => {
   const was = fieldLayouts(saved);
   return new Map(
     [...fieldLayouts(edited)].filter(
@@ -1695,12 +1790,9 @@ export const changedLayouts = (saved: StepList, edited: StepList) => {
   );
 };
 
-/** The steps with each field in `layouts` taking the presentation given there. */
-export const setLayouts = (
-  steps: StepList,
-  layouts: ReadonlyMap<string, FieldLayout>,
-): StepList => {
-  if (layouts.size === 0) return steps;
+/** The views with each field in `layouts` taking the presentation given there. */
+export const setLayouts = (views: Views, layouts: ReadonlyMap<string, FieldLayout>): Views => {
+  if (layouts.size === 0) return views;
   const ofFields = (fields: ReadonlyArray<Field>, path: string): ReadonlyArray<Field> =>
     fields.map((field) => {
       if (field.type === "records") {
@@ -1718,13 +1810,7 @@ export const setLayouts = (
       const next = selection === undefined ? layout : selection.layout;
       return { ...rest, fields: ofFields(field.fields, key), ...(next && { layout: next }) };
     });
-  const ofSteps = (list: StepList): StepList =>
-    list.map((step) => ({
-      ...step,
-      fields: ofFields(step.fields, step.id),
-      subSteps: ofSteps(step.subSteps),
-    }));
-  return Option.getOrThrow(decodeSteps(ofSteps(steps)));
+  return decodeViews(views.map((view) => ({ ...view, fields: ofFields(view.fields, view.id) })));
 };
 
 type CalculatorPresentation = {
@@ -1733,9 +1819,9 @@ type CalculatorPresentation = {
   readonly exportTemplateId?: StepCalculator["exportTemplateId"];
 };
 
-const calculatorPresentationOf = (steps: StepList) =>
+const calculatorPresentationOf = (views: Views) =>
   new Map(
-    stepNodes(steps).flatMap(({ step: { id, calculator } }) =>
+    views.flatMap(({ id, calculator }) =>
       calculator === undefined
         ? []
         : [
@@ -1751,7 +1837,7 @@ const calculatorPresentationOf = (steps: StepList) =>
     ),
   );
 
-export const changedCalculatorPresentation = (saved: StepList, edited: StepList) => {
+export const changedCalculatorPresentation = (saved: Views, edited: Views) => {
   const before = calculatorPresentationOf(saved);
   const changes = new Map<string, CalculatorPresentation>();
   for (const [key, after] of calculatorPresentationOf(edited)) {
@@ -1773,52 +1859,44 @@ export const changedCalculatorPresentation = (saved: StepList, edited: StepList)
 };
 
 export const setCalculatorPresentation = (
-  steps: StepList,
+  views: Views,
   changes: ReadonlyMap<string, CalculatorPresentation>,
-): StepList => {
-  if (changes.size === 0) return steps;
-  const ofSteps = (list: StepList): StepList =>
-    list.map((step) => {
-      const calculator = step.calculator;
-      const subSteps = ofSteps(step.subSteps);
-      if (calculator === undefined) return { ...step, subSteps };
-      const key = JSON.stringify([step.id, calculator.id, calculator.version]);
-      const next = changes.get(key);
-      if (next === undefined) return { ...step, subSteps };
-      const { labels, exportAutomationId, exportTemplateId, ...binding } = calculator;
-      const presentation = {
-        labels,
-        exportAutomationId,
-        exportTemplateId,
-        ...next,
-      };
-      return {
-        ...step,
-        subSteps,
-        calculator: {
-          ...binding,
-          ...(presentation.labels === undefined ? {} : { labels: presentation.labels }),
-          ...(presentation.exportAutomationId === undefined
-            ? {}
-            : { exportAutomationId: presentation.exportAutomationId }),
-          ...(presentation.exportTemplateId === undefined
-            ? {}
-            : { exportTemplateId: presentation.exportTemplateId }),
-        },
-      };
-    });
-  return Option.getOrThrow(decodeSteps(ofSteps(steps)));
-};
+): Views =>
+  views.map((view) => {
+    const { calculator } = view;
+    const next =
+      calculator === undefined
+        ? undefined
+        : changes.get(JSON.stringify([view.id, calculator.id, calculator.version]));
+    if (calculator === undefined || next === undefined) return view;
+    const { labels, exportAutomationId, exportTemplateId, ...binding } = calculator;
+    const presentation = { labels, exportAutomationId, exportTemplateId, ...next };
+    return {
+      ...view,
+      calculator: {
+        ...binding,
+        ...(presentation.labels === undefined ? {} : { labels: presentation.labels }),
+        ...(presentation.exportAutomationId === undefined
+          ? {}
+          : { exportAutomationId: presentation.exportAutomationId }),
+        ...(presentation.exportTemplateId === undefined
+          ? {}
+          : { exportTemplateId: presentation.exportTemplateId }),
+      },
+    };
+  });
 
 /**
- * Layouts and calculator settings control presentation across versions of the same step.
+ * Whether the edits changed layouts and calculator settings alone, which control presentation across
+ * versions of the same step.
  */
-export const isLayoutChangeOnly = (saved: StepList, edited: StepList) =>
+export const isLayoutChangeOnly = (saved: WorkflowDefinition, edited: WorkflowDefinition) =>
+  JSON.stringify([saved.chart, saved.events]) === JSON.stringify([edited.chart, edited.events]) &&
   JSON.stringify(
-    encodeSteps(
+    encodeViews(
       setCalculatorPresentation(
-        setLayouts(edited, fieldLayouts(saved)),
-        calculatorPresentationOf(saved),
+        setLayouts(edited.views, fieldLayouts(saved.views)),
+        calculatorPresentationOf(saved.views),
       ),
     ),
-  ) === JSON.stringify(encodeSteps(saved));
+  ) === JSON.stringify(encodeViews(saved.views));

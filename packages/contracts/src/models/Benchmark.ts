@@ -27,6 +27,7 @@ import {
   Project,
   Step,
   stepInTicket,
+  stepsOf,
   Ticket,
   topLevelStep,
   Workflow,
@@ -266,7 +267,7 @@ export type BenchmarkCase = typeof BenchmarkCase.Type;
 export function createReplayTicket(ticket: Ticket, version: WorkflowVersion, stepId: string) {
   const recorded = stepInTicket(ticket, stepId);
   if (recorded === null) return null;
-  const definition = findStep(version.steps, recorded.stepDefinitionId)?.step;
+  const definition = findStep(stepsOf(version), recorded.stepDefinitionId)?.step;
   if (definition === undefined) return null;
   const inputs = definition.providedInputs.map(({ field }) => field);
   const parentIds = new Set(ancestorSteps(ticket, recorded).map(({ id }) => id));
@@ -298,7 +299,7 @@ export function createReplayTicket(ticket: Ticket, version: WorkflowVersion, ste
 export function getReplayRecordKeys(ticket: Ticket, version: WorkflowVersion) {
   const keysByCollection = new Map<string, Set<string>>();
   for (const step of ticket.steps) {
-    const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+    const definition = findStep(stepsOf(version), step.stepDefinitionId)?.step;
     if (definition === undefined) continue;
     for (const field of ownFields(definition)) {
       if (field.type !== "records") continue;

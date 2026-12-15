@@ -11,7 +11,15 @@ import {
   ProgramProtocol,
 } from "@t45/contracts/models/Program";
 import { ValueSchema } from "@t45/contracts/models/ValueSchema";
-import { stepNodes, WorkflowVersion } from "@t45/contracts/models/Workflow";
+import { generateId } from "@t45/contracts/models/primitives";
+import {
+  AutomationTrigger,
+  linearWorkflow,
+  stepNodes,
+  Steps,
+  stepsOf,
+  WorkflowVersion,
+} from "@t45/contracts/models/Workflow";
 import {
   runSlotOf,
   TicketInput,
@@ -356,13 +364,157 @@ const publishAutomations = Effect.gen(function* () {
       AS r(id text, protocol text, implementation text, updated_at text)`;
 });
 
+const ProjectTrigger = Schema.Struct({
+  stepId: Schema.String,
+  automationId: Schema.String,
+  trigger: AutomationTrigger,
+});
+const decodeTriggers = Schema.decodeUnknownSync(Schema.Array(ProjectTrigger));
+const decodeLegacySteps = Schema.decodeUnknownSync(Steps);
+const encodeDefinition = Schema.encodeSync(
+  Schema.Struct(Struct.pick(WorkflowVersion.fields, ["chart", "events", "views"])),
+);
+const Recorded = Schema.StructWithRest(
+  Schema.Struct({
+    version: Schema.Record(Schema.String, Schema.Unknown),
+    project: Schema.Record(Schema.String, Schema.Unknown),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
+const RecordedState = Schema.StructWithRest(
+  Schema.Struct({ workflow: Schema.optionalKey(Recorded) }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
+const RecordedCase = Schema.StructWithRest(
+  Schema.Struct({ state: Schema.optionalKey(RecordedState) }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
+const decodeRecordedTask = Schema.decodeUnknownSync(
+  Schema.StructWithRest(Schema.Struct({ cases: Schema.Array(RecordedCase) }), [
+    Schema.Record(Schema.String, Schema.Unknown),
+  ]),
+);
+const parseJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+
+/** Steps as they were, as the chart of steps that follow one another, with what starts their automations. */
+const chartOf = (steps: unknown, triggers: ReadonlyArray<typeof ProjectTrigger.Type>) => {
+  const definition = linearWorkflow(decodeLegacySteps(steps));
+  return encodeDefinition({
+    ...definition,
+    views: definition.views.map((view) => {
+      const own = triggers.filter(
+        ({ stepId, automationId }) =>
+          stepId === view.id && view.automationIds.some((id) => id === automationId),
+      );
+      return own.length === 0
+        ? view
+        : {
+            ...view,
+            automationTriggers: Object.fromEntries(
+              own.map(({ automationId, trigger }) => [automationId, trigger]),
+            ),
+          };
+    }),
+  });
+};
+
+/**
+ * A workflow version is the chart its tickets run and the views its states show: each from before
+ * becomes the chart of its steps one after another. What starts a step's automations was each
+ * project's own and is now the workflow's: projects of one workflow that started them differently
+ * each go on with a copy of it, with the versions and tickets they have.
+ */
+const chartWorkflows = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const projects = yield* sql<{
+    readonly id: string;
+    readonly name: string;
+    readonly workflowId: string;
+    readonly triggers: string;
+  }>`SELECT id, name, workflow_id AS "workflowId", automation_triggers AS triggers
+    FROM projects ORDER BY is_archived, id`;
+  const triggersOf = new Map<string, ReadonlyArray<typeof ProjectTrigger.Type>>();
+  const ownWorkflow = new Map<string, string>();
+  for (const project of projects) {
+    const triggers = decodeTriggers(parseJson(project.triggers)).filter(
+      ({ trigger }) => trigger !== "on_demand",
+    );
+    const key = encodeJson([
+      project.workflowId,
+      triggers.map((each) => [each.stepId, each.automationId, each.trigger].join(" ")).toSorted(),
+    ]);
+    let workflowId = ownWorkflow.get(key);
+    if (workflowId === undefined) {
+      workflowId = triggersOf.has(project.workflowId) ? generateId() : project.workflowId;
+      ownWorkflow.set(key, workflowId);
+      triggersOf.set(workflowId, triggers);
+      if (workflowId !== project.workflowId) {
+        yield* sql`INSERT INTO workflows (id, name, creator_user_id, editor_user_ids, is_archived)
+          SELECT ${workflowId}, name || ' (' || ${project.name}::text || ')', creator_user_id,
+            editor_user_ids, is_archived
+          FROM workflows WHERE id = ${project.workflowId}`;
+        yield* sql`INSERT INTO workflow_versions (id, workflow_id, number, revision, is_frozen, steps)
+          SELECT md5(${workflowId}::text || id), ${workflowId}, number, revision, is_frozen, steps
+          FROM workflow_versions WHERE workflow_id = ${project.workflowId}`;
+      }
+    }
+    if (workflowId === project.workflowId) continue;
+    yield* sql`UPDATE projects SET workflow_id = ${workflowId},
+        workflow_version_id = md5(${workflowId}::text || workflow_version_id)
+      WHERE id = ${project.id}`;
+    yield* sql`UPDATE tickets SET workflow_version_id = md5(${workflowId}::text || workflow_version_id)
+      WHERE project_id = ${project.id}`;
+  }
+  const versions = yield* sql<{
+    readonly id: string;
+    readonly workflowId: string;
+    readonly steps: string;
+  }>`SELECT id, workflow_id AS "workflowId", steps FROM workflow_versions`;
+  const rows = versions.map(({ id, workflowId, steps }) => {
+    const { chart, events, views } = chartOf(parseJson(steps), triggersOf.get(workflowId) ?? []);
+    return { id, chart: encodeJson(chart), events: encodeJson(events), views: encodeJson(views) };
+  });
+  yield* sql`ALTER TABLE workflow_versions ADD COLUMN chart TEXT, ADD COLUMN events TEXT,
+    ADD COLUMN views TEXT`;
+  yield* sql`UPDATE workflow_versions v SET chart = r.chart, events = r.events, views = r.views
+    FROM jsonb_to_recordset(${encodeJson(rows)}::jsonb)
+      AS r(id text, chart text, events text, views text) WHERE r.id = v.id`;
+  yield* sql`ALTER TABLE workflow_versions ALTER COLUMN chart SET NOT NULL,
+    ALTER COLUMN events SET NOT NULL, ALTER COLUMN views SET NOT NULL, DROP COLUMN steps`;
+  yield* sql`ALTER TABLE projects DROP COLUMN automation_triggers`;
+  // A benchmark case recorded on a step holds its workflow version and project as they were.
+  for (const { id } of yield* sql<{ readonly id: string }>`SELECT id FROM benchmark_tasks
+      WHERE jsonb_path_exists(definition::jsonb, '$.cases[*].state.workflow')`) {
+    const [task] = yield* sql<{ readonly definition: string }>`SELECT definition
+      FROM benchmark_tasks WHERE id = ${id}`;
+    const definition = decodeRecordedTask(parseJson(task!.definition));
+    const cases = definition.cases.map((example) => {
+      const recorded = example.state?.workflow;
+      if (recorded === undefined) return example;
+      const { steps, ...version } = recorded.version;
+      const triggers = decodeTriggers(recorded.project["automationTriggers"] ?? []);
+      return {
+        ...example,
+        state: {
+          ...example.state,
+          workflow: { ...recorded, version: { ...version, ...chartOf(steps, triggers) } },
+        },
+      };
+    });
+    yield* sql`UPDATE benchmark_tasks SET definition = ${encodeJson({ ...definition, cases })}
+      WHERE id = ${id}`;
+  }
+});
+
 const decodeVersions = Schema.decodeUnknownSync(
   Schema.Array(
     Schema.Struct({
       id: Schema.String,
       workflowId: Schema.String,
       workflowName: Schema.String,
-      steps: Schema.fromJsonString(WorkflowVersion.fields.steps),
+      chart: Schema.fromJsonString(WorkflowVersion.fields.chart),
+      events: Schema.fromJsonString(WorkflowVersion.fields.events),
+      views: Schema.fromJsonString(WorkflowVersion.fields.views),
     }),
   ),
 );
@@ -405,7 +557,8 @@ const carryTickets = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const now = DateTime.formatIso(yield* DateTime.now);
   const versions = decodeVersions(
-    yield* sql`SELECT v.id, w.id AS "workflowId", w.name AS "workflowName", v.steps
+    yield* sql`SELECT v.id, w.id AS "workflowId", w.name AS "workflowName",
+        v.chart, v.events, v.views
       FROM workflow_versions v JOIN workflows w ON w.id = v.workflow_id
       WHERE EXISTS (SELECT 1 FROM tickets t WHERE t.workflow_version_id = v.id)
       ORDER BY w.id, v.number`,
@@ -419,7 +572,7 @@ const carryTickets = Effect.gen(function* () {
     implementation: string;
   }> = [];
   const charts = versions.map((version) => {
-    const { protocol, implementation } = workflowProgram(version.steps);
+    const { protocol, implementation } = workflowProgram(version);
     const protocolText = encodeProtocol(protocol);
     const implementationText = encodeImplementation(implementation);
     const key = encodeJson([version.workflowId, protocolText, implementationText]);
@@ -439,7 +592,7 @@ const carryTickets = Effect.gen(function* () {
         implementation: implementationText,
       });
     }
-    return { ...version, number, chart: implementation.chart };
+    return { version, number, chart: implementation.chart };
   });
   yield* sql`INSERT INTO programs (id, kind, name, head_version, created_at, updated_at)
     SELECT r.id, 'workflow', r.name, r.head_version, ${now}, ${now}
@@ -453,8 +606,8 @@ const carryTickets = Effect.gen(function* () {
         'effect', 'idempotent'::text)::text), ${now}
     FROM jsonb_to_recordset(${encodeJson(programVersions)}::jsonb)
       AS r(program_id text, version integer, protocol text, implementation text)`;
-  for (const version of charts) {
-    const machine = compile(version.chart, { effects: WORKFLOW_EFFECTS });
+  for (const { version, number, chart } of charts) {
+    const machine = compile(chart, { effects: WORKFLOW_EFFECTS });
     const tickets = decodeTickets(
       yield* sql`SELECT id, project_id AS "projectId", title, description, status,
           creator_user_id AS "creatorUserId", steps, created_at AS "createdAt"
@@ -473,19 +626,17 @@ const carryTickets = Effect.gen(function* () {
         ticket.status.type === "done" || ticket.status.type === "cancelled"
           ? ticket.status.type
           : null;
-      const value = outcome === null ? ticketStateOf(version.steps, ticket) : null;
+      const value = outcome === null ? ticketStateOf(version, ticket) : null;
       const status = outcome !== null ? "done" : value === null ? "failed" : "running";
       return {
         id: ticket.id,
         status,
         snapshot:
-          value === null
-            ? null
-            : encodeJson(snapshotAt(machine, version.chart, value, toJsonInput(input))),
+          value === null ? null : encodeJson(snapshotAt(machine, chart, value, toJsonInput(input))),
         authority: encodeGrant({
           chain: [
             { kind: "project", id: ticket.projectId },
-            { kind: "program", id: version.workflowId, version: version.number },
+            { kind: "program", id: version.workflowId, version: number },
           ],
           scope: { projectId: ticket.projectId, ticketId: ticket.id },
         }),
@@ -498,19 +649,26 @@ const carryTickets = Effect.gen(function* () {
     });
     yield* sql`INSERT INTO executions (id, program_id, version, root_id, status, snapshot, children,
         authority, input, output, failure, created_at, updated_at, ended_at)
-      SELECT r.id, ${version.workflowId}, ${version.number}::integer, r.id, r.status, r.snapshot, '{}',
+      SELECT r.id, ${version.workflowId}, ${number}::integer, r.id, r.status, r.snapshot, '{}',
         r.authority, r.input, r.output, r.failure, r.created_at, ${now},
         CASE WHEN r.status = 'running' THEN NULL ELSE ${now} END
       FROM jsonb_to_recordset(${encodeJson(rows)}::jsonb) AS r(id text, status text,
         snapshot text, authority text, input text, output text, failure text, created_at text)`;
   }
-  const slots = versions.flatMap(({ id, steps }) =>
-    stepNodes(steps).flatMap(({ step }) =>
+  const slots = versions.flatMap((version) =>
+    stepNodes(stepsOf(version)).flatMap(({ step }) =>
       step.automationIds.flatMap((automationId) => {
-        const slot = runSlotOf(steps, step.id, automationId, false);
+        const slot = runSlotOf(stepsOf(version), step.id, automationId, false);
         return slot === null
           ? []
-          : [{ version_id: id, step_definition_id: step.id, automation_id: automationId, slot }];
+          : [
+              {
+                version_id: version.id,
+                step_definition_id: step.id,
+                automation_id: automationId,
+                slot,
+              },
+            ];
       }),
     ),
   );
@@ -703,5 +861,6 @@ export default Effect.gen(function* () {
   ]) {
     yield* sql.unsafe(statement);
   }
+  yield* chartWorkflows;
   yield* carryRuns(yield* carryTickets);
 });
