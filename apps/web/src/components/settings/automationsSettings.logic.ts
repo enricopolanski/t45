@@ -5,6 +5,7 @@ import {
   Schedule,
   type StepContext,
 } from "@t45/contracts/models/Automation";
+import type { Role } from "@t45/contracts/models/User";
 import { ValueSchema } from "@t45/contracts/models/ValueSchema";
 import * as Schema from "effect/Schema";
 
@@ -20,6 +21,8 @@ export interface DraftState {
   /** The phases after the first, each with its agent, null until one is picked. */
   readonly nextPhases?: ReadonlyArray<DraftPhase>;
   readonly when: WhenDraft;
+  /** What it reaches when it runs by itself. */
+  readonly role: Role;
   readonly isStartableByAgents?: boolean;
   /** The JSON Schema of each run's result, as the form's JSON text; empty for none. */
   readonly resultSchemaText?: string;
@@ -112,7 +115,13 @@ export const draftOf = ({
     : { resultSchemaText: JSON.stringify(resultSchema, null, 2) }),
 });
 
-export const EMPTY_DRAFT: DraftState = { title: "", prompt: "", agentId: null, when: NEVER };
+export const EMPTY_DRAFT: DraftState = {
+  title: "",
+  prompt: "",
+  agentId: null,
+  when: NEVER,
+  role: "member",
+};
 
 type Problem = {
   readonly problem: {
@@ -191,6 +200,7 @@ export function settingsFromDraft(
       title,
       prompt,
       agentId: draft.agentId,
+      role: draft.role,
       isStartableByAgents: draft.isStartableByAgents ?? false,
       ...(draft.stepContext === undefined ? {} : { stepContext: draft.stepContext }),
       ...(firstPhaseTitle === "" ? {} : { firstPhaseTitle }),

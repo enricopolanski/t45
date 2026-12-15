@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { childGrant, type Grant } from "./Grant.ts";
+import { allowsAdminsOnly, childGrant, type Grant, isPermitted, type Standing } from "./Grant.ts";
 
 describe("childGrant", () => {
   const parent: Grant = {
@@ -24,5 +24,22 @@ describe("childGrant", () => {
       childGrant({ ...parent, scope: {} }, program, null, { projectId: "project-1" }).scope,
       {},
     );
+  });
+});
+
+describe("admins' work", () => {
+  const agent: Standing = {
+    kind: "agent",
+    id: "agent-1",
+    role: "admin",
+    isActive: true,
+    capabilities: ["benchmarking"],
+  };
+  const operation = { allows: allowsAdminsOnly, capabilities: ["benchmarking"] };
+
+  it("takes an automation that runs by itself only while it is an admin, whatever its agent is", () => {
+    const automation = { kind: "automation", id: "automation-1", isActive: true } as const;
+    assert.isTrue(isPermitted([{ ...automation, role: "admin" }, agent], operation));
+    assert.isFalse(isPermitted([{ ...automation, role: "member" }, agent], operation));
   });
 });

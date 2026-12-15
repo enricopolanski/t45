@@ -1,6 +1,6 @@
 /**
  * A ticket is an execution of its workflow's program, pinned to the chart of its version's steps,
- * under the ticket's own id. It acts for its project: a project sponsors its tickets.
+ * under the ticket's own id. It acts for its project, which answers for its tickets.
  */
 import type { Principal } from "@t45/contracts/models/Grant";
 import type { StepDefinition, Ticket, Workflow } from "@t45/contracts/models/Workflow";

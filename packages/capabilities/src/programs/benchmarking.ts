@@ -97,6 +97,7 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
         "stepContext",
         "firstPhaseTitle",
         "schedule",
+        "role",
         "isStartableByAgents",
         "resultSchema",
         "runQueue",

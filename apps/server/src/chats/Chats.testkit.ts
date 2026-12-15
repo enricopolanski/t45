@@ -159,7 +159,7 @@ const encodeRunInput = Schema.encodeSync(Schema.toCodecJson(AgentRunInput));
 export const startRun = (agentId: string, run: { readonly title: string; readonly text: string }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    // No run acts for its program alone: the automation runs for the admin who started it.
+    // The automation runs for the admin who started it.
     yield* sql`INSERT INTO users (id, role, state, email, display_name, created_at, updated_at)
       VALUES (${RUN_STARTER}, 'admin', 'active', ${`${RUN_STARTER}@example.test`}, ${RUN_STARTER},
         ${AT}, ${AT}) ON CONFLICT (id) DO NOTHING`;

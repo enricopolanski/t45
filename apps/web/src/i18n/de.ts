@@ -1022,26 +1022,15 @@ export const de = {
   "Run again": "Erneut ausführen",
   "Run automation": "Automatisierung ausführen",
   "Run Automation": "Automatisierung ausführen",
-  "Runs for {0} on each request to its webhook URL":
-    "Läuft für {0} bei jeder Anfrage an ihre Webhook-URL",
-  "Runs for {0} by itself, next at {1}": "Läuft für {0} von selbst, als Nächstes um {1}",
-  "Paused: it runs under no admin's name. Run it under your name to resume.":
-    "Pausiert: Sie läuft nicht unter dem Namen eines Admins. Führe sie unter deinem Namen aus, um sie fortzusetzen.",
-  "Paused: it runs for {0}, who is no longer active. Run it under your name to resume.":
-    "Pausiert: Sie läuft für {0}, doch diese Person ist nicht mehr aktiv. Führe sie unter deinem Namen aus, um sie fortzusetzen.",
-  "Paused: it runs for {0}, who is no longer an admin. Run it under your name to resume.":
-    "Pausiert: Sie läuft für {0}, doch diese Person ist kein Admin mehr. Führe sie unter deinem Namen aus, um sie fortzusetzen.",
-  "Paused: it runs for {0}, who can't use its agent. Run it under your name to resume.":
-    "Pausiert: Sie läuft für {0}, doch diese Person kann ihren Agenten nicht verwenden. Führe sie unter deinem Namen aus, um sie fortzusetzen.",
+  "Runs on each request to its webhook URL": "Läuft bei jeder Anfrage an ihre Webhook-URL",
+  "Runs by itself next at {0}": "Läuft als Nächstes von selbst um {0}",
+  "Access when it runs by itself": "Zugriff, wenn sie von selbst läuft",
+  "A member reads published collections and edits those that list it; an admin reaches all of them. Its agent's own limits apply too.":
+    "Ein Mitglied liest veröffentlichte Sammlungen und bearbeitet die, in denen es eingetragen ist; ein Admin erreicht alle. Die Grenzen ihres Agenten gelten zusätzlich.",
   "Paused: its agent is archived. Choose another agent to resume.":
     "Pausiert: Ihr Agent ist archiviert. Wähle einen anderen Agenten, um sie fortzusetzen.",
-  "Run under my name": "Unter meinem Namen ausführen",
-  "Could not take over automation": "Automatisierung konnte nicht übernommen werden",
-  "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent.":
-    "Ein Agent mit „Run automations“ kann sie dann aus einem Lauf starten, der nur für Organisationsadmins handelt, die den Agenten dieser Automatisierung verwenden können.",
-  "It runs under your name now": "Sie läuft jetzt unter deinem Namen",
-  "Its old webhook URL no longer works: copy the new one.":
-    "Ihre alte Webhook-URL funktioniert nicht mehr: Kopiere die neue.",
+  "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent, or from an automation that runs by itself.":
+    "Ein Agent mit „Run automations“ kann sie dann aus einem Lauf starten, der nur für Organisationsadmins handelt, die den Agenten dieser Automatisierung verwenden können, oder aus einer Automatisierung, die von selbst läuft.",
   "Webhook URL copied": "Webhook-URL kopiert",
   "Copy webhook URL": "Webhook-URL kopieren",
   "Run it every minute or more, or at a time on at least one day.":

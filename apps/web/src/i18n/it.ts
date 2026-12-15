@@ -1027,26 +1027,15 @@ export const it = {
   "Run again": "Esegui di nuovo",
   "Run automation": "Esegui automazione",
   "Run Automation": "Esegui automazione",
-  "Runs for {0} on each request to its webhook URL":
-    "Parte per {0} a ogni richiesta al suo URL webhook",
-  "Runs for {0} by itself, next at {1}": "Parte da sola per {0}, la prossima volta alle {1}",
-  "Paused: it runs under no admin's name. Run it under your name to resume.":
-    "In pausa: non parte a nome di nessun amministratore. Eseguila a tuo nome per riprenderla.",
-  "Paused: it runs for {0}, who is no longer active. Run it under your name to resume.":
-    "In pausa: parte per {0}, il cui account non è più attivo. Eseguila a tuo nome per riprenderla.",
-  "Paused: it runs for {0}, who is no longer an admin. Run it under your name to resume.":
-    "In pausa: parte per {0}, che non ha più il ruolo di amministratore. Eseguila a tuo nome per riprenderla.",
-  "Paused: it runs for {0}, who can't use its agent. Run it under your name to resume.":
-    "In pausa: parte per {0}, che non può usare il suo agente. Eseguila a tuo nome per riprenderla.",
+  "Runs on each request to its webhook URL": "Parte a ogni richiesta al suo URL webhook",
+  "Runs by itself next at {0}": "Parte da sola la prossima volta alle {0}",
+  "Access when it runs by itself": "Accesso quando parte da sola",
+  "A member reads published collections and edits those that list it; an admin reaches all of them. Its agent's own limits apply too.":
+    "Un membro legge le raccolte pubblicate e modifica quelle in cui è elencato; un amministratore le raggiunge tutte. Valgono anche i limiti del suo agente.",
   "Paused: its agent is archived. Choose another agent to resume.":
     "In pausa: il suo agente è archiviato. Scegli un altro agente per riprenderla.",
-  "Run under my name": "Esegui a mio nome",
-  "Could not take over automation": "Impossibile prendere in carico l’automazione",
-  "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent.":
-    "Un agente con «Run automations» può quindi avviarla da un'esecuzione che agisce solo per amministratori dell'organizzazione che possono usare l'agente di questa automazione.",
-  "It runs under your name now": "Ora parte a tuo nome",
-  "Its old webhook URL no longer works: copy the new one.":
-    "Il suo vecchio URL webhook non funziona più: copia quello nuovo.",
+  "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent, or from an automation that runs by itself.":
+    "Un agente con «Run automations» può quindi avviarla da un'esecuzione che agisce solo per amministratori dell'organizzazione che possono usare l'agente di questa automazione, o da un'automazione che parte da sola.",
   "Webhook URL copied": "URL webhook copiato",
   "Copy webhook URL": "Copia URL webhook",
   "Run it every minute or more, or at a time on at least one day.":

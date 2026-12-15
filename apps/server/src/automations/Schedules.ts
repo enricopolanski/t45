@@ -2,7 +2,7 @@ import {
   type Automation,
   isMissed,
   nextRunAt,
-  compareSchedules,
+  isSameSchedule,
 } from "@t45/contracts/models/Automation";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -37,8 +37,8 @@ const make = Effect.gen(function* () {
   const wakeups = yield* Wakeups;
 
   /**
-   * Starts the automation's due run for its sponsor, unless it's long missed, the last one still
-   * runs or it is paused. Its next run moves on in the transaction that starts this one, and the
+   * Starts the automation's due run, unless it's long missed, the last one still runs or it is
+   * paused. Its next run moves on in the transaction that starts this one, and the
    * due time names the run, so an instance woken twice starts it once.
    */
   const runDueOne = Effect.fnUntraced(function* (id: Automation["id"], now: DateTime.Utc) {
@@ -63,7 +63,7 @@ const make = Effect.gen(function* () {
         automationId: id,
       });
     yield* runs
-      .startForSponsor(
+      .startByItself(
         automation,
         {
           title: automation.title,
@@ -74,12 +74,11 @@ const make = Effect.gen(function* () {
         `schedule:${id}:${DateTime.formatIso(at)}`,
       )
       .pipe(
-        // Its next run still moves on, so once an admin takes it over it runs on time again.
+        // Its next run still moves on, so once it has another agent it runs on time again.
         Effect.catchTags({
-          AutomationPaused: ({ reason }) =>
+          AutomationPaused: () =>
             Effect.logInfo("Skipped a scheduled run: its automation is paused", {
               automationId: id,
-              reason,
             }),
         }),
         Effect.orDie,
@@ -103,41 +102,23 @@ const make = Effect.gen(function* () {
       return yield* automations.nextDue;
     }),
     /**
-     * The automation with its schedule's sponsor, next run and webhook secret, after `actorId`
-     * saved its settings over `before`: an unchanged schedule keeps all three, whoever saves it,
-     * and a new one runs for `actorId` (`compareSchedules`).
+     * The automation with its next run and webhook secret, after its settings were saved over
+     * `before`: an unchanged schedule keeps both.
      */
-    withSchedule: Effect.fnUntraced(function* (
-      automation: Automation,
-      actorId: string,
-      before?: Automation,
-    ) {
-      const { nextRunAt: _, webhookToken: __, sponsorUserId: ___, ...rest } = automation;
+    withSchedule: Effect.fnUntraced(function* (automation: Automation, before?: Automation) {
+      const { nextRunAt: _, webhookToken: __, ...rest } = automation;
       const { schedule } = automation;
       if (schedule === undefined) return rest;
-      if (before !== undefined && compareSchedules(before.schedule, schedule) === "kept") {
+      if (before !== undefined && isSameSchedule(before.schedule, schedule)) {
         if (before.nextRunAt !== undefined) yield* wakeups.wakeBy(before.nextRunAt);
-        return { ...rest, ...Struct.pick(before, ["nextRunAt", "webhookToken", "sponsorUserId"]) };
+        return { ...rest, ...Struct.pick(before, ["nextRunAt", "webhookToken"]) };
       }
       const next = nextRunAt(schedule, yield* DateTime.now);
       if (next !== null) yield* wakeups.wakeBy(next);
       return {
         ...rest,
-        sponsorUserId: actorId,
         ...(next === null ? {} : { nextRunAt: next }),
         ...(schedule.type === "webhook" ? { webhookToken: yield* random.uuidV4() } : {}),
-      };
-    }),
-    /**
-     * The automation's schedule or webhook running for `actorId` from now on, as if they had set
-     * it up: a webhook gets a new secret, so the URL its former sponsor held stops working.
-     */
-    takeOver: Effect.fnUntraced(function* (automation: Automation, actorId: string) {
-      if (automation.schedule === undefined) return automation;
-      return {
-        ...automation,
-        sponsorUserId: actorId,
-        ...(automation.schedule.type === "webhook" ? { webhookToken: yield* random.uuidV4() } : {}),
       };
     }),
   };

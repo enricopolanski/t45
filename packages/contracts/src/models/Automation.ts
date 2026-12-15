@@ -2,13 +2,12 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { type Agent, canUse } from "./Agent.ts";
 import { makeId, StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
-import type { Role, User } from "./User.ts";
+import { Role } from "./User.ts";
 import { ValueSchema } from "./ValueSchema.ts";
 
 export const AutomationId = makeId("AutomationId");
@@ -138,13 +137,14 @@ export class Automation extends Schema.Opaque<Automation>()(
     schedule: Schema.optionalKey(Schedule),
     /** When its schedule runs it next. */
     nextRunAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
-    /** The secret in its webhook URL, while its schedule is a webhook; only its sponsor gets it. */
+    /** The secret in its webhook URL, while its schedule is a webhook; only people get it. */
     webhookToken: Schema.optionalKey(Schema.String),
     /**
-     * Whom its schedule or webhook runs for, while it has one: the admin who set it up or last took
-     * it over. Its runs act for them, and wait while they can't run it.
+     * What it reaches when its schedule or webhook runs it, as itself and for no one: an admin
+     * every collection, a member the published ones and those that list it. Its agents' own limits
+     * apply too. A run someone starts acts for them instead.
      */
-    sponsorUserId: Schema.optionalKey(StringId),
+    role: Role.pipe(Schema.withDecodingDefaultKey(Effect.succeed("member" as const))),
     /** Whether other agents' runs can start it, as only people decide. */
     isStartableByAgents: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
     /** What each run returns with run_return_result; absent, its runs return nothing but a report and answer. */
@@ -168,8 +168,8 @@ export const getPhases = (
 
 /**
  * Whether new settings keep all but the prompts of an automation's phases, as an agent changing an
- * automation may: the same agents, phases, titles, step context, schedule, result schema, run queue
- * and whether agents' runs can start it.
+ * automation may: the same agents, phases, titles, step context, schedule, role, result schema, run
+ * queue and whether agents' runs can start it.
  */
 export const hasOnlyPromptChanges = (
   saved: Pick<
@@ -180,6 +180,7 @@ export const hasOnlyPromptChanges = (
     | "firstPhaseTitle"
     | "nextPhases"
     | "schedule"
+    | "role"
     | "isStartableByAgents"
     | "resultSchema"
     | "runQueue"
@@ -192,6 +193,7 @@ export const hasOnlyPromptChanges = (
     stepContext: automation.stepContext,
     firstPhaseTitle: automation.firstPhaseTitle,
     schedule: automation.schedule,
+    role: automation.role,
     isStartableByAgents: automation.isStartableByAgents,
     resultSchema: JSON.stringify(automation.resultSchema ?? null),
     runQueue: JSON.stringify(automation.runQueue ?? null),
@@ -249,15 +251,7 @@ export const isMissed = (schedule: Schedule, due: DateTime.Utc, now: DateTime.Ut
   schedule.type === "daily" &&
   DateTime.toEpochMillis(now) - DateTime.toEpochMillis(due) > 10 * 60_000;
 
-const isSameSchedule = Schema.toEquivalence(Schema.UndefinedOr(Schedule));
-
-/**
- * What saving the schedule `after` over `before` does: an unchanged schedule is kept with its
- * sponsor, next run and webhook secret, whoever saves it, even to rename the automation; another
- * one is new, set up by whoever saves it; without one, nothing runs it by itself.
- */
-export const compareSchedules = (before: Schedule | undefined, after: Schedule | undefined) =>
-  after === undefined ? "none" : isSameSchedule(before, after) ? "kept" : "new";
+export const isSameSchedule = Schema.toEquivalence(Schema.UndefinedOr(Schedule));
 
 /**
  * Why `actor` may not run an automation of `agent` now; null when they may: an admin who can use
@@ -279,52 +273,15 @@ export const canRun = (
   agent: Parameters<typeof findRunRefusal>[1],
 ) => findRunRefusal(actor, agent) === null;
 
-const TAKE_OVER = "An admin resumes it by running it under their name in its settings.";
-const PAUSES = {
-  agent_archived:
-    "Its agent is archived. An admin resumes it by choosing another agent in its settings.",
-  no_sponsor: `It runs under no admin's name. ${TAKE_OVER}`,
-  sponsor_inactive: `The admin it runs for is no longer active. ${TAKE_OVER}`,
-  sponsor_not_admin: `The admin it runs for is no longer an admin. ${TAKE_OVER}`,
-  agent_unavailable: `The admin it runs for can't use its agent. ${TAKE_OVER}`,
-};
-
-/**
- * Why an automation's schedule or webhook waits: its agent is archived, so no one runs it until it
- * has another; it runs under no admin's name; or the admin it runs for can't run it now.
- */
-export const PauseReason = Schema.Literals(Struct.keys(PAUSES));
-export type PauseReason = typeof PauseReason.Type;
-
-/**
- * The admin an automation's schedule or webhook runs for, while their own run of it would be
- * allowed; otherwise why it is paused. One set up before sponsors were recorded has none.
- */
-export const checkSponsor = <Sponsor extends Pick<User, "id" | "role" | "state">>(
-  sponsor: Sponsor | null,
-  agent: Pick<Agent, "status" | "creatorUserId" | "isPublished"> | null,
-): Result.Result<Sponsor, PauseReason> => {
-  const refusal = findRunRefusal(sponsor, agent);
-  // Whoever it runs for: taking it over wouldn't resume it, only another agent does.
-  if (refusal === "agent_archived") return Result.fail(refusal);
-  if (sponsor === null) return Result.fail("no_sponsor");
-  if (sponsor.state !== "active") return Result.fail("sponsor_inactive");
-  if (refusal === null) return Result.succeed(sponsor);
-  return Result.fail(refusal === "not_admin" ? "sponsor_not_admin" : refusal);
-};
-
-/** A due run or webhook request of an automation that waits for an admin to resume it. */
-export class Paused extends Schema.TaggedError<Paused>()("AutomationPaused", {
-  reason: PauseReason,
-}) {
+/** A due run or webhook request of an automation whose agent is archived. */
+export class Paused extends Schema.TaggedError<Paused>()("AutomationPaused", {}) {
   override get message(): string {
-    return `This automation is paused. ${PAUSES[this.reason]}`;
+    return "This automation is paused: its agent is archived. An admin resumes it by choosing another agent in its settings.";
   }
 }
 
-/** The automation as `viewerId` sees it: the secret in its webhook URL reaches its sponsor alone. */
-export const hideWebhookToken = (automation: Automation, viewerId: string): Automation => {
-  if (automation.sponsorUserId === viewerId) return automation;
+/** The automation as an agent's run sees it: without the secret in its webhook URL. */
+export const hideWebhookToken = (automation: Automation): Automation => {
   const { webhookToken: _, ...rest } = automation;
   return rest;
 };

@@ -11,7 +11,7 @@ import { documentReading } from "@t45/capabilities/document-extraction";
 import { projectOperations } from "@t45/capabilities/projects";
 import { stepScripts } from "@t45/capabilities/step-scripts";
 import { stepOperations } from "@t45/capabilities/steps";
-import type { Operation, Standing } from "@t45/contracts/models/Grant";
+import { allowsAdminsOnly, type Operation } from "@t45/contracts/models/Grant";
 import type { Role } from "@t45/contracts/models/User";
 import {
   COLLECTIONS_CAPABILITY_ID,
@@ -36,9 +36,6 @@ import { Authority } from "../runtime/Authority.ts";
 import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
 
 const allowsAnyone = () => true;
-/** Whoever an agent acts for administers the organization: every person in its chain is an admin. */
-const allowsAdminsOnly = (standing: Standing) =>
-  standing.kind !== "user" || standing.role === "admin";
 const granted = (...capabilities: ReadonlyArray<string>): Operation => ({
   allows: allowsAnyone,
   capabilities,

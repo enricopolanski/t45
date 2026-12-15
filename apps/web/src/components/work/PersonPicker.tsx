@@ -16,6 +16,8 @@ interface PersonPickerProps {
   readonly "aria-label"?: string;
   /** Whether agents are offered too, as for membership. */
   readonly canPickAgents?: boolean;
+  /** Automations offered too, as for a collection their own runs use. */
+  readonly automations?: ReadonlyArray<{ readonly id: string; readonly title: string }>;
 }
 
 /**
@@ -30,11 +32,15 @@ export function PersonPicker({
   placeholder,
   disabled,
   canPickAgents,
+  automations = [],
   ...rest
 }: PersonPickerProps) {
   const t = useTranslation();
   const directory = useWorkDirectory();
-  const actors = assignablePeople(canPickAgents ? directory : { ...directory, agents: [] });
+  const actors = [
+    ...assignablePeople(canPickAgents ? directory : { ...directory, agents: [] }),
+    ...automations.map(({ id, title }) => ({ id, label: title })),
+  ];
   return (
     <Select
       value={value === null ? (noneLabel === undefined ? null : NONE) : value}

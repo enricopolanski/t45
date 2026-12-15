@@ -17,7 +17,7 @@ import type { Role } from "./User.ts";
  */
 export const Principal = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("user"), id: Schema.String }),
-  /** A project sponsors its tickets: being assigned to a step is not sponsorship. */
+  /** A project answers for its tickets; being assigned to a step doesn't. */
   Schema.Struct({ kind: Schema.Literal("project"), id: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("program"), id: Schema.String, version: Schema.Int }),
 ]);
@@ -51,7 +51,18 @@ export type Standing =
       readonly capabilities: ReadonlyArray<string>;
     }
   | { readonly kind: "project"; readonly id: string; readonly isActive: boolean }
+  /** An automation its schedule or webhook runs: first in its chain, it has access of its own. */
+  | {
+      readonly kind: "automation";
+      readonly id: string;
+      readonly role: Role;
+      readonly isActive: boolean;
+    }
   | { readonly kind: "program"; readonly id: string; readonly isActive: boolean };
+
+/** Admins' work: every person in a chain is an admin, and so is an automation that runs by itself. */
+export const allowsAdminsOnly = (standing: Standing) =>
+  (standing.kind !== "user" && standing.kind !== "automation") || standing.role === "admin";
 
 /** Something an execution does, and who may do it. */
 export interface Operation {
@@ -78,11 +89,10 @@ export const isPermitted = (standings: ReadonlyArray<Standing | null>, operation
   );
 
 /**
- * Whether someone answers for a chain: a person or a project in it. No path runs for programs
- * alone; a schedule or webhook runs for the admin who set it up.
+ * Whether a program started a chain by itself, no person or project before it: an automation run
+ * by its schedule or webhook, which acts as itself.
  */
-export const isSponsored = (chain: ReadonlyArray<Principal>) =>
-  chain.some((principal) => principal.kind !== "program");
+export const isSelfStarted = (chain: ReadonlyArray<Principal>) => chain[0]?.kind === "program";
 
 const isSamePrincipal = (left: Principal, right: Principal) =>
   left.kind === right.kind && left.id === right.id;

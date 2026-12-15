@@ -5,7 +5,6 @@ import {
   type Automation,
   AutomationId,
   type Phase,
-  compareSchedules,
   hideWebhookToken,
 } from "@t45/contracts/models/Automation";
 import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
@@ -117,21 +116,13 @@ export const layer = Automations.middleware(Authorization).toLayer(
     });
 
     const list = Effect.gen(function* () {
-      const { id: actorId } = yield* CurrentActor;
+      const { id: actorId, chatId } = yield* CurrentActor;
       const [automatedRuns, allAutomations] = yield* Effect.all(
         [chatRepository.origins.listAutomated, automations.list],
         { concurrency: "unbounded" },
       );
-      const pauseReasons = new Map(
-        yield* Effect.forEach(
-          allAutomations,
-          (automation) =>
-            Effect.map(
-              runs.findPauseReason(automation),
-              (reason) => [automation.id, reason] as const,
-            ),
-          { concurrency: "unbounded" },
-        ),
+      const paused = new Set(
+        yield* Effect.filter(allAutomations, runs.isPaused, { concurrency: "unbounded" }),
       );
       const reached = yield* workflowService.listReachedSteps(
         actorId,
@@ -167,8 +158,8 @@ export const layer = Automations.middleware(Authorization).toLayer(
           if (status === "running") latestRunningStepIds.add(trigger.stepId);
         }
         return {
-          ...hideWebhookToken(automation, actorId),
-          pauseReason: pauseReasons.get(automation.id) ?? null,
+          ...(chatId === undefined ? automation : hideWebhookToken(automation)),
+          isPaused: paused.has(automation),
           runs: matchingRuns.map(({ trigger, ...run }) => {
             const stepId = trigger.type === "step" ? trigger.stepId : null;
             const info = stepId === null ? undefined : stepInfoById.get(stepId);
@@ -296,16 +287,13 @@ export const layer = Automations.middleware(Authorization).toLayer(
           yield* requireUse(yield* requireActiveAgent(settings.agentId));
           yield* requirePhases(settings.nextPhases);
           const now = yield* DateTime.now;
-          const automation = yield* schedules.withSchedule(
-            {
-              ...settings,
-              id: AutomationId.make(yield* random.uuidV4()),
-              isArchived: false,
-              createdAt: now,
-              updatedAt: now,
-            },
-            (yield* CurrentActor).id,
-          );
+          const automation = yield* schedules.withSchedule({
+            ...settings,
+            id: AutomationId.make(yield* random.uuidV4()),
+            isArchived: false,
+            createdAt: now,
+            updatedAt: now,
+          });
           yield* automations.save(automation);
           return automation;
         }),
@@ -338,12 +326,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
                 ...(settings.agentId === saved.agentId ? [] : [agent]),
                 ...phaseAgents,
               ];
-              // Whoever sets up a new schedule is whom it runs for: they must be able to use its agent.
-              if (
-                settings.agentId !== saved.agentId ||
-                compareSchedules(saved.schedule, settings.schedule) === "new"
-              )
-                yield* requireUse(agent);
+              if (settings.agentId !== saved.agentId) yield* requireUse(agent);
               const { id: actorId } = yield* CurrentActor;
               for (const workflow of changed.length > 0 ? yield* workflows.listAttaching(id) : [])
                 for (const each of changed) {
@@ -366,7 +349,6 @@ export const layer = Automations.middleware(Authorization).toLayer(
                   ...settings,
                   updatedAt: yield* DateTime.now,
                 },
-                actorId,
                 saved,
               );
               yield* commandLog.append({
@@ -380,20 +362,11 @@ export const layer = Automations.middleware(Authorization).toLayer(
           .pipe(
             Effect.flatMap(found),
             Effect.flatMap((automation) =>
-              Effect.map(CurrentActor, ({ id }) => hideWebhookToken(automation, id)),
+              Effect.map(CurrentActor, ({ chatId }) =>
+                chatId === undefined ? automation : hideWebhookToken(automation),
+              ),
             ),
           ),
-      "automations.takeOver": ({ id }) =>
-        automations
-          .modify(
-            id,
-            Effect.fnUntraced(function* (saved) {
-              // Its runs will act for the caller, who must be able to use its agent.
-              yield* requireUse(yield* requireActiveAgent(saved.agentId));
-              return yield* schedules.takeOver(saved, (yield* CurrentActor).id);
-            }),
-          )
-          .pipe(Effect.flatMap(found)),
       "automations.archive": ({ id }) =>
         Effect.gen(function* () {
           yield* found(yield* automations.get(id));

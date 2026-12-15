@@ -12,9 +12,9 @@ const decodeId = Schema.decodeUnknownOption(AutomationId);
 const notFound = HttpServerResponse.jsonUnsafe({ error: "Not found" }, { status: 404 });
 
 /**
- * A request to an automation's webhook URL runs it for its sponsor, with the request's body after
- * its prompt. The secret in the URL is the only check of the caller, so a wrong one answers as an
- * unknown automation; while the sponsor can't run it, the request is refused with why. A
+ * A request to an automation's webhook URL runs it as itself, with the request's body after its
+ * prompt. The secret in the URL is the only check of the caller, so a wrong one answers as an
+ * unknown automation; while the automation is paused, the request is refused with why. A
  * `reference` query parameter names the run, so agents can wait on it: a request repeating the
  * reference and body answers the run the first started, and another body under it is refused.
  */
@@ -36,7 +36,7 @@ const webhook = HttpRouter.add(
     const reference = new URL(request.url, "http://hook").searchParams.get("reference") ?? "";
     const body = yield* request.text.pipe(Effect.orDie);
     const run = yield* (yield* AutomationRuns)
-      .startForSponsor(
+      .startByItself(
         automation,
         {
           title: automation.title,
@@ -56,7 +56,6 @@ const webhook = HttpRouter.add(
     if (failure._tag === "AutomationPaused") {
       yield* Effect.logWarning("Refused a webhook request: its automation is paused", {
         automationId: automation.id,
-        reason: failure.reason,
       });
       return HttpServerResponse.jsonUnsafe({ error: failure.message }, { status: 403 });
     }

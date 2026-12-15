@@ -1,7 +1,6 @@
 import {
   type Grant,
   isPermitted,
-  isSponsored,
   type Operation,
   type Principal,
   type Standing,
@@ -15,9 +14,13 @@ import * as SqlClient from "effect/sql/SqlClient";
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
 
-  /** Each principal as it stands now; null for one that no longer exists. Read inside the caller's transaction. */
+  /**
+   * Each principal as it stands now; null for one that no longer exists. Read inside the caller's
+   * transaction. An automation stands with access of its own only first in the chain, where its
+   * schedule or webhook started it; under someone, it adds none and takes none.
+   */
   const standingsOf = (chain: ReadonlyArray<Principal>) =>
-    Effect.forEach(chain, (principal): Effect.Effect<Standing | null> => {
+    Effect.forEach(chain, (principal, index): Effect.Effect<Standing | null> => {
       switch (principal.kind) {
         case "user":
           return sql<{ readonly role: Role; readonly state: string }>`SELECT role, state FROM users
@@ -53,13 +56,24 @@ const make = Effect.gen(function* () {
             readonly agentStatus: string | null;
             readonly agentRole: Role | null;
             readonly capabilities: ReadonlyArray<string> | null;
+            readonly automationRole: Role | null;
           }>`SELECT p.kind, a.status AS "agentStatus", a.role AS "agentRole",
+              m.role AS "automationRole",
               (SELECT jsonb_agg(capability_id) FROM agent_capabilities c WHERE c.agent_id = a.id) AS capabilities
             FROM programs p
             LEFT JOIN agents a ON p.kind = 'agent' AND a.id = p.id
+            LEFT JOIN automations m ON p.kind = 'automation' AND m.id = p.id
             WHERE p.id = ${principal.id}`.pipe(
             Effect.map(([row]): Standing | null => {
               if (row === undefined) return null;
+              // Archiving one lets its runs under way finish.
+              if (index === 0 && row.automationRole !== null)
+                return {
+                  kind: "automation",
+                  id: principal.id,
+                  role: row.automationRole,
+                  isActive: true,
+                };
               if (row.kind !== "agent")
                 return { kind: "program", id: principal.id, isActive: true };
               return {
@@ -86,13 +100,12 @@ const make = Effect.gen(function* () {
     );
 
   /**
-   * Whether everyone in a grant still stands: someone answers for it, everyone in it is found and
-   * active, and every person is still in the scope's project. Checked at each turn, claim and tool
-   * call, so a revocation takes effect at the next one.
+   * Whether everyone in a grant still stands: everyone in it is found and active, and every person
+   * is still in the scope's project. Checked at each turn, claim and tool call, so a revocation
+   * takes effect at the next one.
    */
   const isStanding = (grant: Grant) =>
     Effect.gen(function* () {
-      if (!isSponsored(grant.chain)) return false;
       const standings = yield* standingsOf(grant.chain);
       if (!isPermitted(standings, { allows: () => true })) return false;
       const projectId = grant.scope.projectId;

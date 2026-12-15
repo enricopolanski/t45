@@ -7,7 +7,7 @@ import { XIcon } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 
 import { api } from "../../rpc/api";
-import { useApiQuery } from "../../state/rpc";
+import { apiQuery, useApiQuery } from "../../state/rpc";
 import {
   ColumnSwitch,
   FieldsEditor,
@@ -121,6 +121,8 @@ function LockedField({
   );
 }
 
+const automationList = apiQuery("automations.list")(undefined);
+
 /**
  * Where an admin defines a collection: its title, fields, primary key and the members who use its
  * records. Once it has records, its fields only grow.
@@ -136,6 +138,7 @@ export function CollectionEditor({
   const id = useId();
   const navigate = useNavigate();
   const directory = useWorkDirectory();
+  const automations = useApiQuery(automationList).data ?? [];
   const { data: collections, refresh } = useApiQuery(collectionListQuery);
   const linkable = collections ?? [];
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -371,7 +374,9 @@ export function CollectionEditor({
           </p>
           <ul className="flex flex-col gap-1">
             {draft.memberUserIds.map((userId) => {
-              const name = actorName(directory, userId);
+              const name =
+                automations.find((automation) => automation.id === userId)?.title ??
+                actorName(directory, userId);
               return (
                 <li key={userId} className="flex items-center gap-2 text-sm">
                   {name}
@@ -404,6 +409,7 @@ export function CollectionEditor({
             placeholder={t("Add a member")}
             disabled={busy}
             canPickAgents
+            automations={automations}
           />
         </section>
       ) : null}

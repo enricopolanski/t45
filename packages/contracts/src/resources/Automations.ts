@@ -10,7 +10,6 @@ import {
   Refused as AutomationRefused,
   Automation,
   AutomationId,
-  PauseReason,
   Phase,
 } from "../models/Automation.ts";
 import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
@@ -25,6 +24,7 @@ const Settings = Struct.pick(Automation.fields, [
   "firstPhaseTitle",
   "nextPhases",
   "schedule",
+  "role",
   "isStartableByAgents",
   "resultSchema",
   "runQueue",
@@ -62,8 +62,8 @@ export type AutomationRun = typeof AutomationRun.Type;
 
 export const AutomationSummary = Schema.Struct({
   ...Automation.fields,
-  /** Why its schedule or webhook waits for an admin to take it over; null while it runs. */
-  pauseReason: Schema.NullOr(PauseReason),
+  /** Whether its schedule or webhook waits for another agent, its own being archived. */
+  isPaused: Schema.Boolean,
   /** Newest first. */
   runs: Schema.Array(AutomationRun),
 });
@@ -82,11 +82,6 @@ export const Automations = RpcGroup.make(
     success: Automation,
     error: Errors,
   }),
-  /**
-   * Its schedule or webhook runs for the caller from now on, as if they had set it up: a webhook
-   * gets a new URL, and the old one stops working.
-   */
-  Rpc.make("takeOver", { payload: { id: AutomationId }, success: Automation, error: Errors }),
   /** For good: it starts no new run; a run under way finishes. */
   Rpc.make("archive", { payload: { id: AutomationId }, error: NotFound }),
 )

@@ -28,12 +28,14 @@ import {
   snapshotAt,
 } from "@t45/contracts/models/Chart";
 import {
+  allowsAdminsOnly,
   childGrant,
   depthOf,
   Grant,
   initiatorOf,
   Principal,
   isRecursive,
+  isSelfStarted,
   rootGrant,
   type Scope,
 } from "@t45/contracts/models/Grant";
@@ -469,15 +471,14 @@ const make = Effect.gen(function* () {
     maySend: (execution, _event, sender) => mayReachAsStarter(execution, sender),
     mayControl: mayReachAsStarterOrAdmin,
   };
-  // A plain chart has no host: it starts for a chain whose people are organization admins, as
-  // they publish it.
+  // A plain chart has no host: starting one is admins' work, as publishing it is.
   accesses.set("chart", {
     ...defaultAccess,
     findStartRefusal: (_programId, { chain }) =>
       Effect.gen(function* () {
-        const people = chain.filter((principal) => principal.kind === "user");
-        const admins = yield* Effect.filter(people, (person) => authority.isOrgAdmin([person]));
-        return people.length > 0 && admins.length === people.length
+        const isAnswered =
+          isSelfStarted(chain) || chain.some((principal) => principal.kind === "user");
+        return isAnswered && (yield* authority.isAllowed(chain, { allows: allowsAdminsOnly }))
           ? null
           : "A chart starts only when everyone it would act for is an organization admin.";
       }),
@@ -2399,7 +2400,10 @@ const make = Effect.gen(function* () {
       readonly input: Schema.Json;
       /** Who it acts for and where: the execution acts for this chain and its program, within this scope. */
       readonly starter: { readonly chain: ReadonlyArray<Principal>; readonly scope: Scope };
-      /** Who starts it, as its first turn's effects see them; the starter's chain when left out. */
+      /**
+       * Who starts it, as its first turn's effects see them; when left out the starter's chain, or
+       * the program itself when nobody starts it, as for an automation's schedule.
+       */
       readonly sender?: ReadonlyArray<Principal>;
       readonly commandId?: string;
     }) =>
@@ -2441,7 +2445,9 @@ const make = Effect.gen(function* () {
             input: request.input,
             grant,
             parent: null,
-            sender: request.sender ?? request.starter.chain,
+            sender:
+              request.sender ??
+              (request.starter.chain.length === 0 ? grant.chain : request.starter.chain),
             budget: { starts: 0, raised: 0 },
           });
           return { executionId: id };

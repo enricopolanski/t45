@@ -9,7 +9,6 @@ import { AgentRunInput } from "@t45/contracts/models/AgentProgram";
 import {
   type Automation,
   AutomationId,
-  checkSponsor,
   findRunRefusal,
   Paused,
   type RunRefusal,
@@ -23,7 +22,7 @@ import {
 } from "@t45/contracts/models/AutomationProgram";
 import { ChatId, type InputPayload, inputRefusal } from "@t45/contracts/models/Chat";
 import type { Trigger } from "@t45/contracts/models/ChatOrigin";
-import type { Principal, Scope } from "@t45/contracts/models/Grant";
+import { isSelfStarted, type Principal, type Scope } from "@t45/contracts/models/Grant";
 import type { Failure } from "@t45/contracts/models/Program";
 import type { ValueSchema } from "@t45/contracts/models/ValueSchema";
 import type { AutomationSkipReason } from "@t45/contracts/models/Workflow";
@@ -154,9 +153,10 @@ const make = Effect.gen(function* () {
 
   /**
    * Why `starter` may not start an automation through its protocol; null when it may. Everyone the
-   * starting chain acts for must be an organization admin who can use its agent; a running agent
-   * besides needs Run automations, for an automation people let agents start. No run starts an
-   * automation it runs under.
+   * starting chain acts for must be an organization admin who can use its agent; a chain an
+   * automation started by itself acts for no one, so it only needs the agent active. A running
+   * agent besides needs Run automations, for an automation people let agents start. No run starts
+   * an automation it runs under.
    */
   const findStartRefusal = (automationId: string, { chain, parent }: Starter) =>
     Effect.gen(function* () {
@@ -172,6 +172,8 @@ const make = Effect.gen(function* () {
           return "This automation's settings don't let other agents' runs start it.";
       }
       const agent = yield* agents.get(automation.agentId);
+      if (isSelfStarted(chain))
+        return agent?.status === "active" ? null : RUN_REFUSALS.agent_archived;
       const people = yield* Effect.forEach(
         chain.filter((principal) => principal.kind === "user"),
         (person) => users.get(person.id),
@@ -233,13 +235,8 @@ const make = Effect.gen(function* () {
         Effect.catchTags({ EffectRefused: Effect.die }),
       );
 
-  /** The admin the automation's schedule or webhook runs for now, or why it is paused. */
-  const findSponsor = (automation: Automation) =>
-    Effect.gen(function* () {
-      const sponsor =
-        automation.sponsorUserId === undefined ? null : yield* users.get(automation.sponsorUserId);
-      return checkSponsor(sponsor, yield* agents.get(automation.agentId));
-    });
+  const isAgentArchived = (automation: Automation) =>
+    Effect.map(agents.get(automation.agentId), (agent) => agent?.status !== "active");
 
   return {
     findStartRefusal,
@@ -248,25 +245,20 @@ const make = Effect.gen(function* () {
         stepRuns = registered;
       }),
     start,
-    /** Why the automation's schedule or webhook is paused; null while it runs for its sponsor, or has neither. */
-    findPauseReason: (automation: Automation) =>
-      automation.schedule === undefined
-        ? Effect.succeed(null)
-        : Effect.map(findSponsor(automation), (sponsor) =>
-            Result.isFailure(sponsor) ? sponsor.failure : null,
-          ),
+    /** Whether the automation's schedule or webhook waits for another agent: its own is archived. */
+    isPaused: (automation: Automation) =>
+      automation.schedule === undefined ? Effect.succeed(false) : isAgentArchived(automation),
     /**
-     * Starts a run of the automation's schedule or webhook as a root, for its sponsor; refused,
-     * saying why, while they can't run it.
+     * Starts a run of the automation's schedule or webhook: the automation acts as itself, with its
+     * own role, for no one. Refused while it is paused.
      */
-    startForSponsor: (automation: Automation, input: AutomationRunInput, commandId?: string) =>
+    startByItself: (automation: Automation, input: AutomationRunInput, commandId?: string) =>
       Effect.gen(function* () {
-        const sponsor = yield* findSponsor(automation);
-        if (Result.isFailure(sponsor)) return yield* new Paused({ reason: sponsor.failure });
+        if (yield* isAgentArchived(automation)) return yield* new Paused();
         return yield* start({
           automationId: automation.id,
           input,
-          starter: { chain: [{ kind: "user", id: sponsor.success.id }], scope: {} },
+          starter: { chain: [], scope: {} },
           ...(commandId === undefined ? {} : { commandId }),
         });
       }),

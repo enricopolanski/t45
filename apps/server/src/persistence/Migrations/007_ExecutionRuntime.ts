@@ -658,11 +658,25 @@ const runnerExecution = `ALTER TABLE chats ADD COLUMN runner_execution_id TEXT`;
 const uploads = [`ALTER TABLE attachments ADD COLUMN execution_id TEXT`];
 
 /**
- * A schedule or webhook runs for the admin who set it up, whom nothing recorded until now. A guess
- * would act with the rights of an admin who never chose to, so it waits paused until an admin runs
- * it under their name, which also gives a webhook a new URL.
+ * An automation its schedule or webhook runs acts as itself, with a role and a place on
+ * collections' lists like an agent's. Until now such a run reached what its agents did, so one set
+ * up before gets its agents' role and places and goes on reaching the same.
  */
-const sponsors = [`ALTER TABLE automations ADD COLUMN sponsor_user_id TEXT`];
+const automationAgents = `SELECT m.id AS automation_id, a.id, a.role FROM automations m JOIN agents a
+    ON a.id = m.agent_id OR a.id IN (
+      SELECT phase ->> 'agentId' FROM jsonb_array_elements(COALESCE(m.next_phases, '[]')::jsonb) phase)
+  WHERE m.schedule IS NOT NULL`;
+const automationAccess = [
+  `ALTER TABLE automations ADD COLUMN role TEXT NOT NULL DEFAULT 'member'
+    CHECK (role IN ('admin', 'member'))`,
+  `UPDATE automations SET role = 'admin'
+    WHERE id IN (SELECT automation_id FROM (${automationAgents}) a WHERE a.role = 'admin')`,
+  `UPDATE collections c SET member_user_ids = (c.member_user_ids::jsonb || listed.ids)::text
+    FROM (SELECT l.id, jsonb_agg(DISTINCT a.automation_id) AS ids
+      FROM collections l JOIN (${automationAgents}) a ON l.member_user_ids::jsonb ? a.id
+      GROUP BY l.id) listed
+    WHERE listed.id = c.id`,
+];
 
 /**
  * The version of the deployment's built-ins a Cloudflare instance last applied, kept with the data
@@ -676,7 +690,7 @@ const appliedBuiltIns = `CREATE TABLE applied_built_ins (
 
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  for (const statement of [...statements, ...takeoverNotice, ...sponsors, appliedBuiltIns])
+  for (const statement of [...statements, ...takeoverNotice, ...automationAccess, appliedBuiltIns])
     yield* sql.unsafe(statement);
   // Runs carried over take their automation's result schema as publishing it leaves it.
   yield* publishAutomations;

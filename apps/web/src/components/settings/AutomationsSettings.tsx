@@ -1,5 +1,5 @@
 import { type Message, useLocale, useTranslation } from "~/i18n/locale";
-import { type Automation, type PauseReason, webhookPath } from "@t45/contracts/models/Automation";
+import { type Automation, webhookPath } from "@t45/contracts/models/Automation";
 import { canUse } from "@t45/contracts/models/Agent";
 import type { AutomationRun, AutomationSummary } from "@t45/contracts/resources/Automations";
 import { Link } from "@tanstack/react-router";
@@ -17,7 +17,6 @@ import {
   PlusIcon,
   SquareIcon,
   TimerIcon,
-  UserCheckIcon,
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -61,9 +60,9 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RunHistory } from "../work/RunPage";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
-import { useWorkDirectory } from "../work/useWorkDirectory";
-import { actorName, runNumber, runTitle } from "../work/workLogic";
+import { runNumber, runTitle } from "../work/workLogic";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
+import { RoleSelect } from "./OrganizationSettings";
 import {
   draftOf,
   type DraftPhase,
@@ -74,17 +73,6 @@ import {
 } from "./automationsSettings.logic";
 
 const automationList = apiWatch("automations.watch", { idleTtlMs: 30_000 })(undefined);
-
-const PAUSED_BECAUSE = {
-  agent_archived: "Paused: its agent is archived. Choose another agent to resume.",
-  no_sponsor: "Paused: it runs under no admin's name. Run it under your name to resume.",
-  sponsor_inactive:
-    "Paused: it runs for {0}, who is no longer active. Run it under your name to resume.",
-  sponsor_not_admin:
-    "Paused: it runs for {0}, who is no longer an admin. Run it under your name to resume.",
-  agent_unavailable:
-    "Paused: it runs for {0}, who can't use its agent. Run it under your name to resume.",
-} as const satisfies Record<PauseReason, Message>;
 
 function reportFailure(title: string, description: string) {
   toastManager.add({ type: "error", title, description });
@@ -102,7 +90,6 @@ export function AutomationsSettings({
   const automations = automationsQuery.data;
   const [editor, setEditor] = useState<{ automation: Automation | null } | null>(null);
   const selected = automations?.find(({ id }) => id === selectedId) ?? null;
-  const sponsorName = actorName(useWorkDirectory(), selected?.sponsorUserId ?? null);
   const shown = selected === null ? (automations ?? []) : [selected];
   const runs = shown
     .flatMap((automation) =>
@@ -169,17 +156,13 @@ export function AutomationsSettings({
           </p>
           {selected?.schedule !== undefined && (
             <p className="text-sm text-muted-foreground">
-              {selected.pauseReason !== null
-                ? t(PAUSED_BECAUSE[selected.pauseReason], sponsorName)
+              {selected.isPaused
+                ? t("Paused: its agent is archived. Choose another agent to resume.")
                 : selected.schedule.type === "webhook"
-                  ? t("Runs for {0} on each request to its webhook URL", sponsorName)
+                  ? t("Runs on each request to its webhook URL")
                   : selected.nextRunAt === undefined
                     ? null
-                    : t(
-                        "Runs for {0} by itself, next at {1}",
-                        sponsorName,
-                        formatDayAwareTimestamp(selected.nextRunAt),
-                      )}
+                    : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
             </p>
           )}
         </div>
@@ -237,8 +220,6 @@ function AutomationActions({
 }) {
   const t = useTranslation();
   const { isBusy, act } = useGuardedAction();
-  const viewerId = useSession()?.userId;
-  // Only the admin it runs for gets its webhook URL.
   const path = webhookPath(automation);
   const { copyToClipboard } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: t("Webhook URL copied") }),
@@ -281,26 +262,6 @@ function AutomationActions({
           <MenuItem onClick={() => copyToClipboard(new URL(path, window.location.origin).href)}>
             <CopyIcon />
             {t("Copy webhook URL")}
-          </MenuItem>
-        )}
-        {automation.schedule !== undefined && automation.sponsorUserId !== viewerId && (
-          <MenuItem
-            onClick={() =>
-              void act(t("Could not take over automation"), async () => {
-                await api("automations.takeOver", { id: automation.id });
-                toastManager.add({
-                  type: "success",
-                  title: t("It runs under your name now"),
-                  ...(automation.schedule?.type === "webhook"
-                    ? { description: t("Its old webhook URL no longer works: copy the new one.") }
-                    : {}),
-                });
-                onChanged();
-              })
-            }
-          >
-            <UserCheckIcon />
-            {t("Run under my name")}
           </MenuItem>
         )}
         <MenuItem
@@ -601,6 +562,22 @@ function AutomationEditorDialog({
 
             <WhenField when={draft.when} onChange={(when) => patch({ when })} />
 
+            {draft.when.type !== "never" && (
+              <Field label={t("Access when it runs by itself")}>
+                <RoleSelect
+                  value={draft.role}
+                  label={t("Access when it runs by itself")}
+                  disabled={saving}
+                  onChange={(role) => patch({ role })}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t(
+                    "A member reads published collections and edits those that list it; an admin reaches all of them. Its agent's own limits apply too.",
+                  )}
+                </p>
+              </Field>
+            )}
+
             <label className="flex items-start gap-2 text-sm">
               <Checkbox
                 checked={draft.isStartableByAgents ?? false}
@@ -610,7 +587,7 @@ function AutomationEditorDialog({
                 <span className="block">{t("Other agents' runs can start it")}</span>
                 <span className="block text-xs text-muted-foreground">
                   {t(
-                    "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent.",
+                    "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent, or from an automation that runs by itself.",
                   )}
                 </span>
               </span>

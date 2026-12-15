@@ -147,15 +147,16 @@ const make = Effect.gen(function* () {
 
   /**
    * Everyone a call acts for, each of whom must be allowed what it does: `actor` alone, or with an
-   * agent run's token every person and agent in its chain, as each stands now.
+   * agent run's token every person and agent in its chain and the automation that started it by
+   * itself, as each stands now.
    */
   const partiesOf = Effect.fnUntraced(function* (actor: Party) {
-    const { run, actorIds } = yield* callerOf(actor.id);
+    const { run, actorIds, automation } = yield* callerOf(actor.id);
     if (run === null) return [actor];
     const parties = yield* Effect.forEach(actorIds, activeActor, { concurrency: "unbounded" });
     if (!parties.every((party) => party !== null))
       return yield* new AccessDenied({ message: "Someone this run acts for may no longer act." });
-    return parties;
+    return automation === null ? parties : [...parties, automation];
   });
 
   /** Whether all `parties` read the collection's records: a subcollection's are its parent's. */

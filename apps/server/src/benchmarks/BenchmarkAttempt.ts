@@ -179,14 +179,9 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
   if (automation !== undefined) {
     if (workflow === undefined)
       return yield* Effect.die(new Error("An automation runs only on a recorded step."));
-    // It runs only when started on the step, as a person starts it, so it runs for no admin.
+    // It runs only when started on the step, as a person starts it.
     yield* (yield* AutomationRepository).save({
-      ...Struct.omit(automation.automation, [
-        "schedule",
-        "nextRunAt",
-        "webhookToken",
-        "sponsorUserId",
-      ]),
+      ...Struct.omit(automation.automation, ["schedule", "nextRunAt", "webhookToken"]),
       isArchived: false,
     });
   }
