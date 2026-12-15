@@ -1,10 +1,9 @@
 import type { Agent } from "@t45/contracts/models/Agent";
-import { AutomationId } from "@t45/contracts/models/Automation";
 import { assert, describe, it } from "@effect/vitest";
 import { Form } from "@opencode/schema/form";
 import { SessionMessage } from "@opencode/schema/session-message";
 import type { Refused } from "@t45/contracts/models/Chat";
-import type { ChatMessage } from "@t45/contracts/resources/Chats";
+import type { ChatEvent, ChatMessage, PendingInput } from "@t45/contracts/resources/Chats";
 import type { NotFound } from "@t45/contracts/resources/errors";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -85,18 +84,7 @@ describe("chats", () => {
           ],
           ["id_taken", "NotFound", "NotFound"],
         );
-        yield* chats.startAutomation(
-          {
-            type: "manual",
-            automationId: AutomationId.make("fixture"),
-            startedByActorId: "fixture",
-          },
-          agentId,
-          {
-            title: "Nightly",
-            input: typed("Run it."),
-          },
-        );
+        yield* Fixture.startRun(agentId, { title: "Nightly", text: "Run it." });
         assert.deepEqual(yield* listed(chats, alice), [chatId]);
         assert.deepEqual(yield* listed(chats, bob), []);
         assert.deepEqual(yield* listed(chats, admin), []);
@@ -123,31 +111,19 @@ describe("chats", () => {
         const retired = yield* Fixture.addAgent("Retired", { status: "archived", stepTools: true });
         const first = (n: number, agentId: Agent["id"]) =>
           chats.send({ chatId: testChatId(n), agentId, inputId: "input-1", ...typed("Hi") }, alice);
-        const startRun = (agentId: Agent["id"]) =>
-          chats.startAutomation(
-            {
-              type: "manual",
-              automationId: AutomationId.make("fixture"),
-              startedByActorId: "fixture",
-            },
-            agentId,
-            {
-              title: "Report · Read",
-              input: typed("Read the report."),
-            },
-          );
         assert.deepEqual(
           [
             yield* outcomeOf(first(1, quiet)),
             yield* outcomeOf(first(2, retired)),
             yield* outcomeOf(first(3, "agent-gone")),
-            yield* outcomeOf(startRun(retired)),
-            yield* outcomeOf(startRun("agent-ghost")),
           ],
-          Array.from({ length: 5 }, () => "agent_unavailable"),
+          Array.from({ length: 3 }, () => "agent_unavailable"),
         );
 
-        const chatId = yield* startRun(quiet);
+        const chatId = yield* Fixture.startRun(quiet, {
+          title: "Report · Read",
+          text: "Read the report.",
+        });
         assert.equal(
           yield* outcomeOf(chats.send({ chatId, inputId: "steer-1", ...typed("Read it.") }, admin)),
           "NotFound",
@@ -177,16 +153,29 @@ describe("chats", () => {
           ],
           ["input_conflict", "empty_input"],
         );
-        const snapshot = yield* Fixture.next(yield* Fixture.follow(chatId, alice), isSnapshot);
+        const events = yield* Fixture.follow(chatId, alice);
+        const snapshot = yield* Fixture.next(events, isSnapshot);
         assert.deepEqual(
           snapshot.inputs.map((each) => [each.inputId, each.text]),
           [["input-1", "What changed?"]],
         );
         assert.equal(snapshot.chat.status, "running");
 
-        // Cancelling an input the agent hasn't taken withdraws it.
-        yield* chats.cancel({ chatId, inputId: "input-1" }, alice);
-        assert.isNull(yield* repository.input(chatId, "input-1"));
+        // The turn takes the input in a commit before the runner gets it; from then on a cancel is
+        // refused, and the person stops the turn instead.
+        const isTaken = (inputs: ReadonlyArray<PendingInput>) =>
+          inputs.some((each) => each.inputId === "input-1" && each.state === "sent");
+        if (!isTaken(snapshot.inputs))
+          yield* Fixture.next(
+            events,
+            (event): event is Extract<ChatEvent, { readonly _tag: "inputs" }> =>
+              event._tag === "inputs" && isTaken(event.inputs),
+          );
+        assert.equal(
+          yield* outcomeOf(chats.cancel({ chatId, inputId: "input-1" }, alice)),
+          "already_taken",
+        );
+        assert.isNotNull(yield* repository.input(chatId, "input-1"));
       }).pipe(Effect.scoped, Effect.provide(Fixture.layer)),
   );
 
@@ -246,14 +235,10 @@ describe("chats", () => {
         },
         alice,
       );
-      const runId = yield* chats.startAutomation(
-        { type: "manual", automationId: AutomationId.make("fixture"), startedByActorId: "fixture" },
-        agentId,
-        {
-          title: "Inbox digest",
-          input: typed("Summarize the inbox."),
-        },
-      );
+      const runId = yield* Fixture.startRun(agentId, {
+        title: "Inbox digest",
+        text: "Summarize the inbox.",
+      });
       assert.deepEqual(
         [yield* titleOf(2), (yield* repository.get(runId))?.title],
         ["Image: shot.png", "Inbox digest"],
@@ -531,14 +516,11 @@ describe("chats", () => {
   it.effect("reads a chat from T45's copy alone: in pages, long text cut, a message whole", () =>
     Effect.gen(function* () {
       const { runner, chats, agentId } = yield* setup;
-      const chatId = yield* Fixture.seedChat({
-        id: testChatId(1),
-        ownerUserId: alice.userId,
-        agentId,
-      });
+      const chatId = testChatId(1);
       const root = rootSessionId(chatId);
+      yield* chats.send({ chatId, agentId, inputId: "input-1", ...typed("Write a lot.") }, alice);
       const events = yield* Fixture.follow(chatId, alice);
-      yield* Fixture.deliver(events, { chatId, inputId: "input-1", text: "Write a lot." }, alice);
+      yield* Fixture.next(events, Fixture.showing(inputMessageId(chatId, "input-1"), "settled"));
       const long = runner.reply(chatId, "x".repeat(20_000));
       // More than T45's 50-message read page.
       const lines = Array.from({ length: 220 }, (_, at) =>
@@ -577,13 +559,10 @@ describe("chats", () => {
   it.effect("fills a page by the size of its messages as reads send them", () =>
     Effect.gen(function* () {
       const { runner, chats, agentId } = yield* setup;
-      const chatId = yield* Fixture.seedChat({
-        id: testChatId(1),
-        ownerUserId: alice.userId,
-        agentId,
-      });
+      const chatId = testChatId(1);
+      yield* chats.send({ chatId, agentId, inputId: "input-1", ...typed("Search it all.") }, alice);
       const events = yield* Fixture.follow(chatId, alice);
-      yield* Fixture.deliver(events, { chatId, inputId: "input-1", text: "Search it all." }, alice);
+      yield* Fixture.next(events, Fixture.showing(inputMessageId(chatId, "input-1"), "settled"));
       // Results in many parts, each short enough that reads send it whole: about 400 KB apiece.
       const results = runner.reply(chatId, "x".repeat(4_000), { parts: 100 });
       const more = runner.reply(chatId, "y".repeat(4_000), { parts: 100 });

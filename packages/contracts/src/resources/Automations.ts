@@ -3,7 +3,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { ChatId, Refused as ChatRefused, Report } from "../models/Chat.ts";
+import { ChatId, Report } from "../models/Chat.ts";
 import { PhaseNumber, RunStatus } from "../models/ChatOrigin.ts";
 import { StringId } from "../models/primitives.ts";
 import {
@@ -14,6 +14,7 @@ import {
 } from "../models/Automation.ts";
 import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
+import { ExecutionOutcome } from "./Programs.ts";
 
 const Settings = Struct.pick(Automation.fields, [
   "title",
@@ -23,6 +24,7 @@ const Settings = Struct.pick(Automation.fields, [
   "firstPhaseTitle",
   "nextPhases",
   "schedule",
+  "role",
   "isStartableByAgents",
   "resultSchema",
   "runQueue",
@@ -60,22 +62,12 @@ export type AutomationRun = typeof AutomationRun.Type;
 
 export const AutomationSummary = Schema.Struct({
   ...Automation.fields,
+  /** Whether its schedule or webhook waits for another agent, its own being archived. */
+  isPaused: Schema.Boolean,
   /** Newest first. */
   runs: Schema.Array(AutomationRun),
 });
 export type AutomationSummary = typeof AutomationSummary.Type;
-
-/** An agent-started run as it stands; report and answer stay null while it runs. */
-const RunForAgentResult = Schema.Struct({
-  chatId: ChatId,
-  status: RunStatus,
-  /** What the run's report says, if it wrote one. */
-  report: Schema.NullOr(Schema.String),
-  /** The run's final answer, if it gave one. */
-  answer: Schema.NullOr(Schema.String),
-  /** What the run returned with run_return_result, when its automation asks for a result. */
-  result: Schema.NullOr(Schema.Json),
-});
 
 export const Automations = RpcGroup.make(
   Rpc.make("list", { success: Schema.Array(AutomationSummary) }),
@@ -84,10 +76,6 @@ export const Automations = RpcGroup.make(
     payload: Settings,
     success: Automation,
     error: Schema.Union([AutomationRefused, AccessDenied]),
-  }),
-  Rpc.make("runNow", {
-    payload: { id: AutomationId },
-    error: Schema.Union([AutomationRefused, ChatRefused, NotFound, AccessDenied]),
   }),
   Rpc.make("update", {
     payload: { id: AutomationId, ...Settings },
@@ -116,7 +104,7 @@ export const Automations = RpcGroup.make(
       ),
       error: AccessDenied,
     }),
-    /** For a running chat's agent with the "Run automations" capability, in a run no agent started. */
+    /** For a running chat's agent with the "Run automations" capability: what `programs.start` takes. */
     Rpc.make("listStartable", {
       success: Schema.Array(
         Schema.Struct(Struct.pick(Automation.fields, ["id", "title", "prompt", "resultSchema"])),
@@ -124,28 +112,13 @@ export const Automations = RpcGroup.make(
       error: AccessDenied,
     }),
     /**
-     * Starts the automation's run with the input after its prompt, and answers once it ends, or
-     * still running after a while: then `waitForRun` waits on.
-     */
-    Rpc.make("runForAgent", {
-      payload: { automationId: AutomationId, input: Schema.String },
-      success: RunForAgentResult,
-      error: Schema.Union([AutomationRefused, ChatRefused, NotFound, AccessDenied]),
-    }),
-    /** Waits on a run the caller's chat started, as `runForAgent` does. */
-    Rpc.make("waitForRun", {
-      payload: { chatId: ChatId },
-      success: RunForAgentResult,
-      error: NotFound,
-    }),
-    /**
-     * Waits on the newest run a webhook request started with this reference, of an automation the
-     * caller may start, as `runForAgent` does. While no such run exists it waits for one as long,
-     * then answers null.
+     * The newest run a webhook request started with this reference, of an automation the caller
+     * may start, once it ends or as it stands after a while. While none exists it waits a while
+     * for one, then answers null.
      */
     Rpc.make("waitForReference", {
       payload: { reference: Schema.String },
-      success: Schema.NullOr(RunForAgentResult),
+      success: Schema.NullOr(ExecutionOutcome),
       error: AccessDenied,
     }),
   )

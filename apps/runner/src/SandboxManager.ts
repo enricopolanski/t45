@@ -2,7 +2,11 @@ import * as NodeSocketServer from "@effect/platform-node/NodeSocketServer";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import { CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
 import { generateId } from "@t45/contracts/models/primitives";
-import { ExecutionFailed, type ExecutionRequest } from "@t45/contracts/resources/Runner";
+import {
+  ExecutionFailed,
+  type ExecutionRequest,
+  SandboxUnavailable,
+} from "@t45/contracts/resources/Runner";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -15,7 +19,12 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { type NetworkBuilder, NetworkPolicy, Sandbox as Microvm } from "microsandbox";
+import {
+  ExecTimeoutError,
+  type NetworkBuilder,
+  NetworkPolicy,
+  Sandbox as Microvm,
+} from "microsandbox";
 import {
   type AgentSetup,
   agentSetupFiles,
@@ -129,59 +138,69 @@ const write = (vm: Microvm, target: string, content: string | Uint8Array) => {
   );
 };
 
+/** A VM that fails, before the script runs or under it, is the runner's failure: T45 runs it again. */
+const makeSandboxUnavailable = (error: SandboxError) =>
+  new SandboxUnavailable({ reason: error.message });
+
 /** A script in a new VM without network, removed once it has run. */
-const runScript = Effect.fn("SandboxManager.runScript")(
-  function* ({ files, command: [program, ...args], outputPath }: Script) {
-    const vm = yield* Effect.acquireRelease(
-      sdk("create", () =>
-        Microvm.builder(`calculation-${generateId()}`)
-          .image(IMAGE)
-          .pullPolicy("if-missing")
-          .user("agent")
-          .security("restricted")
-          .cpus(1)
-          .memory(512)
-          .ephemeral(true)
-          .network((settings) =>
-            settings.policyFromBuilder(
-              NetworkPolicy.builder().defaultEgress("deny").defaultIngress("deny"),
-            ),
-          )
-          .create(),
-      ),
-      (vm) => sdk("remove", () => vm.destroy()).pipe(Effect.catch(Effect.logWarning)),
-    );
-    for (const [path, content] of files) yield* write(vm, path, content);
-    const ran = yield* sdk("run script", () =>
-      vm.execWith(program, (exec) => exec.args(args).cwd("/work").timeout(30_000)),
-    );
-    if (!ran.success)
-      return yield* new ExecutionFailed({
-        reason: `The calculation exited with code ${ran.code}.`,
-      });
-    if (outputPath === null) return { stdout: ran.stdout(), output: null };
-    const fs = vm.fs();
-    const output = yield* Effect.promise(async () => {
-      const info = await fs.stat(outputPath);
-      if (info.kind !== "file" || info.size === 0 || info.size > ATTACHMENT_MAX_FILE_BYTES)
-        return null;
-      // Hold at most the stated size even if the guest changes the file after stat.
-      const bytes = new Uint8Array(info.size);
-      let length = 0;
-      await using stream = await fs.readStream(outputPath);
-      for await (const chunk of stream) {
-        bytes.set(chunk, length);
-        length += chunk.byteLength;
-      }
-      return length === bytes.length ? bytes : null;
-    }).pipe(Effect.catchDefect(() => Effect.succeed(null)));
-    return { stdout: ran.stdout(), output };
-  },
-  Effect.scoped,
-  Effect.mapError((error) =>
-    error._tag === "ExecutionFailed" ? error : new ExecutionFailed({ reason: error.message }),
-  ),
-);
+const runScript = Effect.fn("SandboxManager.runScript")(function* ({
+  files,
+  command: [program, ...args],
+  outputPath,
+}: Script) {
+  const vm = yield* Effect.acquireRelease(
+    sdk("create", () =>
+      Microvm.builder(`calculation-${generateId()}`)
+        .image(IMAGE)
+        .pullPolicy("if-missing")
+        .user("agent")
+        .security("restricted")
+        .cpus(1)
+        .memory(512)
+        .ephemeral(true)
+        .network((settings) =>
+          settings.policyFromBuilder(
+            NetworkPolicy.builder().defaultEgress("deny").defaultIngress("deny"),
+          ),
+        )
+        .create(),
+    ),
+    (vm) => sdk("remove", () => vm.destroy()).pipe(Effect.catch(Effect.logWarning)),
+  ).pipe(Effect.mapError(makeSandboxUnavailable));
+  for (const [path, content] of files)
+    yield* write(vm, path, content).pipe(Effect.mapError(makeSandboxUnavailable));
+  const ran = yield* sdk("run script", () =>
+    vm.execWith(program, (exec) => exec.args(args).cwd("/work").timeout(30_000)),
+  ).pipe(
+    // Out of time is the script's own failure: run again, it would only time out again.
+    Effect.mapError((error) =>
+      error.cause instanceof ExecTimeoutError
+        ? new ExecutionFailed({ reason: "The calculation did not finish within 30 seconds." })
+        : makeSandboxUnavailable(error),
+    ),
+  );
+  if (!ran.success)
+    return yield* new ExecutionFailed({
+      reason: `The calculation exited with code ${ran.code}.`,
+    });
+  if (outputPath === null) return { stdout: ran.stdout(), output: null };
+  const fs = vm.fs();
+  const output = yield* Effect.promise(async () => {
+    const info = await fs.stat(outputPath);
+    if (info.kind !== "file" || info.size === 0 || info.size > ATTACHMENT_MAX_FILE_BYTES)
+      return null;
+    // Hold at most the stated size even if the guest changes the file after stat.
+    const bytes = new Uint8Array(info.size);
+    let length = 0;
+    await using stream = await fs.readStream(outputPath);
+    for await (const chunk of stream) {
+      bytes.set(chunk, length);
+      length += chunk.byteLength;
+    }
+    return length === bytes.length ? bytes : null;
+  }).pipe(Effect.catchDefect(() => Effect.succeed(null)));
+  return { stdout: ran.stdout(), output };
+}, Effect.scoped);
 
 const writeAgentSetup = Effect.fn("SandboxManager.writeAgentSetup")(function* (
   vm: Microvm,
@@ -293,7 +312,7 @@ const start = Effect.fn("SandboxManager.start")(function* (
     ),
   );
   return {
-    opencode: yield* connectOverHttp(`http://127.0.0.1:${hostPort}`, password, agent),
+    opencode: yield* connectOverHttp(`http://127.0.0.1:${hostPort}`, password, agent.mcpServers),
     write: (path: string, content: Uint8Array) => write(vm, `/work/${path}`, content),
     // Only a removed VM has flushed its disk.
     save: remove.pipe(Effect.andThen(disk.save)),

@@ -7,20 +7,19 @@ import { AttachmentId } from "../models/Attachment.ts";
 import { AutomationId, Handoff } from "../models/Automation.ts";
 import {
   BenchmarkAutomation,
-  BenchmarkCase,
   BenchmarkRun,
   CheckKind,
   Mode,
   PinnedRecords,
   Refused,
   Rubric,
+  StepEnding,
 } from "../models/Benchmark.ts";
 import { ChatId } from "../models/Chat.ts";
 import { RunStatus } from "../models/ChatOrigin.ts";
 import { Collection } from "../models/Collection.ts";
 import { Field, FieldValues } from "../models/Field.ts";
 import { NonNegativeInt, StringId, Title, TrimmedNonEmptyString } from "../models/primitives.ts";
-import { FlowEnding } from "../models/StepFlow.ts";
 import { CollectionRecordView } from "./Collections.ts";
 
 const Selection = {
@@ -56,9 +55,8 @@ export const BenchmarkInventory = Schema.Struct({
           id: StringId,
           title: Schema.String,
           isReady: Schema.Boolean,
-          /** Whether the case, drawn from a flow path, still needs its inputs before it can run. */
+          /** Whether the case, made for a step path, still needs its inputs before it can run. */
           isAwaitingInputs: Schema.Boolean,
-          flowPath: BenchmarkCase.fields.flowPath,
           resultDescription: Schema.NullOr(Schema.String),
           /** The phase that answered the handoff the case starts from. */
           handoffPhase: Schema.NullOr(Schema.Int),
@@ -201,16 +199,15 @@ export const Benchmarks = RpcGroup.make(
     error: Refused,
   }),
   /**
-   * Adds a case awaiting its inputs for each path through the step's flow, as the workflow's latest
-   * version draws it: every path, or the fewest that take every arrow. Paths the task already has
-   * a case for are skipped. Answers how many cases were added.
+   * Adds a case awaiting its inputs for each way a run of the task's agent or automation ends on
+   * the step, as the workflow's latest version runs the step's automations (`getStepPaths`). Ways
+   * the task already has a case for are skipped. Answers how many cases were added.
    */
-  Rpc.make("addFlowCases", {
+  Rpc.make("addStepCases", {
     payload: {
       taskId: StringId,
       workflowId: StringId,
       stepId: StringId,
-      paths: Schema.Literals(["covering", "all"]),
     },
     success: NonNegativeInt,
     error: Refused,
@@ -231,8 +228,8 @@ export const Benchmarks = RpcGroup.make(
       /** The name of the case's HAR of captured pages. */
       capturedPages: Schema.NullOr(Schema.String),
       pinnedRecords: Schema.Array(PinnedRecords),
-      /** How the step should end, for a case drawn from a flow path. */
-      flowEnding: Schema.optionalKey(FlowEnding),
+      /** How the step should end, for a case made for a step path. */
+      stepEnding: Schema.optionalKey(StepEnding),
       ...StepOutputs,
     }),
     error: Refused,
@@ -254,7 +251,7 @@ export const Benchmarks = RpcGroup.make(
       pinnedRecords: Schema.optionalKey(Schema.Array(PinnedRecords)),
       /**
        * A recorded run whose input, files and copy of its step the case takes, for a case that
-       * has none recorded yet. A case drawn from a flow path then also expects its ending.
+       * has none recorded yet. A case made for a step path then also expects its ending.
        */
       recordedRun: Schema.optionalKey(ChatId),
       input: Schema.optionalKey(
@@ -288,6 +285,8 @@ export const Benchmarks = RpcGroup.make(
    * attempts that failed and those it never ran.
    */
   Rpc.make("resume", { payload: { runId: StringId }, error: Refused }),
+  /** Stops a running run and the attempt it is running; it ends stopped, and can't resume. */
+  Rpc.make("stop", { payload: { runId: StringId }, error: Refused }),
   Rpc.make("pinGrader", {
     payload: { runId: StringId, agentId: StringId, model: Schema.String },
     error: Refused,

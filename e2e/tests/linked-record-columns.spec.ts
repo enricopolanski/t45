@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import { expect, test } from "../fixtures.ts";
 import { rpc } from "../rpc.ts";
 
@@ -29,13 +31,13 @@ test("keeps the linked record column order on an already active step", async ({ 
   const fieldKey = "references";
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Records workflow",
-    edits: [
-      { type: "add_step", stepId, parentStepId: null, index: 0, name: "Intake" },
+    steps: [
       {
-        type: "add_field",
-        stepId,
-        index: 0,
-        field: { id: fieldKey, label: "Linked references", type: "records", collectionId },
+        id: stepId,
+        name: "Intake",
+        instructions: "",
+        fields: [{ id: fieldKey, label: "Linked references", type: "records", collectionId }],
+        subSteps: [],
       },
     ],
   });
@@ -59,8 +61,14 @@ test("keeps the linked record column order on an already active step", async ({ 
   const current = await rpc<{ stepId: string }>(page, "workflows.startTicket", {
     projectId,
     title: "Linked records test",
+    commandId: NodeCrypto.randomUUID(),
   });
-  await rpc(page, "workflows.setStepField", { ...current, fieldKey, value: ["reference-1"] });
+  await rpc(page, "workflows.setStepField", {
+    stepId: current.stepId,
+    commandId: NodeCrypto.randomUUID(),
+    fieldKey,
+    value: ["reference-1"],
+  });
 
   const workUrl = `/my-work/${current.stepId}`;
   const table = page.getByRole("table", { name: "Linked references" });

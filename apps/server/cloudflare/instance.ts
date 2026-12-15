@@ -7,9 +7,9 @@ import * as DateTime from "effect/DateTime";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Scope from "effect/Scope";
@@ -19,18 +19,19 @@ import { FetchHttpClient, HttpEffect, HttpRouter, HttpServerRequest } from "effe
 
 import { Schedules, Wakeups } from "../src/automations/Schedules.ts";
 import * as BuiltIns from "../src/BuiltIns.ts";
-import { ChatRepository } from "../src/chats/ChatRepository.ts";
-import { Restarts } from "../src/chats/Restarts.ts";
 import * as ServerConfig from "../src/config.ts";
 import * as Instance from "../src/Instance.ts";
 import * as PerfTrace from "../src/PerfTrace.ts";
 import { layerHandler } from "../src/runner/OwnApi.ts";
+import { Runtime } from "../src/runtime/Runtime.ts";
 import { BenchmarkRepository } from "../src/benchmarks/BenchmarkRepository.ts";
 import * as BenchmarkInstance from "../src/benchmarks/BenchmarkInstance.ts";
-import { BenchmarkSandbox, type SandboxJob } from "../src/benchmarks/BenchmarkSandbox.ts";
-import * as Export from "./Export.ts";
+import {
+  BenchmarkSandbox,
+  makeFailedResult,
+  type SandboxJob,
+} from "../src/benchmarks/BenchmarkSandbox.ts";
 import * as Files from "./Files.ts";
-import * as Import from "./Import.ts";
 import * as Postgres from "./Postgres.ts";
 import { schemaNameFor } from "../src/persistence/Postgres.ts";
 
@@ -69,23 +70,20 @@ const upgrade = HttpRouter.middleware(
 
 /** The deployment's built-ins, uploaded beside each release; an instance applies each version once. */
 const BUILT_INS_KEY = "built-ins.json";
-/** The version of the built-ins the instance last applied: the object's etag. */
-const APPLIED_BUILT_INS = "appliedBuiltIns";
 
-/** Reads the built-ins when their version is new to the instance, and remembers which it read. */
-const builtInsSource = (state: DurableObjectState, env: Env, read: { etag?: string }) =>
-  Layer.succeed(BuiltIns.Source, {
-    read: Effect.promise(async () => {
+/** The uploaded built-ins, whose object's etag is their version. */
+const builtInsSource = (env: Env) =>
+  BuiltIns.layerOncePerVersion(
+    Effect.promise(async () => {
       const object = await env.BUILT_INS.get(BUILT_INS_KEY);
-      if (object === null || object.etag === state.storage.kv.get(APPLIED_BUILT_INS))
-        return Option.none();
-      read.etag = object.etag;
-      return Option.some(await object.text());
+      return object === null
+        ? null
+        : { version: object.etag, json: Effect.promise(() => object.text()) };
     }),
-  });
+  );
 
 /**
- * How often the object wakes while a chat runs. Cloudflare evicts an object after 70 to 140 s with
+ * How often the object wakes while an agent works. Cloudflare evicts an object after 70 to 140 s with
  * no incoming request or event, and a run's stream to the runner goes with it; a 20-minute run held
  * with this interval. After a restart it brings the object back.
  */
@@ -98,18 +96,9 @@ const wakeBy = (state: DurableObjectState, at: number) =>
     if (alarm === null || alarm > at) await state.storage.setAlarm(at);
   });
 
-/**
- * The object starts again on its alarm. A run it held can't continue: the Cloudflare runner keeps no
- * disk, and running it again from its first message could repeat what its tools did.
- */
-const restartsEffect = (state: DurableObjectState) =>
+/** Wakes the object again shortly, as work it holds needs it alive: its alarm also restarts it. */
+const wakeSoon = (state: DurableObjectState) =>
   Clock.currentTimeMillis.pipe(Effect.flatMap((now) => wakeBy(state, now + WAKE_INTERVAL_MS)));
-
-const restarts = (state: DurableObjectState) =>
-  Layer.succeed(Restarts, {
-    whileRunning: restartsEffect(state),
-    continuesRunning: false,
-  });
 
 const wakeups = (state: DurableObjectState) =>
   Layer.succeed(Wakeups, { wakeBy: (at) => wakeBy(state, DateTime.toEpochMillis(at)) });
@@ -126,6 +115,23 @@ const LogLevel = Layer.unwrap(
   Effect.map(ServerConfig.logLevel, (level) => Layer.succeed(References.MinimumLogLevel, level)),
 );
 
+/** The most Cloudflare takes as the arguments of a Durable Object call. */
+const CALL_MAX_BYTES = 32 * 1024 * 1024;
+/** The most a call adds around one value, such as its length. */
+const FRAMING_BYTES = 16;
+
+/**
+ * The bytes `value` takes in a Durable Object call, rounded up: a text takes one for each character,
+ * or two once it holds one past Latin-1.
+ */
+const countCallBytes = (value: unknown): number => {
+  if (typeof value === "string")
+    return FRAMING_BYTES + value.length * (/[\u{100}-\u{10ffff}]/u.test(value) ? 2 : 1);
+  if (typeof value !== "object" || value === null) return FRAMING_BYTES;
+  const parts: ReadonlyArray<unknown> = Array.isArray(value) ? value : Object.entries(value).flat();
+  return parts.reduce<number>((total, each) => total + countCallBytes(each), FRAMING_BYTES);
+};
+
 /** Builds the instance for as long as the object lives, and answers its API requests. */
 const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) =>
   Effect.gen(function* () {
@@ -134,24 +140,22 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
         new Error("Set BUILD_SHA for a release, or T45_DEVELOPMENT=true locally."),
       );
     const scope = yield* Scope.make();
-    const builtIns: { etag?: string } = {};
     const name = state.id.name ?? env.T45_INSTANCE;
     const schema = name.startsWith(DEV_INSTANCE_PREFIX)
       ? schemaNameFor("t45_inst", name.slice(DEV_INSTANCE_PREFIX.length))
       : undefined;
     const services = yield* Layer.buildWithScope(
       Instance.Dependencies.pipe(
-        Layer.provideMerge(Postgres.layer(env.HYPERDRIVE, schema)),
-        Layer.provideMerge(restarts(state)),
         Layer.provide(
           Layer.mergeAll(
-            builtInsSource(state, env, builtIns),
+            builtInsSource(env),
             Files.chatDisks(env.FILES, name),
             Files.blobs(env.ATTACHMENTS),
             layerHandler((request) => own.handler!(request)),
             wakeups(state),
           ),
         ),
+        Layer.provideMerge(Postgres.layer(env.HYPERDRIVE, schema)),
         Layer.provideMerge(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, Path.layer)),
         Layer.provideMerge(Layer.merge(Logger.layer([Logger.consoleJson]), LogLevel)),
         Layer.provideMerge(PerfTrace.layer),
@@ -164,19 +168,25 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
       Effect.map(Effect.provideContext(services)),
       Effect.provideContext(services),
       Effect.provideService(BenchmarkSandbox, {
-        wakeWhileRunning: restartsEffect(state),
+        wakeWhileRunning: wakeSoon(state),
         execute: (job) =>
           Effect.gen(function* () {
+            const bytes = countCallBytes(job);
+            // Cloudflare would refuse the call on every try, so the attempt fails and its run goes on.
+            if (bytes > CALL_MAX_BYTES)
+              return makeFailedResult(
+                `The case and its candidate's setup come to ${Math.ceil((bytes / 1024 / 1024) * 10) / 10} MiB as they are sent, more than the 32 MiB an attempt takes. Give the case smaller files, or its candidate fewer capabilities.`,
+              );
             const id = yield* random.uuidV4();
-            return yield* Effect.promise(() =>
-              env.INSTANCE.getByName(`${BenchmarkInstance.INSTANCE_PREFIX}${id}`).benchmark(job),
+            const attempt = env.INSTANCE.getByName(`${BenchmarkInstance.INSTANCE_PREFIX}${id}`);
+            // A stopped run stops its attempt in its own object, which otherwise runs on.
+            return yield* Effect.promise(() => attempt.benchmark(job)).pipe(
+              Effect.onInterrupt(() => Effect.promise(() => attempt.abortBenchmark())),
             );
           }),
       }),
       Scope.provide(scope),
     );
-    // Applied only once the instance started with them.
-    if (builtIns.etag !== undefined) state.storage.kv.put(APPLIED_BUILT_INS, builtIns.etag);
     own.handler = HttpEffect.toWebHandlerWith<
       never,
       Scope.Scope | HttpServerRequest.HttpServerRequest
@@ -189,24 +199,24 @@ export class InstanceObject extends DurableObject<Env> {
   private readonly own: { handler?: Handler } = {};
   private services:
     | Context.Context<
-        ChatRepository | Schedules | BenchmarkRepository | PgClient.PgClient | SqlClient.SqlClient
+        Runtime | Schedules | BenchmarkRepository | PgClient.PgClient | SqlClient.SqlClient
       >
     | undefined;
 
   private started: Promise<void> | undefined;
+  /** Stops the attempt a disposable instance runs, while it runs. */
+  #stopAttempt: (() => Promise<void>) | undefined;
 
-  /** Starts the instance on its first request or alarm, unless an import is filling its database. */
+  /** Starts the instance on its first request or alarm. */
   private ready() {
-    if (Import.isImporting(this.ctx.storage)) return Promise.resolve(false);
     this.started ??= this.ctx.blockConcurrencyWhile(async () => {
       this.services = await Effect.runPromise(start(this.ctx, this.env, this.own));
     });
-    return this.started.then(() => true);
+    return this.started;
   }
 
   override async fetch(request: Request) {
-    if (!(await this.ready()))
-      return new Response("This instance is being imported.", { status: 503 });
+    await this.ready();
     const handler = this.own.handler!;
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return handler(request);
     const { 0: client, 1: server } = new WebSocketPair();
@@ -220,35 +230,42 @@ export class InstanceObject extends DurableObject<Env> {
   }
 
   /**
-   * Waking up started the instance, which settled the runs it held. It starts the scheduled runs
-   * now due, then wakes again for the next, or sooner while a chat runs.
+   * Waking up started the instance, whose dispatcher takes up the turns and claims now due. It
+   * starts the scheduled runs now due, then wakes again for the next due time, or sooner while an
+   * agent works.
    */
   override async alarm() {
-    if (!(await this.ready())) return;
+    await this.ready();
     const state = this.ctx;
     await Effect.runPromise(
       Effect.gen(function* () {
+        const runtime = yield* Runtime;
         const nextRun = yield* (yield* Schedules).runDue;
-        const running = yield* (yield* ChatRepository).owed;
-        const isBenchmarkRunning = yield* (yield* BenchmarkRepository).hasRunning;
+        const nextTurn = yield* runtime.nextWakeAt;
+        const isWorking =
+          (yield* runtime.isWorking) || (yield* (yield* BenchmarkRepository).hasRunning);
         const now = yield* Clock.currentTimeMillis;
         const wakes = [
           ...(nextRun === null ? [] : [DateTime.toEpochMillis(nextRun)]),
-          ...(running.length > 0 || isBenchmarkRunning ? [now + WAKE_INTERVAL_MS] : []),
+          ...(nextTurn === null ? [] : [nextTurn]),
+          ...(isWorking ? [now + WAKE_INTERVAL_MS] : []),
         ];
-        yield* Effect.logDebug("Woke on the alarm", { running: running.length, nextRun });
+        yield* Effect.logDebug("Woke on the alarm", { isWorking, nextRun, nextTurn });
         if (wakes.length > 0)
           yield* Effect.promise(() => state.storage.setAlarm(Math.min(...wakes)));
       }).pipe(Effect.provideContext(this.services!)),
     );
   }
 
-  /** A private Durable Object RPC, invoked only for a fresh attempt. */
+  /**
+   * A private Durable Object RPC, invoked only for a fresh attempt. Its result says whatever failed
+   * the attempt, so it rejects only when the object itself fails, as when it is reset.
+   */
   async benchmark(job: typeof SandboxJob.Encoded) {
     if (!this.ctx.id.name?.startsWith(BenchmarkInstance.INSTANCE_PREFIX))
       throw new Error("Benchmark attempts require a disposable instance.");
     try {
-      return await Effect.runPromise(
+      const attempt = Effect.runFork(
         BenchmarkInstance.execute(
           job,
           Postgres.layerDisposable(this.env.HYPERDRIVE),
@@ -264,23 +281,17 @@ export class InstanceObject extends DurableObject<Env> {
           ),
         ),
       );
+      this.#stopAttempt = () => Effect.runPromise(Fiber.interrupt(attempt)).then(() => undefined);
+      return await Effect.runPromise(Fiber.join(attempt));
     } finally {
+      this.#stopAttempt = undefined;
       await this.ctx.storage.deleteAll();
     }
   }
 
-  /** One step of filling this instance's database from another's; it starts once activated. */
-  transfer(request: Import.TransferRequest) {
-    return Import.transfer(this.ctx.storage, request);
-  }
-
-  /** One page of reading this instance's database out, for a backup. */
-  exportDatabase(request: Export.ExportRequest) {
-    return Export.exportDatabase(
-      this.ctx.storage,
-      this.ctx.id.name ?? this.env.T45_INSTANCE,
-      request,
-    );
+  /** A private Durable Object RPC: the run this attempt belongs to was stopped. */
+  async abortBenchmark() {
+    await this.#stopAttempt?.();
   }
 
   /** Records browser-side RPC timings sent by the web app. */
@@ -295,10 +306,10 @@ export class InstanceObject extends DurableObject<Env> {
       PerfTrace.clearTraces();
       return { cleared: true };
     }
-    const ready = await this.ready();
+    await this.ready();
     let pingPgMs: number | null = null;
     let poolStats: unknown = null;
-    if (ready && this.services !== undefined) {
+    if (this.services !== undefined) {
       const diagnostics = await Effect.runPromise(
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;

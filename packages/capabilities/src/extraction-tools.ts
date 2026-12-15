@@ -506,7 +506,7 @@ const saveRecords = async ({ recordsFieldId, groups, skipped = [] }: typeof Batc
     });
   }
   const set = (fieldKey: string, value: unknown) =>
-    request("workflows.setStepField", { ...step, fieldKey, value });
+    request("workflows.setStepField", { ...step, fieldKey, value, commandId: generateId() });
   await set(target.key, [...new Set([...recordKeys(view.step.values[target.key]), ...keys])]);
   if (group !== undefined && prepared.some((record) => record.review !== undefined)) {
     await set(group.key, reviewRows);
@@ -518,7 +518,7 @@ const saveRecords = async ({ recordsFieldId, groups, skipped = [] }: typeof Batc
   }
   for (const posted of [translated((language) => skippedComment(skipped, language)), comment]) {
     if (posted !== null && !view.comments.some(({ body }) => body === posted.body))
-      await request("workflows.commentOnStep", { ...step, ...posted });
+      await request("workflows.commentOnStep", { ...step, ...posted, commandId: generateId() });
   }
   await NodeFSP.mkdir(".t45-document-pages", { recursive: true });
   await NodeFSP.writeFile(".t45-document-pages/saved", "");

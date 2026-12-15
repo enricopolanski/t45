@@ -1,8 +1,9 @@
 import type { SessionMessage } from "@opencode/schema/session-message";
 import { isBrowserCapability, replayBrowser } from "@t45/capabilities/browser-replay";
 import { parseModelReference } from "@t45/contracts/models/Agent";
+import { AgentRunInput } from "@t45/contracts/models/AgentProgram";
 import { AutomationId, formatHandoff } from "@t45/contracts/models/Automation";
-import type { ChatId } from "@t45/contracts/models/Chat";
+import { ChatId, inputRefusal, Refused as ChatRefused } from "@t45/contracts/models/Chat";
 import type { ChatAttachment } from "@t45/contracts/models/Attachment";
 import {
   type BenchmarkCase,
@@ -20,16 +21,20 @@ import {
 import { resolveFieldPath, type Field } from "@t45/contracts/models/Field";
 import {
   findStep,
+  stepsOf,
   putTicketStep,
   type Step,
-  StepDefinition,
   stepInTicket,
   topLevelStep,
   type WorkflowVersion,
 } from "@t45/contracts/models/Workflow";
+import { runSlotOf } from "@t45/contracts/models/WorkflowProgram";
 import { BenchmarkTranscript } from "@t45/contracts/resources/Benchmarks";
+import { generateId } from "@t45/contracts/models/primitives";
+import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
@@ -41,23 +46,23 @@ import { SkillRepository } from "../agents/SkillRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
-import { ChatEvents } from "../chats/ChatEvents.ts";
 import { rootSessionId } from "../chats/ChatIds.ts";
-import { RUNNER_LOST_REPORT } from "../chats/ChatExecutions.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
-import { ChatService } from "../chats/ChatService.ts";
+import * as PromptService from "../chats/PromptService.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { CollectionRepository } from "../collections/CollectionRepository.ts";
 import { UserRepository } from "../org/UserRepository.ts";
+import { Runtime } from "../runtime/Runtime.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
+import { startTicketAt } from "../workflows/TicketProgram.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { WorkflowService } from "../workflows/WorkflowService.ts";
 import { listRecordImages } from "./BenchmarkCases.ts";
-import type { SandboxJob, SandboxResult } from "./BenchmarkSandbox.ts";
+import { makeFailedResult, type SandboxJob, type SandboxResult } from "./BenchmarkSandbox.ts";
 
-const BENCHMARK_USER = "benchmark-author";
 const BENCHMARK_AUTOMATION = AutomationId.make("benchmark");
+const encodeAgentInput = Schema.encodeSync(Schema.toCodecJson(AgentRunInput));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeAnswer = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
@@ -69,6 +74,15 @@ const readStep = Effect.fnUntraced(function* (ticketId: string, stepId: string) 
   const ticket = yield* (yield* TicketRepository).get(ticketId);
   return ticket === null ? null : stepInTicket(ticket, stepId);
 });
+/**
+ * Stops the execution an attempt started once a stopped run or a timeout interrupts the attempt, so
+ * the runner frees its machine now rather than once nobody follows the run.
+ */
+const stopRun = (executionId: string, initiatorId: string) =>
+  Effect.gen(function* () {
+    yield* (yield* Runtime).stop({ executionId, actor: [{ kind: "user", id: initiatorId }] });
+  }).pipe(Effect.ignore);
+
 /** How the step stands, with its block reason. */
 const outcomeOf = (step: Step | null) =>
   step === null
@@ -97,44 +111,34 @@ const hasRecordImage = Effect.fnUntraced(function* (
   return false;
 });
 
-/** The steps with the automation offered on the step definition, as a benchmarked variant needs. */
+/** The views with the automation offered on the step, as a benchmarked variant needs. */
 const offerAutomation = (
-  steps: ReadonlyArray<StepDefinition>,
+  views: WorkflowVersion["views"],
   stepDefinitionId: string,
   automationId: AutomationId,
-): ReadonlyArray<StepDefinition> =>
-  steps.map(
-    (step) =>
-      new StepDefinition({
-        ...step,
-        automationIds:
-          step.id === stepDefinitionId && !step.automationIds.includes(automationId)
-            ? [...step.automationIds, automationId]
-            : step.automationIds,
-        subSteps: offerAutomation(step.subSteps, stepDefinitionId, automationId),
-      }),
+) =>
+  views.map((view) =>
+    view.id === stepDefinitionId && !view.automationIds.includes(automationId)
+      ? { ...view, automationIds: [...view.automationIds, automationId] }
+      : view,
   );
 
 const seed = Effect.fnUntraced(function* (job: SandboxJob) {
   const { example } = job;
   const automation = "automation" in job ? job.automation : undefined;
-  const configurations = "automation" in job ? job.automation.configurations : [job.configuration];
-  const agentIds = new Set(configurations.map(({ agent }) => agent.id));
+  const { agents, capabilities, skills } =
+    "automation" in job
+      ? job.automation
+      : { ...job.configuration, agents: [job.configuration.agent] };
+  const agentIds = new Set(agents.map(({ id }) => id));
   const pages = example.capturedPages;
-  const capabilities = new Map(
-    configurations.flatMap((configuration) =>
-      configuration.capabilities.map((c) => [
-        c.id,
-        pages !== undefined && isBrowserCapability(c) ? replayBrowser(c, pages.har) : c,
-      ]),
+  yield* (yield* CapabilityRepository).saveImported(
+    capabilities.map((c) =>
+      pages !== undefined && isBrowserCapability(c) ? replayBrowser(c, pages.har) : c,
     ),
   );
-  const skills = new Map(
-    configurations.flatMap((configuration) => configuration.skills.map((s) => [s.id, s])),
-  );
-  yield* (yield* CapabilityRepository).saveAll([...capabilities.values()]);
-  for (const skill of skills.values()) yield* (yield* SkillRepository).save(skill);
-  for (const { agent } of configurations)
+  for (const skill of skills) yield* (yield* SkillRepository).save(skill);
+  for (const agent of agents)
     // Each later phase starts only with an agent the automation's runner may use.
     yield* (yield* AgentRepository).save({
       ...agent,
@@ -157,8 +161,8 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
         : {
             version: {
               ...workflow.version,
-              steps: offerAutomation(
-                workflow.version.steps,
+              views: offerAutomation(
+                workflow.version.views,
                 target.stepDefinitionId,
                 automation.automation.id,
               ),
@@ -194,27 +198,33 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
     )
       yield* records.save(record);
 
+  // The admin the attempt acts for registers first, so the attempt's database has them as its one
+  // active admin; the people the recorded step names join as pending members.
+  const actors = new Set([
+    job.initiatorId,
+    ...(workflow === undefined
+      ? []
+      : [
+          workflow.workflow.creatorUserId,
+          ...workflow.workflow.editorUserIds,
+          ...workflow.project.adminUserIds,
+          ...Object.values(workflow.project.defaultAssignees),
+          workflow.ticket.creatorUserId,
+          ...workflow.ticket.steps.map((step) => step.assignee),
+          ...(workflow.members ?? []).map(({ userId }) => userId),
+        ]),
+  ]);
+  const at = workflow?.ticket.createdAt ?? (yield* DateTime.now);
+  for (const id of actors)
+    if (id !== null && !agentIds.has(id))
+      yield* (yield* UserRepository).register({
+        id,
+        email: `${encodeURIComponent(id)}@benchmark.invalid`,
+        displayName: id,
+        createdAt: at,
+      });
+
   if (workflow !== undefined) {
-    const users = yield* UserRepository;
-    const actors = new Set([
-      ...(automation === undefined ? [] : [BENCHMARK_USER]),
-      workflow.workflow.creatorUserId,
-      ...workflow.workflow.editorUserIds,
-      ...workflow.project.adminUserIds,
-      ...Object.values(workflow.project.defaultAssignees),
-      workflow.ticket.creatorUserId,
-      ...workflow.ticket.steps.map((step) => step.assignee),
-      ...(workflow.members ?? []).map(({ userId }) => userId),
-    ]);
-    const at = workflow.ticket.createdAt;
-    for (const id of actors)
-      if (id !== null && !agentIds.has(id))
-        yield* users.register({
-          id,
-          email: `${encodeURIComponent(id)}@benchmark.invalid`,
-          displayName: id,
-          createdAt: at,
-        });
     const repository = yield* WorkflowRepository;
     yield* repository.save(workflow.workflow);
     yield* repository.versions.save(workflow.version);
@@ -224,10 +234,10 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
       if (!agentIds.has(userId))
         yield* projects.members.add({ projectId: workflow.project.id, stepId, userId });
     const target = stepInTicket(workflow.ticket, workflow.stepId);
-    // Whoever starts the automation must see its step, as each phase agent must.
-    const members = automation === undefined ? agentIds : [...agentIds, BENCHMARK_USER];
+    // The admin the attempt acts for must be in the step's project, as each phase agent must see
+    // the step.
     if (target !== null)
-      for (const userId of members)
+      for (const userId of [...agentIds, job.initiatorId])
         yield* projects.members.add({
           projectId: workflow.project.id,
           stepId: topLevelStep(workflow.ticket, target).stepDefinitionId,
@@ -240,7 +250,7 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
   const tickets = yield* TicketRepository;
   let ticket = workflow?.ticket;
   let text = example.input;
-  let handoff = example.handoff;
+  const handoff = example.handoff && { ...example.handoff };
   const files: Array<ChatAttachment> = [];
   for (const { upload, bytes, sourceId, contextId, step: location, stepOnly } of example.files ??
     []) {
@@ -255,11 +265,11 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
         ? { stepId: savedStep.id, fieldKey: field }
         : null;
     if (workflow !== undefined && stepOnly && inputLocation === null) continue;
-    const file = yield* attachments.upload(upload, BENCHMARK_USER, Stream.succeed(bytes));
+    const file = yield* attachments.upload(upload, job.initiatorId, Stream.succeed(bytes));
     if (workflow !== undefined && ticket !== undefined) {
       const claimed = yield* attachments.claimForStep({
         id: file.id,
-        actor: BENCHMARK_USER,
+        actor: job.initiatorId,
         stepId: inputLocation?.stepId ?? workflow.stepId,
         fieldKey: inputLocation?.fieldKey ?? null,
       });
@@ -276,12 +286,14 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
     // The recorded documents get new IDs here, so the text naming them follows, the handoff too.
     if (sourceId !== undefined) {
       text = text.replaceAll(sourceId, file.id);
-      if (handoff !== undefined)
-        handoff = { ...handoff, answer: handoff.answer.replaceAll(sourceId, file.id) };
+      if (handoff) handoff.answer = handoff.answer.replaceAll(sourceId, file.id);
     }
     if (!stepOnly) files.push({ ...upload, id: file.id, name: file.name, contextId });
   }
   if (ticket !== undefined && ticket !== workflow?.ticket) yield* tickets.update(ticket);
+  // The ticket runs as any does, so that what its step's tools change reaches it.
+  if (workflow !== undefined && ticket?.status.type === "open")
+    yield* startTicketAt(workflow.workflow, workflow.version, ticket);
   return { text, handoff, files, workflow };
 });
 
@@ -420,7 +432,7 @@ const evaluate = Effect.fnUntraced(function* (
       const step = ticket === null ? null : stepInTicket(ticket, check.stepId);
       actual = check._tag === "stepField" ? step?.values[check.fieldId] : step?.status.type;
       if (check._tag === "stepField" && step !== null && version !== undefined) {
-        const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+        const definition = findStep(stepsOf(version), step.stepDefinitionId)?.step;
         const resolved = resolveFieldPath(definition?.fields ?? [], check.fieldId);
         if (typeof resolved !== "string") {
           [field] = getOutputFields([resolved.field]);
@@ -460,9 +472,29 @@ const evaluate = Effect.fnUntraced(function* (
   };
 });
 
+/**
+ * The message without the data of the files its tools returned, as OpenCode returns each PDF or image
+ * an agent reads: nothing shows it, and a few make a result too large for a Durable Object call.
+ */
+const dropFileData = (message: SessionMessage.Info): SessionMessage.Info => {
+  if (message.type !== "assistant") return message;
+  const content = message.content.map((part) => {
+    if (part.type !== "tool" || !("content" in part.state) || part.state.content === undefined)
+      return part;
+    const returned = Arr.map(part.state.content, (item) =>
+      item.type === "file" ? { ...item, uri: item.uri.replace(/^(data:[^,]*,).*$/su, "$1") } : item,
+    );
+    return { ...part, state: { ...part.state, content: returned } };
+  });
+  return { ...message, content };
+};
+
 /** A chat's transcript, and what its main conversation answered last with which model. */
 const readChat = Effect.fnUntraced(function* (chatId: ChatId) {
-  const transcript = yield* (yield* ChatRepository).transcript(chatId);
+  const transcript = (yield* (yield* ChatRepository).transcript(chatId)).map((entry) => ({
+    ...entry,
+    message: dropFileData(entry.message),
+  }));
   const rootId = rootSessionId(chatId);
   const root = transcript.filter(({ sessionId }) => sessionId === rootId);
   const reply = root
@@ -534,7 +566,7 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
   const { example, model } = job;
   const seeded = yield* seed(job);
   const repository = yield* ChatRepository;
-  const events = yield* (yield* ChatEvents).subscribe((change) => change.kind === "chat");
+  const runtime = yield* Runtime;
   const workflow = seeded.workflow;
   if ("automation" in job)
     return {
@@ -543,7 +575,7 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
         example.checks,
         workflow!,
         model,
-        events,
+        job.initiatorId,
       )),
       ...(yield* readSavedRecords(job)),
     } satisfies SandboxResult;
@@ -556,64 +588,77 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
   const answerFields = example.checks.flatMap((check) =>
     check._tag === "answerField" ? [check.fieldId] : [],
   );
+  const message = {
+    text:
+      answerFields.length === 0
+        ? text
+        : `${text}\n\nReturn your final answer as a JSON object with these top-level keys: ${encodeJson(answerFields)}.`,
+    attachments: seeded.files,
+  };
+  const refusal = inputRefusal(message, PromptService.format(message).length);
+  if (refusal !== null) return yield* Effect.die(new ChatRefused({ reason: refusal }));
   const start = yield* Clock.currentTimeMillis;
-  const chatId = yield* (yield* ChatService).startAutomation(
-    workflow === undefined
-      ? {
-          type: "manual",
-          automationId: BENCHMARK_AUTOMATION,
-          startedByActorId: BENCHMARK_USER,
-        }
-      : {
-          type: "step",
-          automationId: workflow.automationId,
-          startedByActorId: configuration.agent.id,
-          stepId: workflow.stepId,
-          ticketId: workflow.ticket.id,
-          isAutomatic: false,
-          ...(example.phase === undefined ? {} : { phase: example.phase }),
+  // The agent runs alone for the admin, as the phase it stands for would on the step.
+  const { executionId } = yield* runtime
+    .start({
+      programId: configuration.agent.id,
+      input: encodeAgentInput({
+        title: example.title,
+        origin: {
+          kind: "automation",
+          trigger:
+            workflow === undefined
+              ? {
+                  type: "manual",
+                  automationId: BENCHMARK_AUTOMATION,
+                  startedByActorId: job.initiatorId,
+                }
+              : {
+                  type: "step",
+                  automationId: workflow.automationId,
+                  startedByActorId: configuration.agent.id,
+                  stepId: workflow.stepId,
+                  ticketId: workflow.ticket.id,
+                  isAutomatic: false,
+                  ...(example.phase === undefined ? {} : { phase: example.phase }),
+                },
         },
-    configuration.agent.id,
-    {
-      title: example.title,
-      input: {
-        text:
-          answerFields.length === 0
-            ? text
-            : `${text}\n\nReturn your final answer as a JSON object with these top-level keys: ${encodeJson(answerFields)}.`,
-        attachments: seeded.files,
+        message,
+        uploader: workflow === undefined ? job.initiatorId : null,
+        resultSchema: null,
+        queue: null,
+      }),
+      // Its run works where its grant's scope says, the step as its phase would.
+      starter: {
+        chain: [{ kind: "user", id: job.initiatorId }],
+        scope:
+          workflow === undefined
+            ? {}
+            : {
+                projectId: workflow.project.id,
+                ticketId: workflow.ticket.id,
+                stepId: workflow.stepId,
+              },
       },
-      uploader: workflow === undefined ? BENCHMARK_USER : null,
-    },
-  );
-  const settled = yield* Effect.repeat(
-    repository
-      .get(chatId)
-      .pipe(
-        Effect.flatMap((chat) =>
-          chat?.status === "running"
-            ? Stream.runHead(events).pipe(Effect.as(null))
-            : Effect.succeed(chat),
-        ),
-      ),
-    { until: (chat) => chat !== null },
-  );
+    })
+    .pipe(Effect.orDie);
+  const chatId = ChatId.make(executionId);
+  const settled = yield* runtime
+    .awaitOutcome(executionId, Duration.infinity)
+    .pipe(Effect.onInterrupt(() => stopRun(executionId, job.initiatorId)));
+  const ended = settled?.execution;
+  const isHeld = settled?.heldBy != null;
   const elapsedMs = (yield* Clock.currentTimeMillis) - start;
   const chat = yield* readChat(chatId);
   const outcome =
     workflow === undefined
       ? undefined
       : outcomeOf(yield* readStep(workflow.ticket.id, workflow.stepId));
-  // Blocking the step stops the agent's own run, so the run ending there is an outcome to grade.
-  const isBlocked = settled?.status === "interrupted" && outcome?.status === "blocked";
-  const failure =
-    settled?.status !== null && !isBlocked
-      ? (settled?.reports?.at(-1)?.message ?? "The execution did not finish.")
-      : chat.error !== null && !isBlocked
-        ? chat.error
-        : isOtherModel(model, chat.model, isBlocked)
-          ? OTHER_MODEL
-          : null;
+  const failure = isHeld
+    ? "The run was interrupted before it finished."
+    : ended?.status !== "done"
+      ? (ended?.failure?.message ?? "The execution did not finish.")
+      : (chat.error ?? (isOtherModel(model, chat.model, false) ? OTHER_MODEL : null));
   return {
     answer: chat.answer,
     transcript: encodeTranscript(chat.transcript),
@@ -626,7 +671,7 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
     },
     ...(outcome === undefined ? {} : { outcome }),
     ...(yield* readSavedRecords(job)),
-    ...(failure?.startsWith(RUNNER_LOST_REPORT) === true ? { isRunnerLost: true } : {}),
+    ...(isHeld ? { isHeld } : {}),
     checks:
       failure === null
         ? yield* Effect.forEach(example.checks, (check) =>
@@ -639,7 +684,7 @@ export const runAttempt = Effect.fnUntraced(function* (job: SandboxJob) {
           )
         : [],
   } satisfies SandboxResult;
-}, Effect.scoped);
+});
 
 /**
  * Starts the automation on the case's step as a person does, so each phase gets the real prompt
@@ -650,12 +695,16 @@ const runAutomation = Effect.fnUntraced(function* (
   checks: ReadonlyArray<Check>,
   workflow: NonNullable<NonNullable<BenchmarkCase["state"]>["workflow"]>,
   model: string,
-  events: Stream.Stream<unknown>,
+  initiatorId: string,
 ) {
   const repository = yield* ChatRepository;
   const start = yield* Clock.currentTimeMillis;
   const refusal = yield* (yield* WorkflowService)
-    .runStepAutomation(BENCHMARK_USER, { stepId: workflow.stepId, automationId })
+    .runStepAutomation(initiatorId, {
+      stepId: workflow.stepId,
+      automationId,
+      commandId: generateId(),
+    })
     .pipe(
       Effect.as(null),
       Effect.catch((error) =>
@@ -664,29 +713,24 @@ const runAutomation = Effect.fnUntraced(function* (
         ),
       ),
     );
-  if (refusal !== null)
-    return {
-      answer: "",
-      transcript: encodeTranscript([]),
-      measurement: { model: null, cost: 0, elapsedMs: 0, failure: refusal },
-      checks: [],
-    } satisfies SandboxResult;
-  // A phase's end starts the next in the transaction that ends it, so no gap reads as settled.
+  if (refusal !== null) return makeFailedResult(refusal);
+  // A run goes on between its phases, so the step is graded once its run ended.
   const reference = { ticketId: workflow.ticket.id, stepId: workflow.stepId };
-  const settled = yield* Effect.repeat(
-    repository.origins
-      .listByTrigger(reference)
-      .pipe(
-        Effect.flatMap((runs) =>
-          runs.some(({ status }) => status === "running")
-            ? Stream.runHead(events).pipe(Effect.as(null))
-            : Effect.succeed(runs),
-        ),
-      ),
-    { until: (runs) => runs !== null },
-  );
+  const runtime = yield* Runtime;
+  const target = stepInTicket(workflow.ticket, workflow.stepId);
+  const slot =
+    target === null
+      ? null
+      : runSlotOf(stepsOf(workflow.version), target.stepDefinitionId, automationId, false);
+  const runId =
+    slot === null ? undefined : (yield* runtime.lastChildren(workflow.ticket.id))[slot]?.id;
+  const isHeld =
+    runId !== undefined &&
+    (yield* runtime
+      .awaitOutcome(runId, Duration.infinity)
+      .pipe(Effect.onInterrupt(() => stopRun(workflow.ticket.id, initiatorId))))?.heldBy != null;
   const elapsedMs = (yield* Clock.currentTimeMillis) - start;
-  const runs = yield* Effect.forEach(settled ?? [], (run) =>
+  const runs = yield* Effect.forEach(yield* repository.origins.listByTrigger(reference), (run) =>
     Effect.map(readChat(run.chatId), (chat) => ({
       run,
       chat,
@@ -734,9 +778,7 @@ const runAutomation = Effect.fnUntraced(function* (
       failure,
       ...(failing === undefined ? {} : { rootSessionId: failing.chat.rootId }),
     },
-    ...(unfinished?.run.latestReport?.message.startsWith(RUNNER_LOST_REPORT) === true
-      ? { isRunnerLost: true }
-      : {}),
+    ...(isHeld ? { isHeld } : {}),
     phases: runs.map(({ run, phase, chat }, index) => ({
       phase,
       agentId: run.agentId,

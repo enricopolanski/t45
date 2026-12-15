@@ -10,7 +10,6 @@ import {
   type BenchmarkCase,
   type Check,
   createReplayTicket,
-  getFlowEndingOutcomes,
   getOutputFields,
   getRecordOutputFields,
   getRecordOutputValues,
@@ -33,7 +32,14 @@ import {
   valuesProblem,
 } from "@t45/contracts/models/Field";
 import { listFieldFiles, resolveRecordDisplay } from "@t45/contracts/models/Layout";
-import { findStep, type Step, stepInTicket, type Ticket } from "@t45/contracts/models/Workflow";
+import {
+  findStep,
+  stepsOf,
+  type Step,
+  stepInTicket,
+  type Ticket,
+  topLevelStep,
+} from "@t45/contracts/models/Workflow";
 import { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
 import type { ExpectedOutcome, ExpectedOutput } from "@t45/contracts/resources/Benchmarks";
 import type { FieldView, StepSnapshot } from "@t45/contracts/resources/Workflows";
@@ -52,18 +58,30 @@ import { CollectionService } from "../collections/CollectionService.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
+import { WorkflowService } from "../workflows/WorkflowService.ts";
 
 const refuse = (message: string) => new Refused({ message });
 const decodeChatAttachment = Schema.decodeEffect(ChatAttachment);
 const decodeUploadInput = Schema.decodeUnknownOption(AttachmentUploadInput);
 
+/**
+ * The files among `ids` that `uploader` uploaded, as a claim takes them: with the token of one of
+ * their runs, only that run's uploads.
+ */
+const uploadsOf = Effect.fnUntraced(function* (ids: ReadonlyArray<AttachmentId>, uploader: string) {
+  const current = Option.getOrUndefined(yield* Effect.serviceOption(CurrentActor));
+  return yield* (yield* AttachmentRepository).forIdsUploadedBy(ids, {
+    actor: uploader,
+    executionId: current?.id === uploader ? current.chatId : undefined,
+  });
+});
+
 export const attachmentInputs = Effect.fnUntraced(function* (
   ids: ReadonlyArray<AttachmentId>,
   uploader: string,
 ) {
-  const files = yield* (yield* AttachmentRepository).forIds(ids);
-  if (files.length !== ids.length || files.some((file) => file.uploader !== uploader))
-    return yield* refuse("Some case attachments are unavailable.");
+  const files = yield* uploadsOf(ids, uploader);
+  if (files.length !== ids.length) return yield* refuse("Some case attachments are unavailable.");
   return yield* Effect.forEach(files, (file) =>
     decodeChatAttachment({
       ...file,
@@ -84,9 +102,8 @@ const CAPTURED_PAGES_MAX_BYTES = 1_500_000;
 
 /** The uploaded HAR of the pages a case's browser serves. */
 export const readCapturedPages = Effect.fnUntraced(function* (id: AttachmentId, uploader: string) {
-  const repository = yield* AttachmentRepository;
-  const [file] = yield* repository.forIds([id]);
-  const blob = file?.uploader === uploader ? yield* repository.read(id) : null;
+  const [file] = yield* uploadsOf([id], uploader);
+  const blob = file === undefined ? null : yield* (yield* AttachmentRepository).read(id);
   if (file === undefined || blob === null)
     return yield* refuse("The captured pages are unavailable.");
   if (file.sizeBytes > CAPTURED_PAGES_MAX_BYTES)
@@ -124,6 +141,14 @@ export const historyInput = Effect.fnUntraced(function* (
   };
 });
 
+/** The ticket steps among `stepIds` the caller reaches, benchmarks' cases and runs included. */
+export const listReachedStepIds = Effect.fnUntraced(function* (stepIds: ReadonlyArray<string>) {
+  const { id: actorId } = yield* CurrentActor;
+  const reached = yield* (yield* WorkflowService).listReachedSteps(actorId, stepIds);
+  return new Set(reached.map(({ step }) => step.id));
+});
+
+/** The recorded run's step with its ticket and workflow, refused unless the caller reaches it. */
 export const loadStepContext = Effect.fnUntraced(function* (
   automationId: AutomationId,
   stepId: string,
@@ -139,9 +164,14 @@ export const loadStepContext = Effect.fnUntraced(function* (
   if (project === null || version === null || step === null)
     return yield* refuse("This run's workflow step is unavailable.");
   const workflow = yield* workflows.get(project.workflowId);
-  const definition = findStep(version.steps, step.stepDefinitionId)?.step;
+  const definition = findStep(stepsOf(version), step.stepDefinitionId)?.step;
   if (workflow === null || definition === undefined)
     return yield* refuse("This run's workflow definition is unavailable.");
+  if (!(yield* listReachedStepIds([stepId])).has(stepId))
+    // Named as the workflow step people join, whose members are its sub-steps' too.
+    return yield* refuse(
+      `You don't see the step "${findStep(stepsOf(version), topLevelStep(ticket, step).stepDefinitionId)!.step.name}" of project "${project.name}", where this run worked. While its ticket is on that step, join the step to see it. After the ticket moves on, it shows only to members of the step the ticket is on, when the project's history access lets that step consult it; once the ticket is closed, also to anyone who is a member of all the workflow's steps. An agent must be such a member too, in a chat held in that project.`,
+    );
   const snapshot =
     step.status.type === "completed" ? yield* tickets.completedSteps.get(stepId) : null;
   return { workflow, project, version, ticket, step, definition, automationId, snapshot };
@@ -240,7 +270,7 @@ const savedStep = (example: BenchmarkCase) => {
   if (workflow === undefined) return undefined;
   const step = stepInTicket(workflow.ticket, workflow.stepId);
   const definition =
-    step === null ? undefined : findStep(workflow.version.steps, step.stepDefinitionId)?.step;
+    step === null ? undefined : findStep(stepsOf(workflow.version), step.stepDefinitionId)?.step;
   return step === null || definition === undefined
     ? undefined
     : { ticket: workflow.ticket, step, definition };
@@ -333,20 +363,17 @@ export const withOutcomeChecks = Effect.fnUntraced(function* (
 
 /**
  * The outcomes a case expects once it has just been bound to a recorded run: those given, or else
- * those it holds, with the ending of the flow path it was drawn from where they name none.
+ * those it holds, with the step status its step path ends with unless they name one.
  */
-export const withFlowEnding = (
+export const withStepEnding = (
   example: BenchmarkCase,
   outcomes: ReadonlyArray<ExpectedOutcome> | undefined,
 ) => {
-  if (example.flowPath === undefined || example.state?.workflow === undefined) return outcomes;
+  if (example.stepPath === undefined || example.state?.workflow === undefined) return outcomes;
   const given = outcomes ?? example.checks.flatMap(readOutcome);
-  return [
-    ...given,
-    ...getFlowEndingOutcomes(example.flowPath.ending).filter(
-      ({ _tag }) => !given.some((outcome) => outcome._tag === _tag),
-    ),
-  ];
+  return given.some(({ _tag }) => _tag === "stepStatus")
+    ? given
+    : [...given, { _tag: "stepStatus" as const, expected: example.stepPath.ending }];
 };
 
 export const getCaseDraft = Effect.fnUntraced(function* (example: BenchmarkCase) {
@@ -380,7 +407,7 @@ export const getCaseDraft = Effect.fnUntraced(function* (example: BenchmarkCase)
     handoff: example.handoff ?? null,
     capturedPages: example.capturedPages?.name ?? null,
     pinnedRecords: example.state?.pinnedRecords ?? [],
-    ...(example.flowPath === undefined ? {} : { flowEnding: example.flowPath.ending }),
+    ...(example.stepPath === undefined ? {} : { stepEnding: example.stepPath.ending }),
     stepFields,
     stepValues,
     collections: collections.map(({ collection, records }) => {
@@ -412,7 +439,7 @@ export const captureFiles = Effect.fnUntraced(function* (
   kept: ReadonlyArray<CaseFile["upload"]> = [],
 ) {
   if (limitRefusal([...kept, ...input]) !== null)
-    return yield* refuse("The case has too many attachments.");
+    return yield* refuse("The case's attachments are too many or too large together.");
   const repository = yield* AttachmentRepository;
   const byId = new Map(input.map((file) => [file.id, file]));
   const steps =

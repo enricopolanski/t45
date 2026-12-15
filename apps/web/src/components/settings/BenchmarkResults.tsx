@@ -77,6 +77,8 @@ export function BenchmarkStatus({ run }: { readonly run: BenchmarkRun }) {
     if (run.status === "running") return { ...RUN_STATUSES.running, variant: "info" } as const;
     if (run.status === "interrupted")
       return { label: "Interrupted", Icon: CircleStopIcon, variant: "secondary" } as const;
+    if (run.status === "stopped")
+      return { label: "Stopped", Icon: CircleStopIcon, variant: "secondary" } as const;
     if (failures === 0) return { ...RUN_STATUSES.completed, variant: "success" } as const;
     if (failures === run.attempts.length)
       return { ...RUN_STATUSES.failed, variant: "error" } as const;
@@ -113,6 +115,7 @@ export function BenchmarkResults({
 }) {
   const t = useTranslation();
   const [isRetrying, setIsRetrying] = useState(false);
+  const [isStopping, setIsStopping] = useState(false);
   const retrySelection = getRetrySelection(run);
   const candidates = getCandidates(run);
   const columns = getColumns(run);
@@ -147,6 +150,20 @@ export function BenchmarkResults({
       setIsRetrying(false);
     }
   };
+  const stop = async () => {
+    setIsStopping(true);
+    try {
+      await api("benchmarks.stop", { runId: run.id });
+    } catch (failure) {
+      toastManager.add({
+        type: "error",
+        title: t("Could not stop run"),
+        description: describeFailure(failure),
+      });
+    } finally {
+      setIsStopping(false);
+    }
+  };
 
   return (
     <section className="flex min-w-0 flex-col gap-4">
@@ -162,6 +179,18 @@ export function BenchmarkResults({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <h2 className="text-2xl font-semibold tracking-tight">{run.taskTitle}</h2>
           <BenchmarkStatus run={run} />
+          {run.status === "running" && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="ms-auto"
+              disabled={isStopping}
+              onClick={() => void stop()}
+            >
+              <CircleStopIcon aria-hidden />
+              {t("Stop")}
+            </Button>
+          )}
           {(retrySelection !== null || run.status === "interrupted") && (
             <Button
               size="sm"

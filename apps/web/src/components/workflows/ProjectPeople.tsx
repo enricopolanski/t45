@@ -1,10 +1,5 @@
 import { useTranslation } from "~/i18n/locale";
-import type { AutomationId } from "@t45/contracts/models/Automation";
-import {
-  type AutomationTrigger,
-  automationTriggerOf,
-  type StepDefinition,
-} from "@t45/contracts/models/Workflow";
+import { type StepDefinition, stepsOf } from "@t45/contracts/models/Workflow";
 import { StringId } from "@t45/contracts/models/primitives";
 
 import type { ProjectView } from "@t45/contracts/resources/Workflows";
@@ -13,9 +8,8 @@ import { XIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
 import { api, type ApiSuccess } from "../../rpc/api";
-import { stepAutomationList } from "../../state/agents";
-import { useApiQuery } from "../../state/rpc";
 import { describeFailure } from "../../lib/failures";
+import { randomUUID } from "../../lib/utils";
 import { useIsAdmin, useSession } from "../../state/session";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -146,11 +140,13 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
   const t = useTranslation();
   const { project, adopted, latest, members } = detail;
   const directory = useWorkDirectory();
-  const automations = useApiQuery(stepAutomationList);
   const [blocked, setBlocked] = useState<Blocked | null>(null);
+  const latestSteps = stepsOf(latest);
   const steps = [
-    ...latest.steps,
-    ...(adopted?.steps ?? []).filter((step) => !latest.steps.some(({ id }) => id === step.id)),
+    ...latestSteps,
+    ...(adopted === null ? [] : stepsOf(adopted)).filter(
+      (step) => !latestSteps.some(({ id }) => id === step.id),
+    ),
   ];
   const membership = (stepId: string, userId: string) => ({
     projectId: project.id,
@@ -182,66 +178,6 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
     const stepHistoryAccess = checked ? [...access, { stepId, previousStepId }] : access;
     return run(() => api("workflows.updateProject", { projectId: project.id, stepHistoryAccess }));
   };
-  const setAutomationTrigger = (
-    stepId: string,
-    automationId: AutomationId,
-    trigger: AutomationTrigger,
-  ) => {
-    const others = (project.automationTriggers ?? []).filter(
-      (entry) => entry.stepId !== stepId || entry.automationId !== automationId,
-    );
-    const automationTriggers =
-      trigger === "on_demand" ? others : [...others, { stepId, automationId, trigger }];
-    return run(() => api("workflows.updateProject", { projectId: project.id, automationTriggers }));
-  };
-  const triggerItems = [
-    { value: "on_demand", label: t("On demand") },
-    { value: "step_entry", label: t("On step entry") },
-    { value: "entry_automations_finished", label: t("When the step-entry automations finish") },
-    { value: "mention", label: t("When a comment mentions it") },
-  ] as const;
-  const renderAutomations = (step: StepDefinition, stepPath: string) =>
-    step.automationIds.length === 0 ? null : (
-      <fieldset className="flex flex-col gap-2">
-        <legend className="mb-1 text-xs font-medium text-muted-foreground">
-          {t("When to run")}
-        </legend>
-        {automations.error && <ErrorText text={automations.error} />}
-        {step.automationIds.map((automationId) => {
-          const title =
-            automations.data?.find(({ id }) => id === automationId)?.title ??
-            t("Unavailable automation");
-          return (
-            <div key={automationId} className="flex items-center gap-2 text-sm">
-              <span className="min-w-0 flex-1 truncate">{title}</span>
-              <Select
-                value={automationTriggerOf(project, step.id, automationId)}
-                items={triggerItems}
-                disabled={busy}
-                onValueChange={(trigger) => {
-                  if (trigger !== null) void setAutomationTrigger(step.id, automationId, trigger);
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  className="w-auto shrink-0"
-                  aria-label={t("When to run {0} in {1}", title, stepPath)}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectPopup>
-                  {triggerItems.map(({ value, label }) => (
-                    <SelectItem key={value} value={value}>
-                      {label}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
-          );
-        })}
-      </fieldset>
-    );
   const renderDefault = (step: StepDefinition, stepPath: string, inherited: string) => (
     <div className="flex flex-col gap-1.5">
       <span className="text-xs font-medium text-muted-foreground">{t("Assignee on entry")}</span>
@@ -268,7 +204,6 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
             <div key={step.id} className="flex flex-col gap-3">
               <span className="text-sm font-medium">{step.name}</span>
               {renderDefault(step, stepPath, t("Whoever has {0}", parentPath))}
-              {renderAutomations(step, stepPath)}
               {renderSubSteps(step.subSteps, stepPath)}
             </div>
           );
@@ -285,7 +220,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
       {steps.map((step, at) => {
         const previousSteps = new Map(
           [adopted, latest].flatMap((version) => {
-            const source = version?.steps ?? [];
+            const source = version === null ? [] : stepsOf(version);
             const index = source.findIndex(({ id }) => id === step.id);
             return index < 0
               ? []
@@ -354,6 +289,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
                             void run(() =>
                               api("workflows.setStepAssignee", {
                                 stepId: assignment.stepId,
+                                commandId: randomUUID(),
                                 assignee,
                               }),
                             ).then(() => showBlocking(blocking.stepId, blocking.userId));
@@ -396,7 +332,6 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
                 step.name,
                 at === 0 ? t("Unassigned") : t("Whoever did the step before"),
               )}
-              {renderAutomations(step, step.name)}
               {previousSteps.size > 0 ? (
                 <fieldset className="flex flex-col gap-2">
                   <legend className="mb-1 text-xs font-medium text-muted-foreground">
@@ -472,7 +407,11 @@ export function ProjectTickets({ detail, run }: Editing) {
         isReasonOptional
         onConfirm={async (reason) => {
           try {
-            await api("workflows.cancelTicket", { ticketId: cancelling ?? "", reason });
+            await api("workflows.cancelTicket", {
+              ticketId: cancelling ?? "",
+              commandId: randomUUID(),
+              reason,
+            });
           } catch (cause) {
             return describeFailure(cause);
           }

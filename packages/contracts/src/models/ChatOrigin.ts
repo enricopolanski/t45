@@ -41,11 +41,23 @@ export const Trigger = Schema.Union([
     automationId: AutomationId,
     parentChatId: ChatId,
   }),
+  /** A chart program started it as one of its children, and stops it when it leaves the state. */
+  Schema.Struct({
+    type: Schema.Literal("program"),
+    automationId: AutomationId,
+    executionId: Schema.String,
+  }),
 ]);
 export type Trigger = typeof Trigger.Type;
 
 /** How an automation's run stands. */
-export const RunStatus = Schema.Literals(["running", "completed", "failed", "stopped"]);
+export const RunStatus = Schema.Literals([
+  "running",
+  "completed",
+  "failed",
+  "stopped",
+  "uncertain",
+]);
 export type RunStatus = typeof RunStatus.Type;
 /** A run's chat keeps no status once its execution ends well. */
 export const runStatusOf = (status: ChatStatus | null): RunStatus =>

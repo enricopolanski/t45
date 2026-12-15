@@ -18,7 +18,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { useSubmit } from "../../hooks/useSubmit";
 import { formatAttachmentSize } from "../../lib/attachmentFiles";
 import { describeFailure } from "../../lib/failures";
-import { cn } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { api } from "../../rpc/api";
 import { refreshStartableProjects, useStartableProjects, workChanged } from "../../state/work";
 import { makeFileDropHandlers } from "../chat/fileDrop";
@@ -210,6 +210,7 @@ function StartForm({
     const values = draft.latest();
     const result = await api("workflows.startTicket", {
       projectId: chosen.id,
+      commandId: randomUUID(),
       title,
       ...(Object.keys(values).length > 0 ? { values } : {}),
     });

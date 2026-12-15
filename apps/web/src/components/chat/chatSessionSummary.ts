@@ -3,7 +3,7 @@ import { Atom } from "effect/reactivity";
 
 import type { ComposerPromptHistoryMessage } from "../../composerPrompt";
 import { chats, type ChatSessionKey, type ChatSessionView } from "../../state/chats";
-import { betweenTurns, isShownMessage, promptHistoryOf } from "./chatMessages.logic";
+import { isShownMessage, promptHistoryOf } from "./chatMessages.logic";
 
 type ReadySession = Extract<ChatSessionView, { status: "ready" }>;
 
@@ -19,8 +19,6 @@ export type ChatSessionSummary =
       readonly replying: boolean;
       /** The last message shown says the agent stopped on an error. */
       readonly endsWithError: boolean;
-      /** The agent is between turns: an input sent now is the next it takes. */
-      readonly betweenTurns: boolean;
       /** The member's messages, oldest first, for prompt recall. */
       readonly promptHistory: ReadonlyArray<ComposerPromptHistoryMessage>;
     });
@@ -37,7 +35,6 @@ export function summarizeChatSession(view: ChatSessionView): ChatSessionSummary 
     endsWithError:
       (last?.message.type === "idle" && last.message.outcome === "failed") ||
       (last?.message.type === "assistant" && last.message.error !== undefined),
-    betweenTurns: betweenTurns(messages),
     promptHistory: promptHistoryOf(messages),
   };
 }

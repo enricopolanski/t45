@@ -6,11 +6,14 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as RcMap from "effect/RcMap";
 import * as References from "effect/References";
+import * as Schema from "effect/Schema";
 import type * as Types from "effect/Types";
 import {
   FetchHttpClient,
@@ -28,14 +31,15 @@ import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PgClient from "@effect/sql-pg/PgClient";
 import * as BenchmarkInstance from "./benchmarks/BenchmarkInstance.ts";
 import { BenchmarkSandbox } from "./benchmarks/BenchmarkSandbox.ts";
 import * as ChatDisks from "./chats/ChatDisks.ts";
-import * as Restarts from "./chats/Restarts.ts";
 import * as Schedules from "./automations/Schedules.ts";
 import * as Instance from "./Instance.ts";
 import * as PostgresPersistence from "./persistence/Postgres.ts";
 import * as OwnApi from "./runner/OwnApi.ts";
+import * as Runtime from "./runtime/Runtime.ts";
 
 /**
  * An instance keeps its database in PostgreSQL, chat disks and attachments in its data directory
@@ -45,8 +49,6 @@ import * as OwnApi from "./runner/OwnApi.ts";
 const InstanceDependencies = Schedules.layerNodeChecks.pipe(
   Layer.provideMerge(Instance.Dependencies),
   Layer.provideMerge(PostgresPersistence.layer),
-  // The benchmarks read whether a run found running at start continues, as chats do.
-  Layer.provideMerge(Restarts.layerNode),
   Layer.provide(
     Layer.mergeAll(
       BlobStore.layer,
@@ -65,6 +67,13 @@ const Benchmarks = Layer.effect(
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const databaseUrl = yield* ServerConfig.databaseUrl;
+    const dropLeftoverDatabases = yield* BenchmarkInstance.makeLeftoverDatabasesDrop(
+      PgClient.layer({
+        url: databaseUrl,
+        ...PostgresPersistence.sslOptionFor(databaseUrl),
+        maxConnections: 1,
+      }),
+    );
     const context = yield* Effect.context<
       | SecureRandom.SecureRandom
       | Digest.Digest
@@ -76,6 +85,9 @@ const Benchmarks = Layer.effect(
       wakeWhileRunning: Effect.void,
       execute: (job) =>
         Effect.gen(function* () {
+          // Before this process's first attempt, not as it starts: a second start that dies on the
+          // busy port would drop the databases of the serving process's attempts.
+          yield* dropLeftoverDatabases;
           const id = `${BenchmarkInstance.INSTANCE_PREFIX}${yield* random.uuidV4()}`;
           return yield* BenchmarkInstance.execute(
             job,
@@ -158,6 +170,9 @@ const Server = Layer.unwrap(
     const port = yield* ServerConfig.port;
     const logLevel = yield* ServerConfig.logLevel;
     const logRequests = yield* ServerConfig.logRequests;
+    // The runtime claims the database once the port is bound: a second server that dies on the
+    // busy port never fences the one serving.
+    const listening = yield* Deferred.make<void>();
 
     const ServedRoutes = Layer.unwrap(
       Effect.gen(function* () {
@@ -171,7 +186,14 @@ const Server = Layer.unwrap(
           { disableLogger: !logRequests },
         );
       }),
-    ).pipe(Layer.tap(() => Effect.logInfo("T45 server is ready", { host, port })));
+    ).pipe(
+      Layer.tap(() =>
+        Effect.andThen(
+          Deferred.succeed(listening, undefined),
+          Effect.logInfo("T45 server is ready", { host, port }),
+        ),
+      ),
+    );
     return ServedRoutes.pipe(
       Layer.provideMerge(
         NodeHttpServer.layer(() => NodeHttp.createServer(), {
@@ -185,6 +207,7 @@ const Server = Layer.unwrap(
       Layer.provide(Logger.layer([Logger.consolePretty()])),
       Layer.provide(Layer.succeed(References.MinimumLogLevel, logLevel)),
       Layer.provide(Layer.succeed(HttpRouter.RouterConfig, { maxParamLength: 512 })),
+      Layer.provide(Layer.succeed(Runtime.Serving, Deferred.await(listening))),
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
       Layer.provide(ServerConfig.layer),
@@ -192,4 +215,16 @@ const Server = Layer.unwrap(
   }),
 );
 
-NodeRuntime.runMain(Layer.launch(Server).pipe(Effect.withTracerEnabled(false)));
+/** A server another one took over from stops serving: its caches and change feeds would go stale. */
+class TakenOver extends Schema.TaggedError<TakenOver>()("TakenOver", { message: Schema.String }) {}
+
+NodeRuntime.runMain(
+  Effect.gen(function* () {
+    const services = yield* Layer.build(Server);
+    // It listens on the server's own database.
+    yield* Effect.provideContext(Context.get(services, Runtime.Runtime).awaitTakeover, services);
+    return yield* new TakenOver({
+      message: "Another server took over the database; this one stops serving.",
+    });
+  }).pipe(Effect.scoped, Effect.withTracerEnabled(false)),
+);

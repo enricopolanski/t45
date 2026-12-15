@@ -12,9 +12,16 @@ const WORK = "/work";
 /** The largest container Cloudflare allows by default, so a calculation never waits on CPU or memory. */
 const INSTANCE = { vcpu: 4, memoryMib: 12_288, diskMb: 20_000 };
 
-/** What the script printed and the file it wrote, if asked for one; `reason` when it failed. */
-export type ScriptResult = { stdout: string; output: Uint8Array | null } | { reason: string };
+/**
+ * What the script printed and the file it wrote, if asked for one; `reason` when it failed, and
+ * `isSandboxUnavailable` when its container failed, before the script ran or under it, rather than
+ * the script itself.
+ */
+export type ScriptResult =
+  | { stdout: string; output: Uint8Array | null }
+  | { reason: string; isSandboxUnavailable?: boolean };
 
+/** The script's own failure, which any container would see again: it ran too long or printed too much. */
 class ScriptFailure extends Error {}
 
 const readStdout = async (stream: ReadableStream<Uint8Array>) => {
@@ -53,7 +60,8 @@ const readOutputFile = async (files: Files, path: string) => {
 export class Calculation extends DurableObject<Env> {
   async run({ files: entries, command, outputPath }: Script): Promise<ScriptResult> {
     const container = this.ctx.container;
-    if (container === undefined) return { reason: "The container binding is missing." };
+    if (container === undefined)
+      return { reason: "The container binding is missing.", isSandboxUnavailable: true };
     const sandboxId = this.ctx.id.toString();
     const startedAt = Date.now();
     let preparedAt: number | undefined;
@@ -65,20 +73,12 @@ export class Calculation extends DurableObject<Env> {
     log("sandbox.start", { sandboxId, startedAt: toIsoTime(startedAt) });
     try {
       const files = new Files(container);
-      try {
-        container.start({
-          image: container.images["agent"]!,
-          enableInternet: false,
-          instance: INSTANCE,
-        });
-        await writeFiles(files, entries);
-      } catch (error) {
-        throw new ScriptFailure(
-          container.running
-            ? `The sandbox could not stage the calculation files: ${String(error)}`
-            : `The sandbox did not start: ${String(error)}`,
-        );
-      }
+      container.start({
+        image: container.images["agent"]!,
+        enableInternet: false,
+        instance: INSTANCE,
+      });
+      await writeFiles(files, entries);
       preparedAt = Date.now();
       const expired = new Promise<never>((_resolve, reject) =>
         deadline.signal.addEventListener(
@@ -112,10 +112,12 @@ export class Calculation extends DurableObject<Env> {
             };
     } catch (error) {
       finishedAt ??= Date.now();
-      result = {
-        reason:
-          error instanceof ScriptFailure ? error.message : `The sandbox failed: ${String(error)}`,
-      };
+      // Anything else is the container's failure, as when it doesn't start or is evicted under the
+      // script: the runner's, so T45 runs the script again.
+      result =
+        error instanceof ScriptFailure
+          ? { reason: error.message }
+          : { reason: `The sandbox failed: ${String(error)}`, isSandboxUnavailable: true };
     } finally {
       clearTimeout(timer);
       let isDestroyed = true;

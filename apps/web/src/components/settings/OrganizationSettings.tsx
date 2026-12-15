@@ -100,7 +100,7 @@ function OrganizationProfile() {
   );
 }
 
-function RoleSelect({
+export function RoleSelect({
   value,
   label,
   disabled,

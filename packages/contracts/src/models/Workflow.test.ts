@@ -4,25 +4,32 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { AutomationId } from "./Automation.ts";
+import type { Scope } from "./Grant.ts";
 import {
   type Step,
   StepDefinition,
   type Ticket,
+  type TicketAccess,
   type Project,
-  type WorkflowEdit,
   type WorkflowVersion,
-  applyWorkflowEdits,
   approvedValue,
   automationTriggerOf,
+  canFollow,
   canAttachAgent,
   canSeeStep,
   changedLayouts,
   isLayoutChangeOnly,
   mentions,
   setLayouts,
-  completeTicketStep,
+  endVisits,
+  linearWorkflow,
+  latestVisit,
+  stepsOf,
+  type View,
   currentStep,
   hasValidInputs,
+  intersectTicketAccess,
+  isWholeProjectScope,
   occupiedStep,
   stepInputFields,
   openProposals,
@@ -40,13 +47,16 @@ import {
   reviewEntryValues,
   withEditedStepValues,
   putTicketStep,
+  scopedAccess,
+  sharedSteps,
   stepCompletionRefusal,
   stepEntryRefusal,
   withOpenCandidates,
-  stepIds,
   stepsAssignedUnder,
   ticketAccess,
   ticketStartRefusal,
+  canWorkOnOrConsultStep,
+  isInScope,
 } from "./Workflow.ts";
 import { defaultValues, Field, fieldValueProblem, type Layout, resolveFieldPath } from "./Field.ts";
 
@@ -84,7 +94,7 @@ const versionOf = (steps: ReadonlyArray<StepDefinition>): WorkflowVersion => ({
   number: 1,
   revision: 0,
   isFrozen: true,
-  steps,
+  ...linearWorkflow(steps),
 });
 
 const root = definition("root001");
@@ -175,6 +185,153 @@ describe("seeing a ticket", () => {
       stepsAssignedUnder(open, root.id, "worker01").map((each) => each.id),
       ["step001"],
     );
+  });
+});
+
+describe("what an agent's run reaches of a ticket", () => {
+  const second = definition("second01", [definition("child01")]);
+  const version = versionOf([root, second]);
+  const done: Step = { ...step, status: { type: "completed", at } };
+  const inSecond: Step = { ...step, id: "step002", stepDefinitionId: second.id };
+  const child: Step = {
+    ...step,
+    id: "step003",
+    stepDefinitionId: "child01",
+    parentStepId: "step002",
+  };
+  const open: Ticket = { ...ticket, steps: [done, inSecond, child] };
+  const seen = (access: TicketAccess, shown: Ticket) =>
+    shown.steps.filter((each) => canSeeStep(access, shown, each)).map((each) => each.id);
+  const sharedBy = (shown: Ticket, ...memberships: ReadonlyArray<ReadonlyArray<string>>) =>
+    seen(
+      ticketAccess(sharedSteps(memberships.map((steps) => new Set(steps))), version, shown),
+      shown,
+    );
+
+  it("sees a step only when every person and agent in its chain sees it", () => {
+    assert.deepEqual(sharedBy(open, [second.id], [root.id, second.id]), ["step002", "step003"]);
+    // One party's membership never stands in for another's.
+    assert.deepEqual(sharedBy(open, [second.id], [root.id]), []);
+    assert.deepEqual(sharedBy(open, [root.id, second.id], [root.id]), []);
+  });
+
+  it("sees a closed ticket whole only when every party is a member of each of its steps", () => {
+    const finished: Ticket = {
+      ...open,
+      status: { type: "done" },
+      steps: [done, { ...inSecond, status: { type: "completed", at } }, child],
+    };
+    const whole = ["step001", "step002", "step003"];
+    assert.deepEqual(sharedBy(finished, [root.id, second.id], [root.id, second.id]), whole);
+    assert.deepEqual(sharedBy(finished, [root.id, second.id], [second.id]), ["step002", "step003"]);
+  });
+
+  it("reaches only the project, ticket and step its scope names", () => {
+    const reached = (scope: Scope | null) => seen(scopedAccess(scope, open), open);
+    const whole = ["step001", "step002", "step003"];
+    assert.deepEqual(reached({ projectId: project.id }), whole);
+    assert.deepEqual(reached({ projectId: project.id, ticketId: open.id }), whole);
+    assert.deepEqual(reached({ projectId: project.id, ticketId: "ticket02" }), []);
+    assert.deepEqual(reached({ projectId: "project02" }), []);
+    assert.deepEqual(reached({}), []);
+    // A step scope reaches what a person on that step sees: its workflow step, sub-steps included.
+    const onChild = { projectId: project.id, ticketId: open.id, stepId: "step003" };
+    assert.deepEqual(reached(onChild), ["step002", "step003"]);
+    assert.deepEqual(reached({ ...onChild, stepId: "step001" }), ["step001"]);
+    // A person's call has no scope: their access alone bounds it.
+    assert.deepEqual(reached(null), whole);
+  });
+
+  it("reads its step and the steps in it, and the done steps its workflow step consults", () => {
+    const consulting: Project = {
+      ...project,
+      stepHistoryAccess: [{ stepId: second.id, previousStepId: root.id }],
+    };
+    const read = (shown: Project, scope: Scope, where: Ticket = open) =>
+      where.steps
+        .filter((each) => isInScope(scope, shown, version, where, each))
+        .map((each) => each.id);
+    const onSecond = { projectId: project.id, ticketId: open.id, stepId: "step002" };
+    const onFirst = { ...onSecond, stepId: "step001" };
+    assert.deepEqual(read(consulting, onSecond), ["step001", "step002", "step003"]);
+    assert.deepEqual(read(project, onSecond), ["step002", "step003"]);
+    assert.deepEqual(read(consulting, onFirst), ["step001"]);
+    // A scope on a sub-step leaves the step it sits in alone.
+    assert.deepEqual(read(consulting, { ...onSecond, stepId: "step003" }), ["step001", "step003"]);
+    // History access reads back only: once every step is done, a permission naming a later step as
+    // the one consulted still lets the earlier step's scope read no later step.
+    const finished: Ticket = {
+      ...open,
+      status: { type: "done" },
+      steps: [done, { ...inSecond, status: done.status }, { ...child, status: done.status }],
+    };
+    const bothWays: Project = {
+      ...project,
+      stepHistoryAccess: [
+        { stepId: second.id, previousStepId: root.id },
+        { stepId: root.id, previousStepId: second.id },
+      ],
+    };
+    assert.deepEqual(read(bothWays, onFirst, finished), ["step001"]);
+    assert.deepEqual(read(bothWays, onSecond, finished), ["step001", "step002", "step003"]);
+  });
+
+  it("shows within its scope only what its chain sees there too", () => {
+    const access = ticketAccess(new Set([second.id]), version, open);
+    const shown = (scope: Scope) =>
+      seen(intersectTicketAccess(access, scopedAccess(scope, open)), open);
+    assert.deepEqual(shown({ projectId: project.id }), ["step002", "step003"]);
+    assert.deepEqual(shown({ projectId: project.id, ticketId: open.id, stepId: "step003" }), [
+      "step002",
+      "step003",
+    ]);
+    assert.deepEqual(shown({ projectId: project.id, ticketId: open.id, stepId: "step001" }), []);
+  });
+
+  it("starts tickets only when its scope is the whole project", () => {
+    assert.isTrue(isWholeProjectScope({ projectId: project.id }, project.id));
+    assert.isFalse(isWholeProjectScope({ projectId: project.id, ticketId: open.id }, project.id));
+    assert.isFalse(isWholeProjectScope({ projectId: "project02" }, project.id));
+    assert.isFalse(isWholeProjectScope({}, project.id));
+  });
+});
+
+describe("working on or consulting a ticket step", () => {
+  const second = definition("second01");
+  const version = versionOf([root, second]);
+  const done: Step = { ...step, status: { type: "completed", at } };
+  const inSecond: Step = { ...step, id: "step002", stepDefinitionId: second.id };
+  const moved: Ticket = { ...ticket, steps: [done, inSecond] };
+  const consulting: Project = {
+    ...project,
+    stepHistoryAccess: [{ stepId: second.id, previousStepId: root.id }],
+  };
+  const works = (
+    memberOf: ReadonlyArray<string>,
+    held: Step,
+    shown: Project = project,
+    where: Ticket = moved,
+  ) => canWorkOnOrConsultStep(new Set(memberOf), shown, version, where, held);
+
+  it("keeps the members of its workflow step on it after the ticket moves on", () => {
+    assert.isTrue(works([root.id], done));
+    assert.isFalse(works([second.id], done));
+  });
+
+  it("lets those the project's history access lets consult it on it once it is done", () => {
+    assert.isTrue(works([second.id], done, consulting));
+    assert.isFalse(works([], done, consulting));
+    // While the step is live, only its own members are on it.
+    assert.isFalse(works([second.id], step, consulting, ticket));
+    assert.isTrue(works([root.id], step, consulting, ticket));
+    // A permission from an earlier step to a later one consults nothing.
+    const backwards: Project = {
+      ...project,
+      stepHistoryAccess: [{ stepId: root.id, previousStepId: second.id }],
+    };
+    const secondDone: Step = { ...inSecond, status: { type: "completed", at } };
+    const finished: Ticket = { ...moved, status: { type: "done" }, steps: [done, secondDone] };
+    assert.isFalse(works([root.id], secondDone, backwards, finished));
   });
 });
 
@@ -298,119 +455,60 @@ describe("ticket progression", () => {
       parentStepId: step.id,
     };
     const withChild = putTicketStep(ticket, child);
-    const completedChild = completeTicketStep(withChild, [root], child, at);
-    assert.equal(currentStep(completedChild.ticket)?.id, step.id);
-    assert.equal(completedChild.ticket.status.type, "open");
-    assert.equal(completedChild.next, null);
-    const completedRoot = completeTicketStep(completedChild.ticket, [root], step, at);
-    assert.equal(completedRoot.ticket.status.type, "done");
-    assert.equal(currentStep(completedRoot.ticket), null);
+    const completedChild = endVisits(withChild, [childDefinition.id], false, at);
+    assert.equal(currentStep(completedChild)?.id, step.id);
+    assert.equal(completedChild.status.type, "open");
+    const completedRoot = endVisits(completedChild, [root.id], true, at);
+    assert.equal(completedRoot.status.type, "done");
+    assert.equal(currentStep(completedRoot), null);
   });
 
-  it("completing a root leaves the ticket open for the next root", () => {
-    const next = definition("next001");
-    const result = completeTicketStep(ticket, [root, next], step, at);
-    assert.equal(result.ticket.status.type, "open");
-    assert.equal(result.ticket.steps[0]?.status.type, "completed");
-    assert.equal(result.next?.id, next.id);
-    const entered = { ...step, id: "nextstep01", stepDefinitionId: next.id };
-    assert.equal(currentStep(putTicketStep(result.ticket, entered)), entered);
+  it("entering a step again makes a new visit, which what follows reads", () => {
+    const left = endVisits(ticket, [root.id], false, at);
+    const again = { ...step, id: "againstep01", values: { title: "Second draft" } };
+    const ticketAgain = putTicketStep(left, again);
+    assert.equal(currentStep(ticketAgain), again);
+    assert.equal(latestVisit(ticketAgain, root.id), again);
+    assert.equal(ticketAgain.steps[0]?.status.type, "completed");
+    // Leaving it again ends the new visit alone.
+    const at2 = DateTime.makeUnsafe("2026-12-03T10:00:00.000Z");
+    const ended = endVisits(ticketAgain, [root.id], false, at2);
+    assert.deepEqual(
+      ended.steps.map(({ status }) => status.at),
+      [at, at2],
+    );
   });
 });
 
-describe("editing a version's steps", () => {
-  const child = definition("child01");
-  const steps = [definition("first01", [child]), definition("second01")];
-  const apply = (edits: ReadonlyArray<WorkflowEdit>, used = stepIds(steps)) =>
-    applyWorkflowEdits(steps, edits, used);
+describe("a workflow's next version", () => {
+  const versions = [
+    linearWorkflow([definition("first01", [definition("child01")]), definition("second01")]),
+    linearWorkflow([definition("first01"), definition("second01")]),
+  ];
+  const canFollowWith = (...steps: ReadonlyArray<StepDefinition>) =>
+    canFollow(versions, linearWorkflow(steps));
 
-  it("renames and moves a step under the id it had", () => {
-    const edited = apply([
-      { type: "rename_step", stepId: "first01", name: "Intake" },
-      { type: "move_step", stepId: "first01", index: 1 },
-    ]);
-    assert.deepEqual(
-      edited?.map((step) => [step.id, step.name]),
-      [
-        ["second01", "second01"],
-        ["first01", "Intake"],
-      ],
-    );
-    assert.deepEqual(
-      edited?.[1]?.subSteps.map((step) => step.id),
-      [child.id],
-    );
+  it("keeps, moves and adds steps, but none under the id of one that left", () => {
+    assert.isTrue(canFollowWith(definition("second01"), definition("first01")));
+    assert.isTrue(canFollowWith(definition("first01", [definition("added01")])));
+    assert.isFalse(canFollowWith(definition("second01", [definition("child01")])));
   });
 
-  it("adds a step only under an id the workflow never had", () => {
-    const add = (stepId: string): WorkflowEdit => ({
-      type: "add_step",
-      stepId,
-      parentStepId: "second01",
-      index: 0,
-      name: "Check",
-    });
-    assert.deepEqual(
-      apply([add("added01")])?.[1]?.subSteps.map((step) => step.id),
-      ["added01"],
-    );
-    // A removed step doesn't come back under another parent.
-    assert.equal(apply([{ type: "remove_step", stepId: "child01" }, add("child01")]), null);
-    assert.equal(apply([add("gone001")], [...stepIds(steps), "gone001"]), null);
-    assert.equal(apply([add("added01"), add("added01")]), null);
-  });
-
-  it("changes a step's fields by their ids, and refuses what doesn't fit", () => {
+  it("has no two steps or fields of one id", () => {
     const field = { id: "field01", label: "Total", type: "number" } as const;
-    const added = apply([{ type: "add_field", stepId: "child01", index: 0, field }]);
-    assert.deepEqual(added?.[0]?.subSteps[0]?.fields, [field]);
-    assert.equal(
-      apply([
-        { type: "add_field", stepId: "child01", index: 0, field },
-        { type: "add_field", stepId: "child01", index: 0, field },
-      ]),
-      null,
-    );
-    assert.equal(apply([{ type: "remove_field", stepId: "child01", fieldId: "field01" }]), null);
-    assert.equal(apply([{ type: "move_step", stepId: "first01", index: 2 }]), null);
-    assert.equal(apply([{ type: "rename_step", stepId: "missing1", name: "Lost" }]), null);
-  });
-
-  it("binds an input to a step once, and unbinds only what is bound", () => {
-    const input = { stepId: "first01", fieldId: "field01" };
-    const bind = { type: "bind_input", stepId: "second01", input } as const;
-    const unbind = { ...bind, type: "unbind_input" } as const;
-    assert.deepEqual(apply([bind])?.[1]?.inputs, [input]);
-    assert.equal(apply([bind, bind]), null);
-    assert.equal(apply([unbind]), null);
-    assert.deepEqual(apply([bind, unbind])?.[1]?.inputs, []);
-  });
-
-  it("attaches an automation to a step once, and detaches only what is attached", () => {
-    const automationId = AutomationId.make("automation01");
-    const attach = { type: "attach_automation", stepId: "second01", automationId } as const;
-    const detach = { ...attach, type: "detach_automation" } as const;
-    assert.deepEqual(apply([attach])?.[1]?.automationIds, [automationId]);
-    assert.equal(apply([attach, attach]), null);
-    assert.equal(apply([detach]), null);
-    assert.deepEqual(apply([attach, detach])?.[1]?.automationIds, []);
+    assert.isFalse(canFollowWith(definition("added01"), definition("added01")));
+    assert.isTrue(canFollowWith(definition("first01", [], { fields: [field] })));
+    assert.isFalse(canFollowWith(definition("first01", [], { fields: [field, field] })));
   });
 });
 
 describe("starting a step's automations", () => {
-  it("runs one on demand unless the project starts it on that step's entry", () => {
+  it("runs one on demand unless the step says what starts it", () => {
     const automationId = AutomationId.make("automation01");
-    const starting = {
-      ...project,
-      automationTriggers: [{ stepId: root.id, automationId, trigger: "step_entry" as const }],
-    };
-    assert.equal(automationTriggerOf(project, root.id, automationId), "on_demand");
-    assert.equal(automationTriggerOf(starting, root.id, automationId), "step_entry");
-    assert.equal(automationTriggerOf(starting, "next001", automationId), "on_demand");
-    assert.equal(
-      automationTriggerOf(starting, root.id, AutomationId.make("automation02")),
-      "on_demand",
-    );
+    const starting = { automationTriggers: { [automationId]: "step_entry" } } as const;
+    assert.equal(automationTriggerOf(root, automationId), "on_demand");
+    assert.equal(automationTriggerOf(starting, automationId), "step_entry");
+    assert.equal(automationTriggerOf(starting, "automation02"), "on_demand");
   });
 });
 
@@ -425,11 +523,14 @@ describe("laying out a group", () => {
       ...(layout && { layout }),
     }) as Field;
   const stepsWith = (field: Field, extra: Partial<StepDefinition> = {}) =>
-    decodeStepDefinitions([
-      definition("first01", [definition("child01", [], { fields: [field], ...extra })]),
-    ]);
-  const layoutOf = (steps: ReadonlyArray<StepDefinition>) => {
-    const field = steps[0]!.subSteps[0]!.fields[0]!;
+    linearWorkflow(
+      decodeStepDefinitions([
+        definition("first01", [definition("child01", [], { fields: [field], ...extra })]),
+      ]),
+    );
+  const childOf = (views: ReadonlyArray<View>) => views.find(({ id }) => id === "child01")!;
+  const layoutOf = (views: ReadonlyArray<View>) => {
+    const field = childOf(views).fields[0]!;
     return field.type === "group" ? field.layout : null;
   };
   const sorted = { table: { sortBy: [{ field: "name01", direction: "asc" as const }] } };
@@ -439,12 +540,14 @@ describe("laying out a group", () => {
     const edited = stepsWith(group(sorted));
     assert.isTrue(isLayoutChangeOnly(saved, edited));
     assert.isFalse(isLayoutChangeOnly(saved, stepsWith(group(sorted), { name: "Renamed" })));
-    const layouts = changedLayouts(saved, edited);
+    const layouts = changedLayouts(saved.views, edited.views);
     assert.deepEqual([...layouts.keys()], ["child01/group01"]);
-    const older = setLayouts(stepsWith(group(), { instructions: "Older" }), layouts);
+    const older = setLayouts(stepsWith(group(), { instructions: "Older" }).views, layouts);
     assert.deepEqual(layoutOf(older), sorted);
-    assert.equal(older[0]!.subSteps[0]!.instructions, "Older");
-    assert.isUndefined(layoutOf(setLayouts(edited, changedLayouts(edited, saved))));
+    assert.equal(childOf(older).instructions, "Older");
+    assert.isUndefined(
+      layoutOf(setLayouts(edited.views, changedLayouts(edited.views, saved.views))),
+    );
   });
 });
 

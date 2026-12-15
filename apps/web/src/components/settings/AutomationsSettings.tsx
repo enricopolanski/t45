@@ -1,4 +1,4 @@
-import { useLocale, useTranslation } from "~/i18n/locale";
+import { type Message, useLocale, useTranslation } from "~/i18n/locale";
 import { type Automation, webhookPath } from "@t45/contracts/models/Automation";
 import { canUse } from "@t45/contracts/models/Agent";
 import type { AutomationRun, AutomationSummary } from "@t45/contracts/resources/Automations";
@@ -22,9 +22,11 @@ import {
 import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useGuardedAction } from "../../hooks/useGuardedAction";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useRowKeys } from "../../hooks/useRowKeys";
 import { describeFailure } from "../../lib/failures";
+import { randomUUID } from "../../lib/utils";
 import { api } from "../../rpc/api";
 import { agentsList, stepAutomationList } from "../../state/agents";
 import { appAtomRegistry } from "../../state/atomRegistry";
@@ -35,6 +37,7 @@ import {
   formatDurationLabel,
   formatRelativeTimeLabel,
 } from "../../timestampFormat";
+import { ExecutionNotice } from "../programs/ExecutionNotice";
 import { ProgressReport, useReportText } from "../ProgressReport";
 import { Button } from "../ui/button";
 import {
@@ -59,6 +62,7 @@ import { RunHistory } from "../work/RunPage";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { runNumber, runTitle } from "../work/workLogic";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
+import { RoleSelect } from "./OrganizationSettings";
 import {
   draftOf,
   type DraftPhase,
@@ -152,11 +156,13 @@ export function AutomationsSettings({
           </p>
           {selected?.schedule !== undefined && (
             <p className="text-sm text-muted-foreground">
-              {selected.schedule.type === "webhook"
-                ? t("Runs on each request to its webhook URL")
-                : selected.nextRunAt === undefined
-                  ? null
-                  : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
+              {selected.isPaused
+                ? t("Paused: its agent is archived. Choose another agent to resume.")
+                : selected.schedule.type === "webhook"
+                  ? t("Runs on each request to its webhook URL")
+                  : selected.nextRunAt === undefined
+                    ? null
+                    : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
             </p>
           )}
         </div>
@@ -164,7 +170,7 @@ export function AutomationsSettings({
           <AutomationActions
             automation={selected}
             onEdit={() => setEditor({ automation: selected })}
-            onArchived={automationsQuery.refresh}
+            onChanged={automationsQuery.refresh}
           />
         )}
       </div>
@@ -202,35 +208,18 @@ export function AutomationsSettings({
   );
 }
 
-/** Runs `work` once at a time, reporting its failure under `title`. */
-function useAction() {
-  const [busy, setBusy] = useState(false);
-  const act = async (title: string, work: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await work();
-    } catch (error) {
-      reportFailure(title, describeFailure(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return { busy, act };
-}
-
 /** The list streams run changes only, so changing an automation refreshes it. */
 function AutomationActions({
   automation,
   onEdit,
-  onArchived,
+  onChanged,
 }: {
   readonly automation: AutomationSummary;
   readonly onEdit: () => void;
-  readonly onArchived: () => void;
+  readonly onChanged: () => void;
 }) {
   const t = useTranslation();
-  const { busy, act } = useAction();
+  const { isBusy, act } = useGuardedAction();
   const path = webhookPath(automation);
   const { copyToClipboard } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: t("Webhook URL copied") }),
@@ -243,7 +232,7 @@ function AutomationActions({
           <Button
             size="icon-sm"
             variant="ghost"
-            disabled={busy}
+            disabled={isBusy}
             aria-label={t("Actions for {0}", automation.title)}
           />
         }
@@ -258,7 +247,11 @@ function AutomationActions({
         <MenuItem
           onClick={() =>
             void act(t("Could not run automation"), () =>
-              api("automations.runNow", { id: automation.id }),
+              api("programs.start", {
+                programId: automation.id,
+                input: { text: null },
+                commandId: randomUUID(),
+              }),
             )
           }
         >
@@ -276,7 +269,7 @@ function AutomationActions({
           onClick={() =>
             void act(t("Could not archive automation"), async () => {
               await api("automations.archive", { id: automation.id });
-              onArchived();
+              onChanged();
             })
           }
         >
@@ -305,7 +298,7 @@ function AutomationRunRow({
   const t = useTranslation();
   const reportText = useReportText();
   const now = useNowMinute();
-  const { busy, act } = useAction();
+  const { isBusy, act } = useGuardedAction();
   const title = runTitle(automation, run.phase);
   const step = run.step ?? null;
   const { label, Icon, tone } = RUN_STATUSES[run.status];
@@ -315,13 +308,17 @@ function AutomationRunRow({
       tag === "workflows.stopStepAutomation"
         ? t("Could not stop run")
         : t("Could not run automation"),
-      () => api(tag, { stepId: run.stepId!, automationId: automation.id }),
+      () => api(tag, { stepId: run.stepId!, automationId: automation.id, commandId: randomUUID() }),
     );
   const runAgain =
     run.stepId === null
       ? () =>
           void act(t("Could not run automation"), () =>
-            api("automations.runNow", { id: automation.id }),
+            api("programs.start", {
+              programId: automation.id,
+              input: { text: null },
+              commandId: randomUUID(),
+            }),
           )
       : step?.canRun
         ? () => callOnStep("workflows.runStepAutomation")
@@ -394,7 +391,7 @@ function AutomationRunRow({
               <Button
                 size="xs"
                 variant="outline"
-                disabled={busy}
+                disabled={isBusy}
                 onClick={() => callOnStep("workflows.stopStepAutomation")}
               >
                 <SquareIcon aria-hidden className="size-2.5 fill-current" />
@@ -408,7 +405,7 @@ function AutomationRunRow({
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      disabled={busy}
+                      disabled={isBusy}
                       aria-label={t("Options for {0} run {1}", title, number)}
                     />
                   }
@@ -565,12 +562,35 @@ function AutomationEditorDialog({
 
             <WhenField when={draft.when} onChange={(when) => patch({ when })} />
 
-            <label className="flex items-center gap-2 text-sm">
+            {draft.when.type !== "never" && (
+              <Field label={t("Access when it runs by itself")}>
+                <RoleSelect
+                  value={draft.role}
+                  label={t("Access when it runs by itself")}
+                  disabled={saving}
+                  onChange={(role) => patch({ role })}
+                />
+                <p className="text-xs text-muted-foreground">
+                  {t(
+                    "A member reads published collections and edits those that list it; an admin reaches all of them. Its agent's own limits apply too.",
+                  )}
+                </p>
+              </Field>
+            )}
+
+            <label className="flex items-start gap-2 text-sm">
               <Checkbox
                 checked={draft.isStartableByAgents ?? false}
                 onCheckedChange={(checked) => patch({ isStartableByAgents: checked })}
               />
-              {t("Other agents' runs can start it")}
+              <span className="min-w-0">
+                <span className="block">{t("Other agents' runs can start it")}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {t(
+                    "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent, or from an automation that runs by itself.",
+                  )}
+                </span>
+              </span>
             </label>
 
             <div className="grid grid-cols-[1fr_8rem] gap-3">
@@ -786,7 +806,7 @@ function WhenField({
             className="w-32"
             aria-label={t("Time of day")}
             value={when.timeOfDay}
-            onChange={(event) => patch({ timeOfDay: event.target.value })}
+            onChange={(event) => patch({ timeOfDay: event.target.value, timeZone: null })}
           />
           {WEEK.map((day) => (
             <label key={day} className="flex items-center gap-1.5 text-sm">
@@ -797,6 +817,7 @@ function WhenField({
                     weekdays: checked
                       ? [...when.weekdays, day]
                       : when.weekdays.filter((each) => each !== day),
+                    timeZone: null,
                   })
                 }
               />
@@ -865,6 +886,7 @@ export function AutomationRunPage({ chatId }: { readonly chatId: string }) {
             : formatDurationLabel(run.startedAt, run.endedAt)}
         </RunDetail>
       </div>
+      <ExecutionNotice executionId={run.chatId} />
       {run.parentChatId !== null && <ParentRunLink parentChatId={run.parentChatId} />}
       <RunHistory chatId={run.chatId} />
     </div>

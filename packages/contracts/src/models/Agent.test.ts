@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { canManage, canUse, hasOnlyInstructionOrModelChanges } from "./Agent.ts";
+import { canManage, canUse, definitionOf, hasOnlyInstructionOrModelChanges } from "./Agent.ts";
+import { Name } from "./Skill.ts";
 
 const creator = { userId: "user-ana", role: "member" } as const;
 const other = { userId: "user-ben", role: "member" } as const;
@@ -50,5 +51,43 @@ describe("an agent's setup another agent may change", () => {
     );
     assert.isFalse(hasOnlyInstructionOrModelChanges(setup, { permissions: { network: "open" } }));
     assert.isFalse(hasOnlyInstructionOrModelChanges(setup, { files: { "AGENTS.md": "Run it." } }));
+  });
+});
+
+describe("the setup an agent's version pins", () => {
+  const setup = {
+    instructions: "Sort the inbox.",
+    model: "opencode-go/model",
+    fallbackModel: null,
+    lastResortModel: "opencode-go/last",
+    files: {},
+    permissions: { network: "provider" },
+    hasSummarizer: false,
+    isContainerless: false,
+  } as const;
+  const skill = (name: string) => ({
+    name: Name.make(name),
+    description: "How to sort.",
+    content: `Sort by ${name}.`,
+    files: {},
+  });
+  const imported = {
+    capability: { id: "notes", name: "Notes", description: "Notes." },
+    isBuiltIn: false,
+  };
+  const shipped = {
+    capability: { id: "step-operations", name: "Steps", description: "Steps." },
+    isBuiltIn: true,
+  };
+
+  it("carries what people wrote and names what ships with T45, in any order", () => {
+    const definition = definitionOf(setup, [skill("sender"), skill("date")], [shipped, imported]);
+    assert.deepStrictEqual(definition.skills, [skill("date"), skill("sender")]);
+    assert.deepStrictEqual(definition.builtInCapabilityIds, ["step-operations"]);
+    assert.deepStrictEqual(definition.importedCapabilities, [imported.capability]);
+    assert.deepStrictEqual(
+      definitionOf(setup, [skill("date"), skill("sender")], [imported, shipped]),
+      definition,
+    );
   });
 });

@@ -1,0 +1,399 @@
+{
+  "kind": "automation",
+  "chart": {
+    "initial": "phase1",
+    "states": {
+      "phase1": {
+        "invoke": [
+          {
+            "id": "phase1",
+            "program": {
+              "program": "agent-sorter"
+            },
+            "input": {
+              "object": {
+                "phase": {
+                  "value": 1
+                },
+                "phaseCount": {
+                  "value": 2
+                },
+                "title": {
+                  "read": "input",
+                  "path": ["title"]
+                },
+                "trigger": {
+                  "read": "input",
+                  "path": ["trigger"]
+                },
+                "prompt": {
+                  "value": "Sort the request."
+                },
+                "stepContext": {
+                  "value": "included"
+                },
+                "text": {
+                  "read": "input",
+                  "path": ["text"]
+                },
+                "request": {
+                  "read": "input",
+                  "path": ["request"]
+                },
+                "handoff": {
+                  "value": null
+                },
+                "resultSchema": {
+                  "value": {
+                    "type": "object",
+                    "properties": {
+                      "verdict": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["verdict"]
+                  }
+                },
+                "queue": {
+                  "value": null
+                }
+              }
+            },
+            "onDone": [
+              {
+                "target": "phase2",
+                "guard": {
+                  "and": [
+                    {
+                      "equals": [
+                        {
+                          "read": "input",
+                          "path": ["trigger", "type"]
+                        },
+                        {
+                          "value": "step"
+                        }
+                      ]
+                    },
+                    {
+                      "not": {
+                        "exists": {
+                          "read": "data",
+                          "path": ["isFinishing"]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["output"],
+                    "value": {
+                      "read": "event",
+                      "path": ["output"]
+                    }
+                  }
+                ]
+              },
+              {
+                "target": "done",
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["output"],
+                    "value": {
+                      "read": "event",
+                      "path": ["output"]
+                    }
+                  }
+                ]
+              }
+            ],
+            "onError": [
+              {
+                "target": "skipped",
+                "guard": {
+                  "and": [
+                    {
+                      "equals": [
+                        {
+                          "read": "input",
+                          "path": ["trigger", "type"]
+                        },
+                        {
+                          "value": "step"
+                        }
+                      ]
+                    },
+                    {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["error", "reason"]
+                        },
+                        {
+                          "value": "not_permitted"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["skipped"],
+                    "value": {
+                      "read": "event",
+                      "path": ["error", "code"]
+                    }
+                  }
+                ]
+              },
+              {
+                "target": "failed",
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["failure"],
+                    "value": {
+                      "read": "event",
+                      "path": ["error", "message"]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "phase2": {
+        "invoke": [
+          {
+            "id": "phase2",
+            "program": {
+              "program": "agent-checker"
+            },
+            "input": {
+              "object": {
+                "phase": {
+                  "value": 2
+                },
+                "phaseCount": {
+                  "value": 2
+                },
+                "title": {
+                  "read": "input",
+                  "path": ["title"]
+                },
+                "trigger": {
+                  "read": "input",
+                  "path": ["trigger"]
+                },
+                "prompt": {
+                  "value": "Check the sorting."
+                },
+                "stepContext": {
+                  "value": "included"
+                },
+                "text": {
+                  "read": "input",
+                  "path": ["text"]
+                },
+                "request": {
+                  "value": null
+                },
+                "handoff": {
+                  "object": {
+                    "title": {
+                      "value": "Triage"
+                    },
+                    "phase": {
+                      "value": 1
+                    },
+                    "answer": {
+                      "read": "data",
+                      "path": ["output", "answer"]
+                    }
+                  }
+                },
+                "resultSchema": {
+                  "value": {
+                    "type": "object",
+                    "properties": {
+                      "verdict": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["verdict"]
+                  }
+                },
+                "queue": {
+                  "value": null
+                }
+              }
+            },
+            "onDone": [
+              {
+                "target": "done",
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["output"],
+                    "value": {
+                      "read": "event",
+                      "path": ["output"]
+                    }
+                  }
+                ]
+              }
+            ],
+            "onError": [
+              {
+                "target": "skipped",
+                "guard": {
+                  "equals": [
+                    {
+                      "read": "event",
+                      "path": ["error", "reason"]
+                    },
+                    {
+                      "value": "not_permitted"
+                    }
+                  ]
+                },
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["skipped"],
+                    "value": {
+                      "read": "event",
+                      "path": ["error", "code"]
+                    }
+                  }
+                ]
+              },
+              {
+                "target": "failed",
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["failure"],
+                    "value": {
+                      "read": "event",
+                      "path": ["error", "message"]
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "done": {
+        "type": "final"
+      },
+      "skipped": {
+        "type": "final"
+      },
+      "failed": {
+        "type": "final",
+        "failure": {
+          "read": "data",
+          "path": ["failure"]
+        }
+      }
+    },
+    "on": {
+      "FINISH": {
+        "actions": [
+          {
+            "type": "assign",
+            "path": ["isFinishing"],
+            "value": {
+              "value": true
+            }
+          }
+        ]
+      }
+    },
+    "output": {
+      "object": {
+        "answer": {
+          "read": "data",
+          "path": ["output", "answer"]
+        },
+        "report": {
+          "read": "data",
+          "path": ["output", "report"]
+        },
+        "result": {
+          "read": "data",
+          "path": ["output", "result"]
+        },
+        "skipped": {
+          "read": "data",
+          "path": ["skipped"]
+        }
+      }
+    }
+  },
+  "input": {
+    "title": "Triage",
+    "trigger": {
+      "type": "step",
+      "ticketId": "ticket-001",
+      "stepId": "step-intake",
+      "automationId": "automation-triage",
+      "startedByActorId": "user-ana",
+      "isAutomatic": false
+    },
+    "text": null,
+    "request": null
+  },
+  "snapshot": {
+    "status": "active",
+    "value": "phase2",
+    "historyValue": {},
+    "context": {
+      "data": "{\"input\":{\"title\":\"Triage\",\"trigger\":{\"type\":\"step\",\"ticketId\":\"ticket-001\",\"stepId\":\"step-intake\",\"automationId\":\"automation-triage\",\"startedByActorId\":\"user-ana\",\"isAutomatic\":false},\"text\":null,\"request\":null},\"data\":{\"output\":{\"answer\":\"Sorted.\",\"report\":null,\"result\":null}}}"
+    },
+    "children": {
+      "phase2": {
+        "snapshot": {
+          "status": "active",
+          "input": "{\"phase\":2,\"phaseCount\":2,\"title\":\"Triage\",\"trigger\":{\"type\":\"step\",\"ticketId\":\"ticket-001\",\"stepId\":\"step-intake\",\"automationId\":\"automation-triage\",\"startedByActorId\":\"user-ana\",\"isAutomatic\":false},\"prompt\":\"Check the sorting.\",\"stepContext\":\"included\",\"text\":null,\"request\":null,\"handoff\":{\"title\":\"Triage\",\"phase\":1,\"answer\":\"Sorted.\"},\"resultSchema\":{\"type\":\"object\",\"properties\":{\"verdict\":{\"type\":\"string\"}},\"required\":[\"verdict\"]},\"queue\":null}"
+        },
+        "src": "program:agent-checker",
+        "syncSnapshot": false
+      }
+    }
+  },
+  "event": {
+    "type": "xstate.done.actor.phase2",
+    "output": {
+      "answer": "Checked.",
+      "report": "All good.",
+      "result": {
+        "verdict": "ok"
+      }
+    }
+  },
+  "next": {
+    "status": "done",
+    "value": "done",
+    "actions": [
+      {
+        "type": "xstate.stopChild"
+      }
+    ],
+    "output": {
+      "answer": "Checked.",
+      "report": "All good.",
+      "result": {
+        "verdict": "ok"
+      },
+      "skipped": null
+    }
+  }
+}

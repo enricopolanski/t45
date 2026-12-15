@@ -12,6 +12,7 @@ import * as ChatsHandlers from "./chats/Chats.handlers.ts";
 import * as CollectionsHandlers from "./collections/Collections.handlers.ts";
 import * as OrganizationHandlers from "./org/Organization.handlers.ts";
 import * as UsersHandlers from "./org/Users.handlers.ts";
+import * as ProgramsHandlers from "./runtime/Programs.handlers.ts";
 import * as BenchmarksHandlers from "./benchmarks/Benchmarks.handlers.ts";
 import * as AutomationsHandlers from "./automations/Automations.handlers.ts";
 import * as AssignmentsHandlers from "./workflows/Assignments.handlers.ts";
@@ -52,6 +53,7 @@ export const layer = Layer.unwrap(
       AssignmentsHandlers.layer,
       NotificationsHandlers.layer,
       CollectionsHandlers.layer,
+      ProgramsHandlers.layer,
       Authorization.layer,
       AdminOnly.layer,
     ),

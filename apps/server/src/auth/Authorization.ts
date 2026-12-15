@@ -5,67 +5,131 @@ import {
   Authorization as AuthorizationMiddleware,
   CurrentActor,
 } from "@t45/contracts/auth/Authorization";
+import { automationRunning } from "@t45/capabilities/automation-running";
 import { benchmarking } from "@t45/capabilities/benchmarking";
-import type { ChatId } from "@t45/contracts/models/Chat";
-import { canManageUsers, type Role } from "@t45/contracts/models/User";
-import { CollectionOperations } from "@t45/contracts/resources/Collections";
+import { documentReading } from "@t45/capabilities/document-extraction";
+import { projectOperations } from "@t45/capabilities/projects";
+import { stepScripts } from "@t45/capabilities/step-scripts";
+import { stepOperations } from "@t45/capabilities/steps";
+import { allowsAdminsOnly, type Operation } from "@t45/contracts/models/Grant";
+import type { Role } from "@t45/contracts/models/User";
+import {
+  COLLECTIONS_CAPABILITY_ID,
+  DOCUMENT_EXTRACTION_CAPABILITY_ID,
+  EXTRACTION_SAVING_CAPABILITY_ID,
+  STEP_COMPLETION_CAPABILITY_ID,
+} from "@t45/contracts/resources/AgentTools";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Cookies from "effect/http/Cookies";
 import * as Headers from "effect/http/Headers";
 import { RpcSchema } from "effect/rpc";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
-import { ChatRepository } from "../chats/ChatRepository.ts";
-import { UserRepository } from "../org/UserRepository.ts";
 import { UserService } from "../org/UserService.ts";
 import * as PerfTrace from "../PerfTrace.ts";
+import { Authority } from "../runtime/Authority.ts";
 import { makeBearerActor, SESSION_COOKIE_NAME } from "./http.ts";
 
+const allowsAnyone = () => true;
+const granted = (...capabilities: ReadonlyArray<string>): Operation => ({
+  allows: allowsAnyone,
+  capabilities,
+});
+
+const step = stepOperations.id;
+const project = projectOperations.id;
+const extraction = [
+  DOCUMENT_EXTRACTION_CAPABILITY_ID,
+  documentReading.id,
+  EXTRACTION_SAVING_CAPABILITY_ID,
+];
+const collections = [COLLECTIONS_CAPABILITY_ID, ...extraction];
+/** Benchmarking is an admin's work, as in settings: only while admins alone are in the chain. */
+const benchmarkingOperation: Operation = {
+  allows: allowsAdminsOnly,
+  capabilities: [benchmarking.id],
+};
+
 /**
- * What a benchmarking agent reaches besides workflows, as an admin does in settings: benchmarks
- * and the agents and automations they improve, but nothing that deletes, archives or changes a role.
- * Only an agent with the benchmarking capability reaches them, while an active admin chats with it.
+ * What an agent's token reaches, and what grants each operation: a capability grants exactly the
+ * operations its tools call. Every agent in the run's chain needs one of the operation's
+ * capabilities, so composing programs never adds authority. A run's own reports and result need
+ * none. Anything else is people's work, whatever the agent's role.
  */
-const BENCHMARKING_OPERATIONS = new Set([
-  "benchmarks.create",
-  "benchmarks.update",
-  "benchmarks.caseSource",
-  "benchmarks.addCase",
-  "benchmarks.addFlowCases",
-  "benchmarks.getCase",
-  "benchmarks.updateCase",
-  "benchmarks.inventory",
-  "benchmarks.listRuns",
-  "benchmarks.transcript",
-  "benchmarks.start",
-  "benchmarks.resume",
-  "benchmarks.setRubric",
-  "agents.list",
-  "agents.get",
-  "agents.update",
-  "automations.list",
-  "automations.update",
+const AGENT_OPERATIONS: ReadonlyMap<string, Operation> = new Map([
+  ["workflows.getStep", granted(step, ...extraction)],
+  ["workflows.getStepFields", granted(step)],
+  ["workflows.setStepField", granted(step, project, ...extraction)],
+  ["workflows.proposeStepField", granted(step, project)],
+  ["workflows.commentOnStep", granted(step, ...extraction)],
+  ["workflows.attachStepFile", granted(step)],
+  ["workflows.blockStep", granted(step)],
+  ["workflows.unblockStep", granted(step)],
+  ["workflows.confirmRecordEntry", granted(step)],
+  ["workflows.setCalculatedStepRow", granted(step)],
+  ["workflows.setCalculatedItem", granted(step)],
+  ["workflows.excludeCalculatedItem", granted(step)],
+  ["workflows.setRecordAssociation", granted(step)],
+  ["workflows.removeAssociatedRecord", granted(step)],
+  ["workflows.setProposalFilters", granted(step)],
+  ["workflows.getProjectWorkflow", granted(project)],
+  ["workflows.listTickets", granted(project)],
+  ["workflows.getTicket", granted(project)],
+  ["workflows.startTicket", granted(project)],
+  ["workflows.getStepScripts", granted(stepScripts.id)],
+  ["workflows.editStepScript", granted(stepScripts.id)],
+  ["workflows.markStepDone", granted(STEP_COMPLETION_CAPABILITY_ID)],
+  ["workflows.sendStepEvent", granted(STEP_COMPLETION_CAPABILITY_ID)],
+  ["collections.list", granted(...collections)],
+  ["collections.getRecord", granted(...collections)],
+  ["collections.searchRecords", granted(...collections)],
+  ["collections.saveRecord", granted(...collections)],
+  ["collections.create", granted(COLLECTIONS_CAPABILITY_ID)],
+  ["collections.get", granted(COLLECTIONS_CAPABILITY_ID)],
+  ["collections.findRecordsByPage", granted(COLLECTIONS_CAPABILITY_ID)],
+  ["collections.listFieldValues", granted(COLLECTIONS_CAPABILITY_ID)],
+  ["collections.deleteRecord", granted(COLLECTIONS_CAPABILITY_ID)],
+  ["chats.report", { allows: allowsAnyone }],
+  ["chats.writeRunReport", { allows: allowsAnyone }],
+  ["chats.returnRunResult", { allows: allowsAnyone }],
+  ["automations.listStartable", granted(automationRunning.id)],
+  ["automations.waitForReference", granted(automationRunning.id)],
+  ["programs.start", granted(automationRunning.id)],
+  ["programs.wait", granted(automationRunning.id)],
+  ...[
+    "benchmarks.create",
+    "benchmarks.update",
+    "benchmarks.caseSource",
+    "benchmarks.addCase",
+    "benchmarks.addStepCases",
+    "benchmarks.getCase",
+    "benchmarks.updateCase",
+    "benchmarks.inventory",
+    "benchmarks.listRuns",
+    "benchmarks.transcript",
+    "benchmarks.start",
+    "benchmarks.resume",
+    "benchmarks.setRubric",
+    "agents.list",
+    "agents.get",
+    "agents.update",
+    "automations.list",
+    "automations.update",
+    "workflows.listWorkflows",
+    "workflows.getWorkflow",
+  ].map((tag) => [tag, benchmarkingOperation] as const),
 ]);
 
-/** What an execution token reaches; each operation checks what the agent may do with it. */
-const isAgentOperation = (tag: string) =>
-  tag.startsWith("workflows.") ||
-  tag === "chats.report" ||
-  tag === "chats.writeRunReport" ||
-  tag === "chats.returnRunResult" ||
-  tag === "automations.listStartable" ||
-  tag === "automations.runForAgent" ||
-  tag === "automations.waitForRun" ||
-  tag === "automations.waitForReference" ||
-  CollectionOperations.requests.has(tag);
-
 const denied = new AccessDenied({ message: "Only active members can use this server." });
+const notDelegated = new AccessDenied({ message: "This operation hasn't been delegated." });
+const noLongerStanding = new AccessDenied({
+  message: "This run no longer acts for anyone who may do this.",
+});
 const signedOut = new AccessDenied({ message: "This session was signed out." });
 
 export const Authorization = {
@@ -74,9 +138,7 @@ export const Authorization = {
     Effect.gen(function* () {
       const sessions = yield* UserService;
       const bearerActor = yield* makeBearerActor;
-      const agents = yield* AgentRepository;
-      const origins = (yield* ChatRepository).origins;
-      const users = yield* UserRepository;
+      const authority = yield* Authority;
       const SESSION_CACHE_TTL_MS = 10_000;
       const sessionCache = new Map<
         string,
@@ -101,16 +163,6 @@ export const Authorization = {
         Effect.forever,
         Effect.forkScoped,
       );
-      /** Whether the chat's agent may benchmark: it has the capability and an admin chats with it. */
-      const canBenchmark = (agentId: string, chatId: ChatId) =>
-        Effect.gen(function* () {
-          const agent = yield* agents.get(agentId);
-          if (agent === null || !agent.capabilities.includes(benchmarking.id)) return false;
-          const origin = yield* origins.get(chatId);
-          if (origin?.kind !== "conversation") return false;
-          const owner = yield* users.get(origin.ownerUserId);
-          return owner !== null && canManageUsers(owner);
-        });
       const authenticate = (headers: Headers.Headers) =>
         Effect.gen(function* () {
           const startedAt = performance.now();
@@ -140,29 +192,29 @@ export const Authorization = {
           return { actor, cached: false, authMs: performance.now() - startedAt };
         });
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
-        if (headers.authorization !== undefined) {
+        const authorization = headers.authorization;
+        if (authorization !== undefined) {
           if (RpcSchema.isStreamSchema(rpc.successSchema)) return Effect.fail(denied);
-          return bearerActor(headers.authorization).pipe(
-            Effect.filterOrFail(Predicate.isNotNull, () => denied),
-            Effect.filterOrFail(
-              (actor) =>
-                !("chatId" in actor) ||
-                isAgentOperation(rpc._tag) ||
-                BENCHMARKING_OPERATIONS.has(rpc._tag),
-              () => denied,
-            ),
-            Effect.tap((actor) =>
-              "chatId" in actor && BENCHMARKING_OPERATIONS.has(rpc._tag)
-                ? Effect.filterOrFail(canBenchmark(actor.id, actor.chatId), Boolean, () => denied)
-                : Effect.void,
-            ),
-            Effect.flatMap((actor) => Effect.provideService(effect, CurrentActor, actor)),
-          );
+          return Effect.gen(function* () {
+            const actor = yield* bearerActor(authorization);
+            if (actor === null) return yield* denied;
+            if ("grant" in actor) {
+              // An agent's run acts for its chain: each call checks that everyone in it still
+              // stands, and that every agent in it was delegated the operation.
+              const operation = AGENT_OPERATIONS.get(rpc._tag);
+              if (operation === undefined) return yield* notDelegated;
+              if (!(yield* authority.isStanding(actor.grant))) return yield* noLongerStanding;
+              if (!(yield* authority.isAllowed(actor.grant.chain, operation)))
+                return yield* notDelegated;
+            }
+            return yield* Effect.provideService(effect, CurrentActor, actor);
+          });
         }
         return RpcSchema.isStreamSchema(rpc.successSchema)
           ? Effect.gen(function* () {
-              // Held streams keep their initial authorization; subscribe before authenticating
-              // so a concurrent revocation cannot be missed.
+              // A held stream ends when its session is revoked, as deactivating or demoting someone
+              // does; each stream checks again what it shows when access in its project changes.
+              // Subscribe before authenticating so a concurrent revocation cannot be missed.
               const revoked = yield* sessions.subscribeRevocations;
               const { actor: currentUser } = yield* authenticate(headers).pipe(
                 Effect.tap(({ cached, authMs }) =>

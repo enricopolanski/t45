@@ -10,7 +10,7 @@ export const layer = Capabilities.middleware(Authorization).toLayer(
     const capabilities = yield* CapabilityRepository;
 
     return Capabilities.of({
-      "capabilities.import": (request) => capabilities.saveAll(request.capabilities),
+      "capabilities.import": (request) => capabilities.saveImported(request.capabilities),
       "capabilities.list": () => capabilities.list,
       "capabilities.get": ({ capabilityId }) =>
         capabilities.get(capabilityId).pipe(

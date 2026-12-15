@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as TasksRouteImport } from './routes/tasks'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
@@ -37,6 +38,7 @@ import { Route as SettingsCollectionsCollectionIdRouteImport } from './routes/se
 import { Route as SettingsAgentsNewRouteImport } from './routes/settings_.agents.new'
 import { Route as SettingsAgentsAgentIdRouteImport } from './routes/settings_.agents.$agentId'
 import { Route as SettingsAutomationsRunsRouteImport } from './routes/settings.automations.runs'
+import { Route as SettingsAutomationsProgramsRouteImport } from './routes/settings.automations.programs'
 import { Route as SettingsAutomationsBenchmarksRouteImport } from './routes/settings.automations.benchmarks'
 import { Route as SettingsWorkflowsWorkflowIdIndexRouteImport } from './routes/settings_.workflows.$workflowId.index'
 import { Route as SettingsWorkflowsWorkflowIdStepsRouteImport } from './routes/settings_.workflows.$workflowId.steps'
@@ -49,6 +51,11 @@ import { Route as CollectionsCollectionIdRecordsRecordKeyRouteImport } from './r
 import { Route as SettingsProjectsProjectIdEditIndexRouteImport } from './routes/settings_.projects.$projectId.edit.index'
 import { Route as SettingsCollectionsCollectionIdRecordsRecordKeyRouteImport } from './routes/settings_.collections.$collectionId_.records.$recordKey'
 
+const TasksRoute = TasksRouteImport.update({
+  id: '/tasks',
+  path: '/tasks',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -192,6 +199,12 @@ const SettingsAutomationsRunsRoute = SettingsAutomationsRunsRouteImport.update({
   path: '/automations/runs',
   getParentRoute: () => SettingsRoute,
 } as any)
+const SettingsAutomationsProgramsRoute =
+  SettingsAutomationsProgramsRouteImport.update({
+    id: '/automations/programs',
+    path: '/automations/programs',
+    getParentRoute: () => SettingsRoute,
+  } as any)
 const SettingsAutomationsBenchmarksRoute =
   SettingsAutomationsBenchmarksRouteImport.update({
     id: '/automations/benchmarks',
@@ -264,6 +277,7 @@ export interface FileRoutesByFullPath {
   '/onboarding': typeof OnboardingRoute
   '/profile': typeof ProfileRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/tasks': typeof TasksRoute
   '/boards/$slug': typeof BoardsSlugRoute
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
@@ -274,6 +288,7 @@ export interface FileRoutesByFullPath {
   '/chats/': typeof ChatsIndexRoute
   '/my-work/': typeof MyWorkIndexRoute
   '/settings/automations/benchmarks': typeof SettingsAutomationsBenchmarksRoute
+  '/settings/automations/programs': typeof SettingsAutomationsProgramsRoute
   '/settings/automations/runs': typeof SettingsAutomationsRunsRoute
   '/settings/agents/$agentId': typeof SettingsAgentsAgentIdRoute
   '/settings/agents/new': typeof SettingsAgentsNewRoute
@@ -305,6 +320,7 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/profile': typeof ProfileRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/tasks': typeof TasksRoute
   '/boards/$slug': typeof BoardsSlugRoute
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
@@ -315,6 +331,7 @@ export interface FileRoutesByTo {
   '/chats': typeof ChatsIndexRoute
   '/my-work': typeof MyWorkIndexRoute
   '/settings/automations/benchmarks': typeof SettingsAutomationsBenchmarksRoute
+  '/settings/automations/programs': typeof SettingsAutomationsProgramsRoute
   '/settings/automations/runs': typeof SettingsAutomationsRunsRoute
   '/settings/agents/$agentId': typeof SettingsAgentsAgentIdRoute
   '/settings/agents/new': typeof SettingsAgentsNewRoute
@@ -347,6 +364,7 @@ export interface FileRoutesById {
   '/onboarding': typeof OnboardingRoute
   '/profile': typeof ProfileRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/tasks': typeof TasksRoute
   '/boards/$slug': typeof BoardsSlugRoute
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
@@ -357,6 +375,7 @@ export interface FileRoutesById {
   '/chats/': typeof ChatsIndexRoute
   '/my-work/': typeof MyWorkIndexRoute
   '/settings/automations/benchmarks': typeof SettingsAutomationsBenchmarksRoute
+  '/settings/automations/programs': typeof SettingsAutomationsProgramsRoute
   '/settings/automations/runs': typeof SettingsAutomationsRunsRoute
   '/settings_/agents/$agentId': typeof SettingsAgentsAgentIdRoute
   '/settings_/agents/new': typeof SettingsAgentsNewRoute
@@ -390,6 +409,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/profile'
     | '/settings'
+    | '/tasks'
     | '/boards/$slug'
     | '/chats/$chatId'
     | '/collections/$collectionId'
@@ -400,6 +420,7 @@ export interface FileRouteTypes {
     | '/chats/'
     | '/my-work/'
     | '/settings/automations/benchmarks'
+    | '/settings/automations/programs'
     | '/settings/automations/runs'
     | '/settings/agents/$agentId'
     | '/settings/agents/new'
@@ -431,6 +452,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/profile'
     | '/settings'
+    | '/tasks'
     | '/boards/$slug'
     | '/chats/$chatId'
     | '/collections/$collectionId'
@@ -441,6 +463,7 @@ export interface FileRouteTypes {
     | '/chats'
     | '/my-work'
     | '/settings/automations/benchmarks'
+    | '/settings/automations/programs'
     | '/settings/automations/runs'
     | '/settings/agents/$agentId'
     | '/settings/agents/new'
@@ -472,6 +495,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/profile'
     | '/settings'
+    | '/tasks'
     | '/boards/$slug'
     | '/chats/$chatId'
     | '/collections/$collectionId'
@@ -482,6 +506,7 @@ export interface FileRouteTypes {
     | '/chats/'
     | '/my-work/'
     | '/settings/automations/benchmarks'
+    | '/settings/automations/programs'
     | '/settings/automations/runs'
     | '/settings_/agents/$agentId'
     | '/settings_/agents/new'
@@ -514,6 +539,7 @@ export interface RootRouteChildren {
   OnboardingRoute: typeof OnboardingRoute
   ProfileRoute: typeof ProfileRoute
   SettingsRoute: typeof SettingsRouteWithChildren
+  TasksRoute: typeof TasksRoute
   BoardsSlugRoute: typeof BoardsSlugRoute
   ChatsChatIdRoute: typeof ChatsChatIdRoute
   CollectionsCollectionIdRoute: typeof CollectionsCollectionIdRoute
@@ -545,6 +571,13 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/tasks': {
+      id: '/tasks'
+      path: '/tasks'
+      fullPath: '/tasks'
+      preLoaderRoute: typeof TasksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -741,6 +774,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAutomationsRunsRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/settings/automations/programs': {
+      id: '/settings/automations/programs'
+      path: '/automations/programs'
+      fullPath: '/settings/automations/programs'
+      preLoaderRoute: typeof SettingsAutomationsProgramsRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/settings/automations/benchmarks': {
       id: '/settings/automations/benchmarks'
       path: '/automations/benchmarks'
@@ -825,6 +865,7 @@ interface SettingsRouteChildren {
   SettingsOrganizationRoute: typeof SettingsOrganizationRoute
   SettingsPeopleRoute: typeof SettingsPeopleRoute
   SettingsAutomationsBenchmarksRoute: typeof SettingsAutomationsBenchmarksRoute
+  SettingsAutomationsProgramsRoute: typeof SettingsAutomationsProgramsRoute
   SettingsAutomationsRunsRoute: typeof SettingsAutomationsRunsRoute
   SettingsAutomationsIndexRoute: typeof SettingsAutomationsIndexRoute
   SettingsAutomationsRunsChatIdRoute: typeof SettingsAutomationsRunsChatIdRoute
@@ -834,6 +875,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsOrganizationRoute: SettingsOrganizationRoute,
   SettingsPeopleRoute: SettingsPeopleRoute,
   SettingsAutomationsBenchmarksRoute: SettingsAutomationsBenchmarksRoute,
+  SettingsAutomationsProgramsRoute: SettingsAutomationsProgramsRoute,
   SettingsAutomationsRunsRoute: SettingsAutomationsRunsRoute,
   SettingsAutomationsIndexRoute: SettingsAutomationsIndexRoute,
   SettingsAutomationsRunsChatIdRoute: SettingsAutomationsRunsChatIdRoute,
@@ -850,6 +892,7 @@ const rootRouteChildren: RootRouteChildren = {
   OnboardingRoute: OnboardingRoute,
   ProfileRoute: ProfileRoute,
   SettingsRoute: SettingsRouteWithChildren,
+  TasksRoute: TasksRoute,
   BoardsSlugRoute: BoardsSlugRoute,
   ChatsChatIdRoute: ChatsChatIdRoute,
   CollectionsCollectionIdRoute: CollectionsCollectionIdRoute,

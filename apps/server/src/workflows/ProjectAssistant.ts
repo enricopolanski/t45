@@ -12,7 +12,7 @@ import { SUPPORT_BOARD } from "./SupportBoard.ts";
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
 
-// New inputs and tool calls need current access; the owner retains their conversation history.
+// New inputs and tool calls need current access, as reading a conversation held in a project does.
 export const makeAccess = Effect.gen(function* () {
   const activeActor = yield* makeActiveActor;
   const projects = yield* ProjectRepository;

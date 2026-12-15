@@ -44,15 +44,6 @@ export function promptHistoryOf(
   );
 }
 
-/**
- * Whether the agent is between turns after `messages`, oldest first: it has had none, or its last
- * one ended.
- */
-export function betweenTurns(messages: ReadonlyArray<ChatMessage>): boolean {
-  const last = messages.at(-1)?.message;
-  return last === undefined || last.type === "idle";
-}
-
 /** Whether the timeline shows the message at all: bookkeeping rows say nothing to members. */
 export function isShownMessage({ message, state }: ChatMessage): boolean {
   switch (message.type) {

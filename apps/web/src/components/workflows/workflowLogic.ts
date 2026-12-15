@@ -1,12 +1,22 @@
 import type { Message } from "~/i18n/locale";
+import { Chart, transitionsOf } from "@t45/contracts/models/Chart";
 import {
-  isSameInput,
-  type StepDefinition,
+  linearWorkflow,
   type StepDefinitionEncoded,
   type StepInput,
-  type WorkflowEdit,
-  WorkflowVersion,
+  Steps,
+  type WorkflowDefinition,
 } from "@t45/contracts/models/Workflow";
+import {
+  addStep,
+  findWorkflowProblem,
+  isReservedEvent,
+  moveStep,
+  removeStep,
+  viewStates,
+  viewTree,
+  WorkflowEvents,
+} from "@t45/contracts/models/WorkflowChart";
 import { Field } from "@t45/contracts/models/Field";
 import * as Schema from "effect/Schema";
 
@@ -16,150 +26,95 @@ export type DraftField = typeof Field.Encoded;
 export type FieldType = DraftField["type"];
 export type DraftStep = StepDefinitionEncoded;
 
-export const cleanSteps = Schema.decodeSync(WorkflowVersion.fields.steps);
-
-const isSameField = Schema.toEquivalence(Field);
-
-/**
- * The edits that reorder the list `was` into `now`, by id: whatever is new is added in its place,
- * and an entry out of place is moved there. `ids` is the list as the edits so far leave it.
- */
-function placeEntries<A extends { readonly id: string }>(
-  was: ReadonlyArray<A>,
-  now: ReadonlyArray<A>,
-  edit: {
-    readonly add: (entry: A, index: number) => WorkflowEdit;
-    readonly move: (id: string, index: number) => WorkflowEdit;
-  },
-) {
-  const ids = was.map((entry) => entry.id).filter((id) => now.some((entry) => entry.id === id));
-  return now.flatMap((entry, index) => {
-    if (ids[index] === entry.id) return [];
-    const from = ids.indexOf(entry.id);
-    if (from >= 0) ids.splice(from, 1);
-    ids.splice(index, 0, entry.id);
-    return [from < 0 ? edit.add(entry, index) : edit.move(entry.id, index)];
-  });
+/** A workflow's version as it's edited: its chart, the events it takes and the views it shows. */
+export interface EditedWorkflow {
+  readonly chart: Chart;
+  readonly events: WorkflowEvents;
+  readonly views: ReadonlyArray<Omit<DraftStep, "subSteps">>;
 }
 
-function calculatorEdits(
-  stepId: string,
-  saved: StepDefinition["calculator"],
-  edited: StepDefinition["calculator"],
-): ReadonlyArray<WorkflowEdit> {
-  const binding = (calculator: StepDefinition["calculator"]) => {
-    if (calculator === undefined) return undefined;
-    const { labels: _labels, ...mapping } = calculator;
-    return mapping;
+export const cleanSteps = Schema.decodeSync(Steps);
+const cleanEvents = Schema.decodeSync(WorkflowEvents);
+
+/** The draft's steps, in the order its chart has them and nested as it nests them. */
+export const draftSteps = ({ chart, views }: EditedWorkflow): ReadonlyArray<DraftStep> =>
+  viewTree(chart, views);
+
+const flatViews = (steps: ReadonlyArray<DraftStep>): EditedWorkflow["views"] =>
+  steps.flatMap(({ subSteps, ...view }) => [view, ...flatViews(subSteps)]);
+
+/** The draft with these steps: its chart adds, removes and moves what they do, the rest kept. */
+export const withSteps = (
+  draft: EditedWorkflow,
+  steps: ReadonlyArray<DraftStep>,
+): EditedWorkflow => {
+  const views = flatViews(steps);
+  let { chart } = draft;
+  for (const { id } of draft.views)
+    if (!views.some((view) => view.id === id)) chart = removeStep(chart, id) ?? chart;
+  const place = (siblings: ReadonlyArray<DraftStep>, parentId: string | null) =>
+    siblings.forEach(({ id, subSteps }, index) => {
+      const placed = viewStates(chart).filter((state) => state.parentId === parentId);
+      if (placed[index]?.viewId !== id)
+        chart = moveStep(chart, id, index) ?? addStep(chart, parentId, index, id) ?? chart;
+      place(subSteps, id);
+    });
+  place(steps, null);
+  return { ...draft, chart, views };
+};
+
+/** Why tickets couldn't follow the draft, or null when they can. */
+export const draftProblem = ({ chart, events, views }: EditedWorkflow) =>
+  findWorkflowProblem(
+    chart,
+    events,
+    views.map(({ id }) => id),
+  );
+
+/** The draft as it's saved: its names trimmed, its views in its steps' order. */
+export const savedDraft = (draft: EditedWorkflow): WorkflowDefinition => ({
+  chart: draft.chart,
+  events: cleanEvents(draft.events),
+  views: linearWorkflow(cleanSteps(draftSteps(draft))).views,
+});
+
+/** The draft without the events no step of it takes any more. */
+export const withoutUnusedEvents = (draft: EditedWorkflow): EditedWorkflow => {
+  const taken = new Set(
+    viewStates(draft.chart).flatMap(({ state }) => Object.keys(state.on ?? {})),
+  );
+  return {
+    ...draft,
+    events: Object.fromEntries(Object.entries(draft.events).filter(([event]) => taken.has(event))),
   };
-  if (JSON.stringify(binding(saved)) !== JSON.stringify(binding(edited)))
-    return [{ type: "set_step_calculator", stepId, calculator: edited ?? null }];
+};
 
-  const labels = edited?.labels;
-  return labels !== undefined && JSON.stringify(labels) !== JSON.stringify(saved?.labels)
-    ? [{ type: "set_calculator_labels" as const, stepId, labels }]
-    : [];
-}
+/** An event's name from its label, unlike those the workflow has: "Send back" is SEND_BACK. */
+export const eventName = (label: string, events: WorkflowEvents) => {
+  const words = label
+    .normalize("NFD")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim()
+    .replaceAll(" ", "_")
+    .toUpperCase();
+  const name = /^[A-Z]/.test(words) ? words : `EVENT_${words}`;
+  const isTaken = (candidate: string) =>
+    isReservedEvent(candidate) || events[candidate] !== undefined;
+  let free = name;
+  for (let count = 2; isTaken(free); count += 1) free = `${name}_${count}`;
+  return free;
+};
 
-/**
- * The edits that turn the saved steps `was` into `now`. A step or field in both keeps its id; what
- * `now` lacks is removed, and what it adds is added under the id the editor gave it.
- */
-export function editsBetween(
-  saved: ReadonlyArray<StepDefinition>,
-  edited: ReadonlyArray<StepDefinition>,
-): ReadonlyArray<WorkflowEdit> {
-  const ofSteps = (
-    parentStepId: string | null,
-    was: ReadonlyArray<StepDefinition>,
-    now: ReadonlyArray<StepDefinition>,
-  ): ReadonlyArray<WorkflowEdit> => [
-    ...was
-      .filter((old) => !now.some((step) => step.id === old.id))
-      .map((old) => ({ type: "remove_step" as const, stepId: old.id })),
-    ...placeEntries(was, now, {
-      add: (step, index) => ({
-        type: "add_step",
-        stepId: step.id,
-        parentStepId,
-        index,
-        name: step.name,
-      }),
-      move: (stepId, index) => ({ type: "move_step", stepId, index }),
-    }),
-    ...now.flatMap((step) => ofStep(was.find((old) => old.id === step.id) ?? null, step)),
-  ];
-  const ofStep = (
-    old: StepDefinition | null,
-    step: StepDefinition,
-  ): ReadonlyArray<WorkflowEdit> => {
-    const stepId = step.id;
-    const fields = old?.fields ?? [];
-    return [
-      ...(old !== null && old.name !== step.name
-        ? [{ type: "rename_step" as const, stepId, name: step.name }]
-        : []),
-      ...((old?.instructions ?? "") !== step.instructions
-        ? [{ type: "set_step_instructions" as const, stepId, instructions: step.instructions }]
-        : []),
-      ...((old?.summary ?? "") !== (step.summary ?? "")
-        ? [{ type: "set_step_summary" as const, stepId, summary: step.summary ?? "" }]
-        : []),
-      ...((old?.titlePlaceholder ?? "") !== (step.titlePlaceholder ?? "")
-        ? [
-            {
-              type: "set_title_placeholder" as const,
-              stepId,
-              titlePlaceholder: step.titlePlaceholder ?? "",
-            },
-          ]
-        : []),
-      ...((old?.isDoneWhenApproved ?? false) !== (step.isDoneWhenApproved ?? false)
-        ? [
-            {
-              type: "set_step_done_when_approved" as const,
-              stepId,
-              isDoneWhenApproved: step.isDoneWhenApproved ?? false,
-            },
-          ]
-        : []),
-      ...fields
-        .filter((field) => !step.fields.some((kept) => kept.id === field.id))
-        .map((field) => ({ type: "remove_field" as const, stepId, fieldId: field.id })),
-      ...placeEntries(fields, step.fields, {
-        add: (field, index) => ({ type: "add_field", stepId, index, field }),
-        move: (fieldId, index) => ({ type: "move_field", stepId, fieldId, index }),
-      }),
-      ...step.fields.flatMap((field) => {
-        const before = fields.find((candidate) => candidate.id === field.id);
-        return before === undefined || isSameField(before, field)
-          ? []
-          : [{ type: "change_field" as const, stepId, field }];
-      }),
-      ...(JSON.stringify(old?.providedInputs ?? []) !== JSON.stringify(step.providedInputs)
-        ? [{ type: "set_provided_inputs" as const, stepId, inputs: step.providedInputs }]
-        : []),
-      ...(old?.inputs ?? [])
-        .filter((input) => !step.inputs.some(isSameInput(input)))
-        .map((input) => ({ type: "unbind_input" as const, stepId, input })),
-      ...step.inputs
-        .filter((input) => !old?.inputs.some(isSameInput(input)))
-        .map((input) => ({ type: "bind_input" as const, stepId, input })),
-      ...calculatorEdits(stepId, old?.calculator, step.calculator),
-      ...(JSON.stringify(old?.flow ?? null) !== JSON.stringify(step.flow ?? null)
-        ? [{ type: "set_step_flow" as const, stepId, flow: step.flow ?? null }]
-        : []),
-      ...(old?.automationIds ?? [])
-        .filter((automationId) => !step.automationIds.includes(automationId))
-        .map((automationId) => ({ type: "detach_automation" as const, stepId, automationId })),
-      ...step.automationIds
-        .filter((automationId) => !old?.automationIds.includes(automationId))
-        .map((automationId) => ({ type: "attach_automation" as const, stepId, automationId })),
-      ...ofSteps(stepId, old?.subSteps ?? [], step.subSteps),
-    ];
-  };
-  return ofSteps(null, saved, edited);
-}
+/** Where a transition leads when that is all it says; undefined when the chart says more. */
+export const plainTarget = (transitions: NonNullable<StepOn[string]>) => {
+  const [transition, ...others] = transitionsOf(transitions);
+  return others.length === 0 &&
+    typeof transition?.target === "string" &&
+    Object.keys(transition).length === 1
+    ? transition.target
+    : undefined;
+};
+type StepOn = NonNullable<Chart["states"][string]["on"]>;
 
 export const FIELD_TYPES = {
   text: "Text",

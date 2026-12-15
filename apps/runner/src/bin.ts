@@ -19,12 +19,8 @@ import { makeScripts } from "./Scripts.ts";
 
 const handlers = RunnerRpcs.toLayer(
   Effect.gen(function* () {
-    return RunnerRpcs.of({
-      ...(yield* makeScripts),
-      ...(yield* makeExecutions),
-      // Microsandbox VMs reach the server themselves, so this runner relays no requests.
-      respond: () => Effect.void,
-    });
+    // Microsandbox VMs reach the server themselves, so this runner relays no requests.
+    return RunnerRpcs.of({ ...(yield* makeScripts), ...(yield* makeExecutions()).handlers });
   }),
 ).pipe(Layer.provide(SandboxManager.layer));
 

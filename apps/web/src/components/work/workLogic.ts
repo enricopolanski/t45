@@ -106,12 +106,22 @@ export const missingFields = (
  */
 export type StepAct = (run: () => Promise<unknown>, quiet?: boolean) => Promise<string | null>;
 
+/**
+ * A step command that moves the ticket on, after which the page goes to the step it answers with;
+ * `isLeaving` when it leaves the step a sub-step sits in too, so there's nothing to stay for.
+ */
+export type StepMove = (
+  send: () => Promise<{ readonly nextStepId: string | null }>,
+  options?: { readonly isLeaving?: boolean; readonly isQuiet?: boolean },
+) => Promise<string | null>;
+
 /** What a command did, as a step's history says it after the name of who ran it. */
 const HISTORY_LABELS: Record<string, Message> = {
   "workflows.startTicket": "started the item",
   "workflows.fileSupportRequest": "asked for support",
   "workflows.editStepScript": "changed a step script",
   "workflows.markStepDone": "marked the step done",
+  "workflows.sendStepEvent": "moved the item on",
   "workflows.setStepAssignee": "changed the assignee",
   "workflows.blockStep": "blocked the step",
   "workflows.unblockStep": "unblocked the step",

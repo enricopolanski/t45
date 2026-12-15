@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import { expect, test } from "../fixtures.ts";
 import { expectRpcFailure, rpc } from "../rpc.ts";
 
@@ -40,48 +42,36 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
     "workflows.createWorkflow",
     {
       name: "Market analysis workflow",
-      edits: [
+      steps: [
         {
-          type: "add_step",
-          stepId: "source_data",
-          parentStepId: null,
-          index: 0,
+          id: "source_data",
           name: "Source data",
+          instructions: "",
+          fields: [
+            {
+              id: "source_records",
+              label: "Source records",
+              type: "records",
+              collectionId: collection.id,
+            },
+          ],
+          subSteps: [],
         },
         {
-          type: "add_field",
-          stepId: "source_data",
-          index: 0,
-          field: {
-            id: "source_records",
-            label: "Source records",
-            type: "records",
-            collectionId: collection.id,
-          },
-        },
-        {
-          type: "add_step",
-          stepId: "market_analysis",
-          parentStepId: null,
-          index: 1,
+          id: "market_analysis",
           name: "Market analysis",
-        },
-        {
-          type: "add_field",
-          stepId: "market_analysis",
-          index: 0,
-          field: {
-            id: "competitor_products",
-            label: "Competitor products",
-            type: "records",
-            collectionId: collection.id,
-            isReviewed: true,
-          },
-        },
-        {
-          type: "bind_input",
-          stepId: "market_analysis",
-          input: { stepId: "source_data", fieldId: "source_records" },
+          instructions: "",
+          fields: [
+            {
+              id: "competitor_products",
+              label: "Competitor products",
+              type: "records",
+              collectionId: collection.id,
+              isReviewed: true,
+            },
+          ],
+          inputs: [{ stepId: "source_data", fieldId: "source_records" }],
+          subSteps: [],
         },
       ],
     },
@@ -111,14 +101,19 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   const initial = await rpc<{ readonly stepId: string }>(page, "workflows.startTicket", {
     projectId,
     title: "Masking Tape",
+    commandId: NodeCrypto.randomUUID(),
   });
   await rpc(page, "workflows.setStepField", {
-    ...initial,
+    stepId: initial.stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "source_records",
     value: sourceKeys,
   });
   const { ticket } = await rpc<{ ticket: { id: string } }>(page, "workflows.getStep", initial);
-  await rpc(page, "workflows.markStepDone", initial);
+  await rpc(page, "workflows.markStepDone", {
+    stepId: initial.stepId,
+    commandId: NodeCrypto.randomUUID(),
+  });
   const { steps } = await rpc<{ steps: ReadonlyArray<{ id: string; stepDefinitionId: string }> }>(
     page,
     "workflows.getTicket",
@@ -129,6 +124,7 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   // Phase 1 proposes two 90 °C tapes with different adhesives.
   await rpc(page, "workflows.proposeStepField", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "competitor_products",
     value: "tape-acrylic-90",
     whyYes: "Exact 38 mm width and 50 m roll.",
@@ -146,11 +142,12 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   await expectRpcFailure(
     page,
     "workflows.proposeStepField",
-    { ...rubberProposal, sourceRecordKeys: ["outside-ticket"] },
+    { ...rubberProposal, commandId: NodeCrypto.randomUUID(), sourceRecordKeys: ["outside-ticket"] },
     "invalid_proposal",
   );
   await rpc(page, "workflows.proposeStepField", {
     ...rubberProposal,
+    commandId: NodeCrypto.randomUUID(),
     sourceRecordKeys: sourceKeys,
   });
 
@@ -192,6 +189,7 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   // Phase 2 saves overlapping discrepancy questions using the returned proposal ids.
   await rpc(page, "workflows.setProposalFilters", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "competitor_products",
     filters: [
       {

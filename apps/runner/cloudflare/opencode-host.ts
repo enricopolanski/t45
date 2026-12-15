@@ -1,13 +1,14 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import type { Plugin } from "@opencode/plugin/effect";
+import { Model } from "@opencode/schema/model";
 import { Tool } from "@opencode/schema/tool";
-import { create as createHost } from "@opencode/sdk/internal/host";
-import { make as workerdProfile } from "@opencode/sdk/internal/workerd";
+import { create as createOpenCode } from "@opencode/sdk/workerd/effect";
 import { programs } from "@t45/capabilities/programs/index";
 import { Refusal, type ToolEnvironment, type ToolProgram } from "@t45/capabilities/tool-host";
 import type { ExecutionRequest } from "@t45/contracts/resources/Runner";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
+import * as Scope from "effect/Scope";
 
 import { applyCapabilities, type AgentSetup, networkNote } from "../src/AgentSetup.ts";
 
@@ -31,18 +32,18 @@ const isWorkspaceTool = (name: string) =>
   ].includes(name) || name.startsWith("opencode_");
 
 /**
- * A long tool result stays in the conversation: in a container OpenCode saves it to a file the agent
- * reads, and here there is no file to read.
+ * One run's OpenCode configuration. A long tool result stays in the conversation: in a container
+ * OpenCode saves it to a file the agent reads, and here there is no file to read. The run's provider
+ * key is its provider's setting, not a variable: hosts in one isolate share its `process.env`.
  */
-const CONFIG = {
+const configOf = (request: ExecutionRequest) => ({
   tool_output: { max_bytes: 256 * 1024, max_lines: 20_000 },
-};
-
-/**
- * The models OpenCode knows come from its built-in catalog, which the build cuts to T45's providers,
- * not from models.dev at each boot: a container reaches only its provider, so it doesn't either.
- */
-const MODELS = { fetch: false };
+  providers: {
+    [Model.Ref.parse(request.agent.model).providerID]: {
+      settings: { apiKey: Redacted.value(request.providerKey) },
+    },
+  },
+});
 
 /** The program a capability's MCP server starts, such as `report-tools` for `/opt/t45/report-tools.mjs`. */
 const programOf = (server: AgentSetup["mcpServers"][string]) => {
@@ -140,9 +141,9 @@ export interface Host {
 }
 
 /**
- * Boots OpenCode for one execution on `storage`, which starts empty: a run cut short ends interrupted
- * and never resumes, as in a container. Its tools reach the server through `fetch`. Answers why the
- * run needs a container instead, when it does.
+ * Boots OpenCode for one execution with its database in `storage`, which starts empty: a run cut
+ * short ends interrupted and never resumes, as in a container. Its tools reach the server through
+ * `fetch`. Answers why the run needs a container instead, when it does.
  */
 export const startHost = async (
   storage: DurableObjectStorage,
@@ -156,13 +157,17 @@ export const startHost = async (
         "This agent is set to run without a container, but this run needs one: its files, skills, attachments, open network or capabilities other than T45's tools.",
     };
   await storage.deleteAll();
-  // OpenCode reads the provider's key from its variable, as in a container.
-  process.env[agent.provider.keyEnv] = Redacted.value(request.providerKey);
-  const profile = workerdProfile({ storage, config: CONFIG, models: MODELS });
-  return Effect.runPromise(
-    createHost(
-      { ...profile.options, plugins: [t45Plugin(agent, toolPrograms(agent, fetch))] },
-      { overrides: profile.replacements },
+  // OpenCode runs until its scope closes, which a failed boot does at once.
+  const scope = Scope.makeUnsafe();
+  const opencode = await Effect.runPromise(
+    createOpenCode({
+      storage,
+      config: configOf(request),
+      plugins: [t45Plugin(agent, toolPrograms(agent, fetch))],
+    }).pipe(
+      Scope.provide(scope),
+      Effect.onError(() => Scope.close(scope, Exit.void)),
     ),
   );
+  return { fetch: opencode.fetch, close: () => Effect.runPromise(Scope.close(scope, Exit.void)) };
 };

@@ -16,6 +16,7 @@ import { AtomRegistry } from "effect/reactivity";
 import {
   CalendarIcon,
   CheckIcon,
+  CircleAlertIcon,
   CircleCheckIcon,
   CircleDotIcon,
   CircleIcon,
@@ -41,7 +42,8 @@ import { useApiQuery } from "../../state/rpc";
 import { useIsAdmin } from "../../state/session";
 import { describeFailure } from "../../lib/failures";
 import { attachmentUrl } from "../../lib/attachmentUrl";
-import { cn } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
+import { ExecutionNotice } from "../programs/ExecutionNotice";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Field } from "../ui/field";
@@ -67,8 +69,10 @@ import { attachStepFile, FieldInputs, type FileEntry, StepFields, uploadFile } f
 import { ConfirmedRecord, ReadOnlyStepFieldCard } from "./StepInputs";
 import { StepStatus } from "./StepStatus";
 import { StepSubSteps } from "./StepSubSteps";
+import { useWorkDirectory } from "./useWorkDirectory";
 import { WorkFrame } from "./WorkFrame";
 import {
+  actorName,
   AUTOMATION_SKIP_REASONS,
   summarizeHistory,
   missingFields,
@@ -76,6 +80,7 @@ import {
   runTitle,
   type StepAct,
   type StepActions,
+  type StepMove,
   stepActions,
   stepNameParts,
 } from "./workLogic";
@@ -255,26 +260,27 @@ export function StepPage({
   const missing = triedDone ? empty : [];
   const unfinished = triedDone ? incomplete : [];
   const unconfirmed = triedDone ? pendingReviews : [];
-  const complete = () => {
-    void act(async () => {
-      const { nextStepId } = await api("workflows.markStepDone", step);
+  const moveOn: StepMove = (send, { isLeaving = false, isQuiet } = {}) =>
+    act(async () => {
+      const { nextStepId } = await send();
       if (nextStepId) await navigate({ to: "/my-work/$stepId", params: { stepId: nextStepId } });
-      else if (view.parents.length === 0) await navigate({ to: "/my-work" });
-    });
-  };
-  const markDone = () => {
+      else if (isLeaving || view.parents.length === 0) await navigate({ to: "/my-work" });
+    }, isQuiet);
+  /** Whether the step can be completed; when it can't, the page shows what's missing. */
+  const checkComplete = () => {
     setTriedDone(true);
     setError(null);
     // What's missing shows, and is filled in, on the Data tab.
     setPickedTab("data");
-    if (empty.length === 0 && incomplete.length === 0 && pendingReviews.length === 0) {
-      if (view.calculatedReview && !view.calculatedReview.result?.isApproved) {
-        setError(t("Approve the current results before completing this step."));
-      } else complete();
-    }
+    if (empty.length > 0 || incomplete.length > 0 || pendingReviews.length > 0) return false;
+    if (!view.calculatedReview || view.calculatedReview.result?.isApproved) return true;
+    setError(t("Approve the current results before completing this step."));
+    return false;
   };
   const saveField = (fieldKey: string, value: FieldValue) =>
-    void act(() => api("workflows.setStepField", { ...step, fieldKey, value }));
+    void act(() =>
+      api("workflows.setStepField", { ...step, commandId: randomUUID(), fieldKey, value }),
+    );
   const uploadField = (fieldKey: string, file: File) =>
     void act(() => attachStepFile(view.step.id, file, fieldKey));
   // The entries appear once their files are uploaded, so a failed upload leaves none empty.
@@ -289,11 +295,17 @@ export function StepPage({
       );
       await api("workflows.setStepField", {
         ...step,
+        commandId: randomUUID(),
         fieldKey: groupKey,
         value: [...rowIds, ...uploaded.map(({ rowId }) => rowId)],
       });
       for (const { fieldKey, attachmentId } of uploaded)
-        await api("workflows.attachStepFile", { ...step, attachmentId, fieldKey });
+        await api("workflows.attachStepFile", {
+          ...step,
+          commandId: randomUUID(),
+          attachmentId,
+          fieldKey,
+        });
     });
   const exportButton = (isDisabled = false) => (
     <Button
@@ -392,6 +404,7 @@ export function StepPage({
               () =>
                 api("workflows.setRecordAssociation", {
                   ...step,
+                  commandId: randomUUID(),
                   fieldKey,
                   recordKey,
                   sourceRecordKeys,
@@ -400,7 +413,14 @@ export function StepPage({
             )
           }
           onUnlink={(fieldKey, recordKey) =>
-            act(() => api("workflows.removeAssociatedRecord", { ...step, fieldKey, recordKey }))
+            act(() =>
+              api("workflows.removeAssociatedRecord", {
+                ...step,
+                commandId: randomUUID(),
+                fieldKey,
+                recordKey,
+              }),
+            )
           }
           fields={actions.canEditFields || view.calculatedReview ? fields : view.fields}
           editable={actions.canEditFields}
@@ -416,7 +436,7 @@ export function StepPage({
               <ProposalReview
                 view={view}
                 onReview={(proposal, isApproved) => {
-                  const reviewed = { ...step, proposalId: proposal.id };
+                  const reviewed = { ...step, commandId: randomUUID(), proposalId: proposal.id };
                   return act(
                     () =>
                       isApproved
@@ -427,7 +447,13 @@ export function StepPage({
                 }}
                 onReviewMany={(fieldKey, decisions) =>
                   act(
-                    () => api("workflows.reviewProposals", { ...step, fieldKey, ...decisions }),
+                    () =>
+                      api("workflows.reviewProposals", {
+                        ...step,
+                        commandId: randomUUID(),
+                        fieldKey,
+                        ...decisions,
+                      }),
                     true,
                   )
                 }
@@ -457,6 +483,7 @@ export function StepPage({
       <div className={cn("grid gap-6", !isChatOpen && "lg:grid-cols-[minmax(0,1fr)_20rem]")}>
         <div className="flex min-w-0 flex-col gap-5">
           <ItemHeader view={view} />
+          <ExecutionNotice executionId={view.ticket.id} />
           <Tabs value={tab} onValueChange={setPickedTab}>
             <div className="flex items-center gap-2">
               <TabsList variant="underline" aria-label={t("Item sections")}>
@@ -506,6 +533,7 @@ export function StepPage({
                 )}
               </p>
             ) : null}
+            <ArrivalNotice view={view} />
             {error && <ErrorText text={error} />}
             <TabsPanel value="progress">
               <StepProgress view={view} />
@@ -529,13 +557,22 @@ export function StepPage({
             view={view}
             busy={busy}
             onComment={async (body) =>
-              (await act(() => api("workflows.commentOnStep", { ...step, body }))) === null
+              (await act(() =>
+                api("workflows.commentOnStep", { ...step, commandId: randomUUID(), body }),
+              )) === null
             }
           />
         </div>
         <div className={cn("flex flex-col gap-3", isChatOpen && "hidden")}>
           {status?.(view) ?? (
-            <StepStatus view={view} actions={actions} busy={busy} act={act} onMarkDone={markDone} />
+            <StepStatus
+              view={view}
+              actions={actions}
+              busy={busy}
+              act={act}
+              moveOn={moveOn}
+              checkComplete={checkComplete}
+            />
           )}
           {hasInstructions ? (
             <Tabs defaultValue="overview">
@@ -611,7 +648,7 @@ function StepNotice({
 }: {
   readonly text: string;
   readonly detail?: ReactNode;
-  readonly action: ReactNode;
+  readonly action?: ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-info/24 bg-info/6 px-4 py-3 text-sm">
@@ -624,6 +661,20 @@ function StepNotice({
       </div>
       {action}
     </div>
+  );
+}
+
+/** Why the ticket came to this step, when whoever sent it here said so. */
+function ArrivalNotice({ view }: { readonly view: StepView }) {
+  const t = useTranslation();
+  const directory = useWorkDirectory();
+  const { arrival } = view.step;
+  if (arrival === undefined || arrival.reason === null) return null;
+  return (
+    <StepNotice
+      text={t("{0} by {1}", arrival.label, actorName(directory, arrival.actorId))}
+      detail={<span className="whitespace-pre-wrap">{arrival.reason}</span>}
+    />
   );
 }
 
@@ -732,6 +783,7 @@ export const RUN_STATUSES = {
   completed: { label: "Completed", Icon: CircleCheckIcon, tone: "text-success-foreground" },
   failed: { label: "Failed", Icon: CircleXIcon, tone: "text-destructive-foreground" },
   stopped: { label: "Stopped", Icon: CircleStopIcon, tone: "text-muted-foreground" },
+  uncertain: { label: "Interrupted", Icon: CircleAlertIcon, tone: "text-warning-foreground" },
 } as const;
 
 /** A run's number, opening its page: only admins look into runs. */
@@ -897,7 +949,7 @@ function StepAutomations({
   const call = (
     tag: "workflows.runStepAutomation" | "workflows.stopStepAutomation",
     automationId: AutomationId,
-  ) => void act(() => api(tag, { stepId: view.step.id, automationId }));
+  ) => void act(() => api(tag, { stepId: view.step.id, commandId: randomUUID(), automationId }));
   const runningCount = runs.filter(({ status }) => status === "running").length;
   return (
     <aside aria-label={t("Automations")} className="card flex flex-col gap-3 p-4 text-sm">
@@ -1273,6 +1325,7 @@ function ItemDetails({
                 void act(() =>
                   api("workflows.setStepAssignee", {
                     stepId: step.id,
+                    commandId: randomUUID(),
                     assignee,
                   }),
                 )

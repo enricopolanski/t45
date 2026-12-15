@@ -15,7 +15,10 @@ import * as ServerConfig from "./config.ts";
 
 const decodeBuiltIns = Schema.decodeUnknownEffect(Schema.fromJsonString(BuiltIns));
 
-/** This deployment's built-ins as JSON, or none when an instance has none to apply. */
+/**
+ * This deployment's built-ins as JSON, or none when an instance has none to apply. It is read in
+ * the transaction that applies them, so what it records of them commits with them.
+ */
 export class Source extends Context.Service<
   Source,
   { readonly read: Effect.Effect<Option.Option<string>> }
@@ -36,19 +39,47 @@ export const layerFile = Layer.effect(
 );
 
 /**
+ * The latest built-ins, applied once per version: the version applied is kept with the data they
+ * changed, so a database restored from an older backup gets the latest again.
+ */
+export const layerOncePerVersion = (
+  latest: Effect.Effect<{ readonly version: string; readonly json: Effect.Effect<string> } | null>,
+) =>
+  Layer.effect(
+    Source,
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return {
+        read: Effect.gen(function* () {
+          const builtIns = yield* latest;
+          if (builtIns === null) return Option.none();
+          const [applied] = yield* sql<{
+            readonly version: string;
+          }>`SELECT version FROM applied_built_ins`;
+          if (applied?.version === builtIns.version) return Option.none();
+          yield* sql`INSERT INTO applied_built_ins (id, version) VALUES (1, ${builtIns.version})
+            ON CONFLICT (id) DO UPDATE SET version = excluded.version`;
+          return Option.some(yield* builtIns.json);
+        }).pipe(Effect.orDie),
+      };
+    }),
+  );
+
+/**
  * Replaces the supplied capabilities and agents with this deployment's at start, before the
  * instance serves requests, so a release's tools reach existing databases.
  */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const json = yield* (yield* Source).read;
-    if (Option.isNone(json)) return;
-    const builtIns = yield* decodeBuiltIns(json.value);
+    const source = yield* Source;
     const agents = yield* AgentRepository;
     const capabilities = yield* CapabilityRepository;
     const sql = yield* SqlClient.SqlClient;
     yield* Effect.gen(function* () {
-      yield* capabilities.saveAll(builtIns.capabilities);
+      const json = yield* source.read;
+      if (Option.isNone(json)) return;
+      const builtIns = yield* decodeBuiltIns(json.value);
+      yield* capabilities.saveBuiltIns(builtIns.capabilities);
       const now = yield* DateTime.now;
       for (const preset of builtIns.agents) {
         const existing = yield* agents.get(preset.id);

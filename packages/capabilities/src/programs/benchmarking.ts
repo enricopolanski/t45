@@ -1,5 +1,6 @@
 import type { AutomationSummary } from "@t45/contracts/resources/Automations";
 import { type BenchmarkInventory, BenchmarkTranscript } from "@t45/contracts/resources/Benchmarks";
+import { AutomationId, getPhases } from "@t45/contracts/models/Automation";
 import {
   type Attempt,
   type BenchmarkRun,
@@ -8,20 +9,17 @@ import {
   getColumnAttempts,
   getColumns,
   getOwedAttempts,
+  getStepPaths,
   getVerdict,
   isPassed,
   summarize,
 } from "@t45/contracts/models/Benchmark";
-import {
-  getCoveringPaths,
-  getFlowPathCase,
-  getFlowPaths,
-  getFlowProblems,
-  StepFlow,
-} from "@t45/contracts/models/StepFlow";
+import { StringId } from "@t45/contracts/models/primitives";
+import { getFlowProblems, StepFlow } from "@t45/contracts/models/StepFlow";
 import {
   findStep,
   stepNodes,
+  stepsOf,
   type Workflow,
   type WorkflowVersion,
 } from "@t45/contracts/models/Workflow";
@@ -100,6 +98,7 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
         "stepContext",
         "firstPhaseTitle",
         "schedule",
+        "role",
         "isStartableByAgents",
         "resultSchema",
         "runQueue",
@@ -117,8 +116,17 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
   });
   const decodeAutomationPrompts = Schema.decodeUnknownSync(AutomationPrompts);
 
-  const WorkflowStep = Schema.Struct({ workflowId: Schema.String, stepId: Schema.String });
-  const decodeWorkflowStep = Schema.decodeUnknownSync(WorkflowStep);
+  const StepTarget = Schema.Struct({
+    workflowId: Schema.String,
+    stepId: Schema.String,
+    agentId: Schema.optionalKey(StringId).annotate({
+      description: "The agent to benchmark; give this or automationId.",
+    }),
+    automationId: Schema.optionalKey(AutomationId).annotate({
+      description: "The automation to benchmark; give this or agentId.",
+    }),
+  });
+  const decodeStepTarget = Schema.decodeUnknownSync(StepTarget);
   const RunInput = Schema.Struct({
     runId: Schema.optionalKey(Schema.String).annotate({
       description: "The run; the one running, or else the newest, when left out.",
@@ -182,7 +190,7 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
               .map(({ workflow, version }) => ({
                 workflowId: workflow.id,
                 name: workflow.name,
-                steps: stepNodes(version.steps).map(({ step, parentId }) => ({
+                steps: stepNodes(stepsOf(version)).map(({ step, parentId }) => ({
                   stepId: step.id,
                   name: step.name,
                   ...(parentId === null ? {} : { parentStepId: parentId }),
@@ -194,25 +202,38 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
         },
       },
       {
-        name: "get_step_flow",
+        name: "get_step_paths",
         description:
-          "Read a step's drawn flow, as the workflow's latest version has it and its editor shows it: its boxes (with the automation and phase that own them and the outputs they must produce), decisions, stops and end, its arrows, what keeps it from describing every way through the step, and its paths. Each covering path is a benchmark case to be, as add_flow_cases draws it: its title, how the step ends on it, the outputs on the way and a description. coveringPaths are the fewest that take every arrow; allPathCount counts every path.",
-        inputSchema: makeInputSchema(WorkflowStep),
+          "Read the ways a phase of an agent (agentId) or automation (automationId) can leave a workflow step, as the workflow's latest version runs the step's automations. Each path is a benchmark case to be, as add_step_cases drafts it: its title, the automation and phase it is after, how the step ends (completed, blocked, or working for whoever acts next) and a description. An automation's run ends after the phase that completes or blocks the step, or else after its last; an agent's phase can leave the step any of the three ways. Also the step's automations with each phase's agent, and the flow people drew for the step when there is one: its boxes (with the automation and phase that own them and the outputs they must produce), decisions, stops and end, its arrows, and what keeps it from describing every way through the step.",
+        inputSchema: makeInputSchema(StepTarget),
         call: async (input) => {
-          const { workflowId, stepId } = decodeWorkflowStep(input);
+          const target = decodeStepTarget(input);
+          if ((target.agentId === undefined) === (target.automationId === undefined))
+            refuse("Give the agent or the automation to benchmark.");
           const { version } = await readDecoded<{ version: WorkflowVersion }>(
             "workflows.getWorkflow",
-            { workflowId },
+            { workflowId: target.workflowId },
           );
-          const step = findStep(version.steps, stepId)?.step ?? refuse("There is no such step.");
-          const flow = step.flow ?? refuse("No flow is drawn for this step.");
-          const paths = getFlowPaths(flow);
+          const step =
+            findStep(stepsOf(version), target.stepId)?.step ?? refuse("There is no such step.");
+          // The automations the step runs, each with its phases as add_step_cases reads them.
+          const all = await readDecoded<ReadonlyArray<AutomationSummary>>("automations.list");
+          const automations = step.automationIds.flatMap((id) =>
+            all
+              .filter((automation) => automation.id === id)
+              .map((automation) => ({
+                id,
+                title: automation.title,
+                phases: getPhases(automation).map(({ title, agentId }) => ({ title, agentId })),
+              })),
+          );
           return JSON.stringify({
-            step: { name: step.name, automationIds: step.automationIds },
-            flow: encodeFlow(flow),
-            problems: getFlowProblems(flow),
-            allPathCount: paths.length,
-            coveringPaths: getCoveringPaths(paths).map((path) => getFlowPathCase(flow, path)),
+            step: step.name,
+            automations,
+            paths: getStepPaths(automations, target),
+            ...(step.flow === undefined
+              ? {}
+              : { flow: encodeFlow(step.flow), problems: getFlowProblems(step.flow) }),
           });
         },
       },
@@ -266,9 +287,9 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
         "Add a case to a task: its title, what a good result is (resultDescription), what it starts from (source: adHoc text with attachments ids, or a recorded run by chatId), and what it expects: outputs (a field of the agent's JSON answer or of the step, and its value) and outcomes (how the step ends: stepStatus, stepComments containing a text, a recordCount, an answerValue, a toolNotUsed). handoff starts a later phase from an earlier one's answer; capturedPages is an uploaded HAR of the pages the agent may browse; pinnedRecords copies records into the case. An automation's case must start from a run recorded on its step. Answers the case's id.",
       ),
       rpcTool(
-        "add_flow_cases",
-        "benchmarks.addFlowCases",
-        "Add a case for each path through a step's flow, covering (the fewest that take every arrow) or all, skipping paths the task has a case for. Each case awaits its inputs: give them with update_case, as documents (an agent's benchmark only) or a recordedRun on the step, which also adds checks that the step stops with a comment or completes as the path does. Answers how many were added.",
+        "add_step_cases",
+        "benchmarks.addStepCases",
+        "Add a case for each of a step's paths for the task's agent or automation, as get_step_paths reads them, skipping paths the task has a case for. Each case awaits its inputs: give them with update_case, as documents (an agent's benchmark only) or a recordedRun on the step, which also adds a check that the step's status ends as its path does. An agent's case takes a run of the automation and phase its path is after; an automation's, a run of its first phase. Answers how many were added.",
       ),
       rpcTool(
         "get_case",
@@ -278,7 +299,7 @@ export const benchmarkingTools = (environment: ToolEnvironment): ToolProgram => 
       rpcTool(
         "update_case",
         "benchmarks.updateCase",
-        "Change a case: give only what changes, the rest stays. outputs, outcomes, wholeCollectionIds, handoff, capturedPages (an uploaded HAR, null to remove) and pinnedRecords each replace what the case holds; input (its text, the indexes of its files to keep, and new attachment ids) can't change on a recorded case. recordedRun (a chat id) gives a case drawn from a path a recorded run's input and step instead.",
+        "Change a case: give only what changes, the rest stays. outputs, outcomes, wholeCollectionIds, handoff, capturedPages (an uploaded HAR, null to remove) and pinnedRecords each replace what the case holds; input (its text, the indexes of its files to keep, and new attachment ids) can't change on a recorded case. recordedRun (a chat id) gives a case made for a step path a recorded run's input and step instead.",
         {},
         {
           keys: ["taskId", "caseId"],

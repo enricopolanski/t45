@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import { expect, test } from "../fixtures.ts";
 import { expectRpcFailure, rpc } from "../rpc.ts";
 
@@ -28,22 +30,22 @@ test("associates linked records with the source field chosen in the step editor"
   const fieldKey = "responses";
   const { workflowId } = await rpc<{ workflowId: string }>(page, "workflows.createWorkflow", {
     name: "Document review",
-    edits: [
-      { type: "add_step", stepId: source.stepId, parentStepId: null, index: 0, name: "Intake" },
-      { type: "add_step", stepId: review, parentStepId: null, index: 1, name: "Review" },
+    steps: [
       {
-        type: "add_field",
-        stepId: source.stepId,
-        index: 0,
-        field: { id: source.fieldId, label: "Documents", type: "records", collectionId },
+        id: source.stepId,
+        name: "Intake",
+        instructions: "",
+        fields: [{ id: source.fieldId, label: "Documents", type: "records", collectionId }],
+        subSteps: [],
       },
       {
-        type: "add_field",
-        stepId: review,
-        index: 0,
-        field: { id: fieldKey, label: "Responses", type: "records", collectionId },
+        id: review,
+        name: "Review",
+        instructions: "",
+        fields: [{ id: fieldKey, label: "Responses", type: "records", collectionId }],
+        inputs: [source],
+        subSteps: [],
       },
-      { type: "bind_input", stepId: review, input: source },
     ],
   });
 
@@ -75,14 +77,19 @@ test("associates linked records with the source field chosen in the step editor"
   const current = await rpc<{ stepId: string }>(page, "workflows.startTicket", {
     projectId,
     title: "Check documents",
+    commandId: NodeCrypto.randomUUID(),
   });
   await rpc(page, "workflows.setStepField", {
     stepId: current.stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: source.fieldId,
     value: ["First source", "Second source"],
   });
   const { ticket } = await rpc<{ ticket: { id: string } }>(page, "workflows.getStep", current);
-  await rpc(page, "workflows.markStepDone", { stepId: current.stepId });
+  await rpc(page, "workflows.markStepDone", {
+    stepId: current.stepId,
+    commandId: NodeCrypto.randomUUID(),
+  });
   const { steps } = await rpc<{ steps: ReadonlyArray<{ id: string; stepDefinitionId: string }> }>(
     page,
     "workflows.getTicket",
@@ -92,7 +99,13 @@ test("associates linked records with the source field chosen in the step editor"
   await expectRpcFailure(
     page,
     "workflows.setRecordAssociation",
-    { stepId, fieldKey, recordKey: "Response", sourceRecordKeys: ["Unlinked source"] },
+    {
+      stepId,
+      commandId: NodeCrypto.randomUUID(),
+      fieldKey,
+      recordKey: "Response",
+      sourceRecordKeys: ["Unlinked source"],
+    },
     "invalid_field_value",
   );
   await page.goto(`/my-work/${stepId}`);

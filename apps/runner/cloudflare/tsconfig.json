@@ -3,7 +3,11 @@
   "compilerOptions": {
     // nodejs_compat provides the Node globals the contracts use; the Workers globals come from the included types.
     "types": ["node"],
-    "lib": ["ESNext"]
+    "lib": ["ESNext"],
+    // Wrangler and scripts/build-opencode-worker.ts bundle these Workers, and the OpenCode SDK's
+    // declarations import their own files without extensions, which only a bundler resolves.
+    "module": "Preserve",
+    "moduleResolution": "Bundler"
   },
-  "include": ["worker.ts", "opencode-worker.ts", "opencode-sdk.d.ts", "worker-configuration.d.ts"]
+  "include": ["worker.ts", "opencode-worker.ts", "worker-configuration.d.ts"]
 }

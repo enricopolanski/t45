@@ -1,6 +1,7 @@
 import { CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
 import {
   ExecutionFailed,
+  type SandboxUnavailable,
   SCRIPT_INPUT_FILE,
   SCRIPT_OUTPUT_FILE,
   SCRIPT_TEMPLATE_FILE,
@@ -24,7 +25,8 @@ export interface Script {
 /**
  * Where scripts run: a new sandbox per script, without network, working in /work, for at most 30
  * seconds. `output` is the file at `outputPath`, or null when it is missing or over the attachment
- * size limit.
+ * size limit. `SandboxUnavailable` when the sandbox failed, before the script ran or under it,
+ * rather than the script itself.
  */
 export class ScriptSandbox extends Context.Service<
   ScriptSandbox,
@@ -33,7 +35,7 @@ export class ScriptSandbox extends Context.Service<
       script: Script,
     ) => Effect.Effect<
       { readonly stdout: string; readonly output: Uint8Array | null },
-      ExecutionFailed
+      ExecutionFailed | SandboxUnavailable
     >;
   }
 >()("@t45/runner/Scripts/ScriptSandbox") {}
@@ -91,6 +93,8 @@ export const makeScripts = Effect.gen(function* () {
       ),
     runScriptForFile: (request: ScriptFileRequest) =>
       run(request).pipe(
+        // Someone waits on an export: they try again themselves.
+        Effect.catchTags({ SandboxUnavailable: ({ reason }) => new ExecutionFailed({ reason }) }),
         Effect.flatMap(({ output }) =>
           output === null
             ? Effect.fail(

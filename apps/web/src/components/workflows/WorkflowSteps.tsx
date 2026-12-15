@@ -13,14 +13,19 @@ import { WorkFrame } from "../work/WorkFrame";
 import { hasUnsavableFlow } from "./flow/flowDraft";
 import { useWorkflowData } from "./useWorkflowData";
 import { WorkflowStepEditor } from "./WorkflowStepEditor";
+import { ChartDefinition } from "./ChartDefinition";
+import { StepRouting } from "./StepRouting";
 import {
   blankStep,
-  cleanSteps,
-  editsBetween,
+  draftProblem,
+  draftSteps,
+  type EditedWorkflow,
   inputSourcesFor,
   listEntries,
+  savedDraft,
   stepPath,
   updateStep,
+  withSteps,
 } from "./workflowLogic";
 
 /** The steps leading to an open sub-step, each a way back to it; the first goes to all steps. */
@@ -70,11 +75,15 @@ export function WorkflowSteps({
   readonly onOpenStep: (key: string | null) => void;
 }) {
   const t = useTranslation();
-  const [steps, setSteps] = useState<ReadonlyArray<DraftStep>>([]);
+  const [draft, setDraft] = useState<EditedWorkflow>({
+    chart: { states: {} },
+    events: {},
+    views: [],
+  });
   const [dirty, setDirty] = useState(false);
-  /** Takes the server's steps as they are, dropping unsaved edits. */
+  /** Takes the server's version as it is, dropping unsaved edits. */
   const resetToLoaded = useCallback((loaded: WorkflowView) => {
-    setSteps(loaded.version.steps);
+    setDraft(loaded.version);
     setDirty(false);
   }, []);
   const { detail, busy, error, run } = useWorkflowData(
@@ -103,18 +112,21 @@ export function WorkflowSteps({
 
   const { workflow, version, canEdit } = detail;
   const disabled = busy || !canEdit || workflow.isArchived;
+  const steps = draftSteps(draft);
   const hasInvalidFlow = hasUnsavableFlow(steps);
-  const edit = (next: ReadonlyArray<DraftStep>) => {
-    setSteps(next);
+  const problem = draftProblem(draft);
+  const change = (next: EditedWorkflow) => {
+    setDraft(next);
     setDirty(true);
   };
+  const edit = (next: ReadonlyArray<DraftStep>) => change(withSteps(draft, next));
   const addStep = () => edit([...steps, blankStep()]);
   const save = () => {
     void run(() =>
       api("workflows.saveWorkflowDraft", {
         versionId: version.id,
         revision: version.revision,
-        edits: editsBetween(version.steps, cleanSteps(steps)),
+        ...savedDraft(draft),
       }),
     );
   };
@@ -138,11 +150,17 @@ export function WorkflowSteps({
           <span aria-live="polite" className="text-xs text-muted-foreground">
             {hasInvalidFlow
               ? t("Fix the problems listed under a step's flow before saving.")
-              : dirty
-                ? t("Unsaved changes.")
-                : t("All changes saved.")}
+              : problem !== null
+                ? t("Fix how the steps follow one another before saving.")
+                : dirty
+                  ? t("Unsaved changes.")
+                  : t("All changes saved.")}
           </span>
-          <Button size="sm" disabled={disabled || !dirty || hasInvalidFlow} onClick={save}>
+          <Button
+            size="sm"
+            disabled={disabled || !dirty || hasInvalidFlow || problem !== null}
+            onClick={save}
+          >
             {t("Save")}
           </Button>
         </>
@@ -166,6 +184,7 @@ export function WorkflowSteps({
       <section aria-label={t("Step Editor")} className="flex flex-col gap-2.5">
         <h2 className="text-sm font-semibold">{t("Step Editor")}</h2>
         {error && <ErrorText text={error} />}
+        {problem !== null && <ErrorText text={problem} />}
         {path !== null && open !== undefined ? (
           <div className="flex flex-col gap-2.5">
             <StepTrail path={path} onOpen={onOpenStep} />
@@ -177,6 +196,9 @@ export function WorkflowSteps({
                 inputSources={inputSourcesFor(steps, open.id)}
                 calculators={detail.calculators}
                 position={null}
+                routing={
+                  <StepRouting draft={draft} step={open} onChange={change} disabled={disabled} />
+                }
                 onChange={(next) => edit(updateStep(steps, open.id, () => next))}
                 onOpenSubStep={onOpenStep}
                 disabled={disabled}
@@ -200,6 +222,14 @@ export function WorkflowSteps({
                       calculators={detail.calculators}
                       precedingStepId={steps[place.index - 1]?.id}
                       position={place}
+                      routing={
+                        <StepRouting
+                          draft={draft}
+                          step={place.entry}
+                          onChange={change}
+                          disabled={disabled}
+                        />
+                      }
                       onChange={place.replace}
                       onOpenSubStep={onOpenStep}
                       disabled={disabled}
@@ -214,6 +244,7 @@ export function WorkflowSteps({
                 {t("Add step")}
               </Button>
             </div>
+            <ChartDefinition draft={draft} onChange={change} disabled={disabled} />
           </div>
         )}
       </section>

@@ -8,6 +8,7 @@ import { buildFieldViews } from "@t45/core/fieldViews";
 import { CheckIcon, ClipboardCheckIcon, TriangleAlertIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { randomUUID } from "../../lib/utils";
 import { api } from "../../rpc/api";
 import { listImageUrls } from "../collections/RecordDisplay";
 import { formatRecordValue } from "../collections/Records";
@@ -125,6 +126,7 @@ function ReviewPanel({
       () =>
         api("workflows.confirmRecordEntry", {
           stepId: step.id,
+          commandId: randomUUID(),
           groupFieldId: review.groupFieldId,
           recordKey: entry.recordKey,
           rowId,

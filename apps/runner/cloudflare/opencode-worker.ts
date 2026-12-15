@@ -32,8 +32,8 @@ export class OpenCodeHost extends DurableObject<OpenCodeEnv> {
     const fetchServer = ((input: RequestInfo | URL, init?: RequestInit) =>
       request.isServerUrlReachable
         ? fetchServerDirectly(new Request(input, init), request.serverUrl, toolToken)
-        : relayToServer(new Request(input, init), (relayed) =>
-            execution.relay(relayed),
+        : relayToServer(new Request(input, init), toolToken, (relayed) =>
+            execution.relay(request.rootId, relayed),
           )) as typeof fetch;
     // OpenCode loads with the first run: compiling it at the Worker's startup costs more CPU than
     // Cloudflare allows a Worker to start with.

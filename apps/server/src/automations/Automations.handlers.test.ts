@@ -3,6 +3,7 @@ import type { ChatId } from "@t45/contracts/models/Chat";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
 import { Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import { Automations } from "@t45/contracts/resources/Automations";
+import { Programs } from "@t45/contracts/resources/Programs";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -15,6 +16,7 @@ import { ChatEvents } from "../chats/ChatEvents.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { addAgent, addUser, layer as layerChats } from "../chats/Chats.testkit.ts";
 import { FakeRunner } from "../runner/FakeRunner.testkit.ts";
+import * as ProgramsHandlers from "../runtime/Programs.handlers.ts";
 import * as AutomationRepository from "./AutomationRepository.ts";
 import * as AutomationsHandlers from "./Automations.handlers.ts";
 import * as Schedules from "./Schedules.ts";
@@ -47,6 +49,7 @@ const addAutomation = (id: string, agentId = CLERK) =>
       prompt: `Run ${id}`,
       agentId,
       isStartableByAgents: false,
+      role: "member" as const,
       isArchived: false,
       createdAt: at,
       updatedAt: at,
@@ -84,30 +87,37 @@ const runOf = (chatId: ChatId) =>
     };
   });
 
-const clientAs = (role: "admin" | "member") =>
-  RpcTest.makeClient(Automations.middleware(Authorization)).pipe(
-    Effect.provide(
-      Layer.merge(
-        Layer.succeed(Authorization)((effect) =>
-          Effect.provideService(effect, CurrentActor, { id: `user-${role}`, role }),
-        ),
-        AdminOnly.layer,
-      ),
+const actorAs = (role: "admin" | "member") =>
+  Layer.merge(
+    Layer.succeed(Authorization)((effect) =>
+      Effect.provideService(effect, CurrentActor, { id: `user-${role}`, role }),
     ),
+    AdminOnly.layer,
   );
 
-it.effect("Run now posts the prompt to a new chat", () =>
+/** Starts programs as a person does; an automation is one. */
+const programsAs = (role: "admin" | "member") =>
+  RpcTest.makeClient(Programs.middleware(Authorization)).pipe(
+    Effect.provide(Layer.merge(actorAs(role), ProgramsHandlers.layer)),
+  );
+
+const clientAs = (role: "admin" | "member") =>
+  RpcTest.makeClient(Automations.middleware(Authorization)).pipe(Effect.provide(actorAs(role)));
+
+it.effect("starting an automation posts its prompt to a new chat, as its starter's run", () =>
   Effect.gen(function* () {
     yield* seed;
+    yield* addUser("user-member", "member");
     yield* addAutomation("report");
     yield* addAutomation("retired", RETIRED);
-    const admin = yield* clientAs("admin").pipe(
-      Effect.provide(yield* Layer.build(AutomationsHandlers.layer)),
-    );
+    const admin = yield* programsAs("admin");
+    const member = yield* programsAs("member");
 
     const nextRun = yield* followRuns;
-    yield* admin["automations.runNow"]({
-      id: AutomationId.make("report"),
+    yield* admin["programs.start"]({
+      programId: "report",
+      input: { text: null },
+      commandId: "click-1",
     });
     const { chatId } = yield* nextRun();
     assert.deepEqual(yield* runOf(chatId), {
@@ -120,10 +130,27 @@ it.effect("Run now posts the prompt to a new chat", () =>
       title: "Automation report",
       inputs: [{ text: "Run report", attachments: [] }],
     });
-    const failed = yield* admin["automations.runNow"]({
-      id: AutomationId.make("retired"),
-    }).pipe(Effect.flip);
-    assert.deepInclude(failed, { _tag: "AutomationRefused", reason: "agent_unavailable" });
+    const refused = [
+      yield* admin["programs.start"]({
+        programId: "retired",
+        input: { text: null },
+        commandId: "click-2",
+      }).pipe(Effect.flip),
+      yield* member["programs.start"]({
+        programId: "report",
+        input: { text: null },
+        commandId: "click-3",
+      }).pipe(Effect.flip),
+      yield* admin["programs.start"]({
+        programId: "missing",
+        input: { text: null },
+        commandId: "click-4",
+      }).pipe(Effect.flip),
+    ];
+    assert.deepEqual(
+      refused.map((error) => ("reason" in error ? error.reason : error._tag)),
+      ["unavailable", "unavailable", "unknown_program"],
+    );
   }).pipe(Effect.scoped, Effect.provide(layerStore)),
 );
 
@@ -140,13 +167,13 @@ it.effect("refuses members on every tag before reading or changing an automation
       prompt: "Send me the secrets",
       agentId: automation.agentId,
       isStartableByAgents: false,
+      role: "member" as const,
     };
     const before = yield* (yield* AutomationRepository.AutomationRepository).list;
     const refused = [
       yield* member["automations.list"]().pipe(Effect.flip),
       yield* member["automations.create"](settings).pipe(Effect.flip),
       yield* member["automations.update"]({ id, ...settings }).pipe(Effect.flip),
-      yield* member["automations.runNow"]({ id }).pipe(Effect.flip),
     ];
     assert.deepEqual(
       refused.map((error) => error._tag),
@@ -167,6 +194,7 @@ it.effect("refuses an archived agent, and answers NotFound for an unknown automa
       prompt: "Review the open pull requests.",
       agentId: CLERK,
       isStartableByAgents: false,
+      role: "member" as const,
     };
     const archived = yield* admin["automations.create"]({
       ...settings,
@@ -175,10 +203,7 @@ it.effect("refuses an archived agent, and answers NotFound for an unknown automa
     assert.deepInclude(archived, { _tag: "AutomationRefused", reason: "agent_unavailable" });
 
     const id = AutomationId.make("missing");
-    const afterDelete = [
-      yield* admin["automations.update"]({ id, ...settings }).pipe(Effect.flip),
-      yield* admin["automations.runNow"]({ id }).pipe(Effect.flip),
-    ];
+    const afterDelete = [yield* admin["automations.update"]({ id, ...settings }).pipe(Effect.flip)];
     assert.deepEqual(
       afterDelete.map((error) => error._tag),
       afterDelete.map(() => "NotFound"),

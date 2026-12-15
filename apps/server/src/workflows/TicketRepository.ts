@@ -239,32 +239,45 @@ const make = Effect.gen(function* () {
       ),
     /**
      * How many tickets hold the record's key in a list of their steps' values, on a version with a
-     * records field of its collection. Completed steps keep their own copy of the records.
+     * records field of its collection. Completed steps keep their own copy of the records. The path
+     * is strict: lax mode unwraps each list before the filter sees it, so no list would match.
      */
     countLinking: (collectionId: string, key: string) =>
       sql<{ readonly count: number }>`SELECT COUNT(*)::int AS count FROM tickets t
           JOIN workflow_versions v ON v.id = t.workflow_version_id
         WHERE jsonb_path_exists(
-            v.steps::jsonb,
+            v.views::jsonb,
             '$.** ? (@.type == "records" && @.collectionId == $cid)',
             jsonb_build_object('cid', ${collectionId}::text)
           )
           AND jsonb_path_exists(
             t.steps::jsonb,
-            '$[*].values.** ? (@.type() == "array")[*] ? (@ == $key)',
+            'strict $[*].values.** ? (@.type() == "array")[*] ? (@ == $key)',
             jsonb_build_object('key', ${key}::text)
           )`.pipe(
         Effect.map(([row]) => row!.count),
         Effect.orDie,
       ),
+    /**
+     * Saves a comment once under its id: `repeated` when the id holds this same comment already,
+     * as a repeated request posted it, and `taken` when it holds another.
+     */
     insertComment: (ticketId: string, comment: Comment) =>
       Effect.gen(function* () {
         const row = yield* encodeComment(comment);
-        yield* sql`INSERT INTO workflow_comments (id, ticket_id, step_id, author_id, body,
-              translations, created_at)
+        const saved = yield* sql`INSERT INTO workflow_comments (id, ticket_id, step_id, author_id,
+              body, translations, created_at)
             VALUES (${row.id}, ${ticketId}, ${row.stepId}, ${row.author}, ${row.body},
-              ${row.translations ?? null}, ${row.createdAt})`;
+              ${row.translations ?? null}, ${row.createdAt})
+            ON CONFLICT (id) DO NOTHING RETURNING id`;
+        if (saved.length === 0) {
+          const [same] = yield* sql`SELECT 1 FROM workflow_comments WHERE id = ${row.id}
+              AND step_id = ${row.stepId} AND body = ${row.body}
+              AND translations IS NOT DISTINCT FROM ${row.translations ?? null}`;
+          return same === undefined ? ("taken" as const) : ("repeated" as const);
+        }
         yield* publishChange(ticketId);
+        return "posted" as const;
       }).pipe(Effect.orDie),
     resultHistory: {
       // Only the newest snapshot participates in deduplication: A → B → A is three calculations.
@@ -334,12 +347,24 @@ const make = Effect.gen(function* () {
       ) =>
         Effect.gen(function* () {
           const keys = yield* encodeStepResultInputs(records);
-          return yield* sql<{ id: string }>`SELECT DISTINCT inputs.ticket_id AS id
+          return yield* sql<{
+            id: string;
+            projectId: string;
+          }>`SELECT DISTINCT inputs.ticket_id AS id, t.project_id AS "projectId"
             FROM jsonb_array_elements(${keys}::jsonb) AS k JOIN step_result_inputs AS inputs
               ON inputs.collection_id = (k ->> 0)
               AND inputs.record_key = (k ->> 1)
+            JOIN tickets t ON t.id = inputs.ticket_id
             WHERE inputs.step_definition_id <> ''`;
         }).pipe(Effect.orDie),
+      /** Open tickets of a workflow version whose top steps calculate with the agent's script. */
+      calculationsForAgent: (agentId: string) =>
+        sql<{ id: string; projectId: string }>`SELECT t.id, t.project_id AS "projectId"
+          FROM tickets t JOIN workflow_versions v ON v.id = t.workflow_version_id
+          WHERE ${sql.literal(IS_OPEN)} AND EXISTS (SELECT 1
+            FROM jsonb_array_elements(v.views::jsonb) AS s
+            JOIN automations a ON a.id = (s -> 'calculator' ->> 'id')
+            WHERE a.agent_id = ${agentId})`.pipe(Effect.orDie),
     },
     completedSteps: {
       has: (stepId: string) =>

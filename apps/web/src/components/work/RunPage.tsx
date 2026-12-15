@@ -3,7 +3,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { TokenUsage } from "@opencode/schema/token-usage";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import { StringId } from "@t45/contracts/models/primitives";
-import type { ChatSession } from "@t45/contracts/resources/Chats";
+import type { ChatSession, PendingInput } from "@t45/contracts/resources/Chats";
 import type { StepView } from "@t45/contracts/resources/Workflows";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -26,6 +26,7 @@ import { ChatTimeline } from "../chat/ChatTimeline";
 import { ExpandedImageDialog, type ImageGallery } from "../chat/ExpandedImageDialog";
 import { useReportText } from "../ProgressReport";
 import { Badge } from "../ui/badge";
+import { ExecutionNotice } from "../programs/ExecutionNotice";
 import { ErrorText } from "../ui/error-text";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
 import { RUN_STATUSES } from "./StepPage";
@@ -46,6 +47,8 @@ const usd = new Intl.NumberFormat(undefined, {
 });
 // The session shows without its subagents' sessions: a run's page opens none of them.
 const NO_SESSIONS: ReadonlyArray<ChatSession> = [];
+// A run's page sends nothing: its inputs came with the run.
+const NO_INPUTS: ReadonlyArray<PendingInput> = [];
 const ignore = () => {};
 
 /**
@@ -93,6 +96,7 @@ export function RunPage({ stepId, chatId }: { readonly stepId: string; readonly 
           <span className="font-normal text-muted-foreground">#{number}</span>
         </h2>
       </header>
+      <ExecutionNotice executionId={chatId} />
       <RunSummary run={run} />
       <RunHistory chatId={chatId} />
     </WorkFrame>
@@ -262,7 +266,7 @@ function RunSession({
             sessionKey={sessionKey}
             sessions={NO_SESSIONS}
             working={session.chat.status === "running" && !session.replying}
-            sending={null}
+            sending={NO_INPUTS}
             listRef={listRef}
             history={
               session.hasEarlier || session.earlierError !== null

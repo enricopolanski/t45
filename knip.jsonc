@@ -28,7 +28,7 @@
         "scripts/backup-cloudflare-to-r2.ts",
         "scripts/migrate-sqlite-to-postgres.ts",
         "scripts/move-attachments-to-s3.ts",
-        "scripts/transfer-to-cloudflare.ts",
+        "scripts/restore-backup.ts",
       ],
       // The Vite+ web build prerequisite.
       // `cloudflare:workers` is a module of the Workers runtime, not a package.

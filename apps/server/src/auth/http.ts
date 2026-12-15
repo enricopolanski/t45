@@ -167,7 +167,12 @@ export const makeBearerActor = Effect.gen(function* () {
       const agent = yield* agents.get(execution.value.agentId);
       return agent === null
         ? null
-        : { id: agent.id, role: agent.role, chatId: execution.value.chatId };
+        : {
+            id: agent.id,
+            role: agent.role,
+            chatId: execution.value.chatId,
+            grant: execution.value.grant,
+          };
     }
     const tokenHash = Base64Url.encode(
       yield* digest.digest(Digest.sha256, new TextEncoder().encode(token)),
@@ -179,17 +184,22 @@ export const makeBearerActor = Effect.gen(function* () {
 });
 
 /**
- * Authenticates a raw route for an active member session or an active actor's Bearer token; a
- * running chat's execution token only uploads.
+ * Authenticates a raw route for an active member session or an active actor's Bearer token. A
+ * running chat's execution token only uploads, and names its execution: only that run may claim
+ * the file.
  */
 export const actor = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.authorization !== undefined) {
     const signedIn = yield* (yield* makeBearerActor)(request.headers.authorization);
-    return signedIn !== null && (!("chatId" in signedIn) || request.method === "POST")
-      ? signedIn.id
+    if (signedIn === null) return refuse("unauthenticated");
+    if (!("chatId" in signedIn)) return { id: signedIn.id, executionId: undefined };
+    return request.method === "POST"
+      ? { id: signedIn.id, executionId: signedIn.chatId }
       : refuse("unauthenticated");
   }
   const user = yield* member;
-  return HttpServerResponse.isHttpServerResponse(user) ? user : user.userId;
+  return HttpServerResponse.isHttpServerResponse(user)
+    ? user
+    : { id: user.userId, executionId: undefined };
 });

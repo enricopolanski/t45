@@ -1,0 +1,1223 @@
+{
+  "kind": "workflow",
+  "chart": {
+    "initial": "s1",
+    "states": {
+      "s1": {
+        "type": "parallel",
+        "states": {
+          "calculation": {
+            "initial": "idle",
+            "states": {
+              "idle": {},
+              "running": {
+                "invoke": [
+                  {
+                    "id": "c_1",
+                    "program": {
+                      "program": "script:script-1"
+                    },
+                    "input": {
+                      "read": "event",
+                      "path": ["payload", "inputs"]
+                    },
+                    "onDone": {
+                      "target": "idle",
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "calculated",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "revision": {
+                                "read": "data",
+                                "path": ["c_1"]
+                              },
+                              "output": {
+                                "read": "event",
+                                "path": ["output"]
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "onError": {
+                      "target": "idle"
+                    }
+                  }
+                ]
+              }
+            },
+            "on": {
+              "CALCULATE": {
+                "target": "calculation.running",
+                "guard": {
+                  "and": [
+                    {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    {
+                      "not": {
+                        "equals": [
+                          {
+                            "read": "event",
+                            "path": ["payload", "revision"]
+                          },
+                          {
+                            "read": "data",
+                            "path": ["c_1"]
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                },
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["c_1"],
+                    "value": {
+                      "read": "event",
+                      "path": ["payload", "revision"]
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "status": {
+            "initial": "working",
+            "states": {
+              "working": {
+                "on": {
+                  "BLOCK": {
+                    "target": "blocked",
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "stop",
+                        "id": "r_1_1"
+                      },
+                      {
+                        "type": "stop",
+                        "id": "m_1_1"
+                      },
+                      {
+                        "type": "effect",
+                        "name": "block",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload"]
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "blocked": {
+                "on": {
+                  "UNBLOCK": {
+                    "target": "working",
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "unblock",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload"]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "s1_1": {
+            "initial": "open",
+            "states": {
+              "open": {
+                "type": "parallel",
+                "states": {
+                  "status": {
+                    "initial": "working",
+                    "states": {
+                      "working": {
+                        "on": {
+                          "BLOCK": {
+                            "target": "blocked",
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "block",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload"]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "blocked": {
+                        "on": {
+                          "UNBLOCK": {
+                            "target": "working",
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "unblock",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload"]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "view": "check-01",
+                "entry": [
+                  {
+                    "type": "effect",
+                    "name": "enter",
+                    "params": {
+                      "object": {
+                        "step": {
+                          "value": "check-01"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "on": {
+                  "DONE": [
+                    {
+                      "target": "completed",
+                      "guard": {
+                        "and": [
+                          {
+                            "and": [
+                              {
+                                "equals": [
+                                  {
+                                    "read": "event",
+                                    "path": ["payload", "step"]
+                                  },
+                                  {
+                                    "value": "check-01"
+                                  }
+                                ]
+                              },
+                              {
+                                "in": "#s1.s1_1.open.status.working"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "complete",
+                          "params": {
+                            "read": "event",
+                            "path": ["payload"]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "completed": {
+                "type": "final"
+              }
+            }
+          }
+        },
+        "view": "intake-01",
+        "entry": [
+          {
+            "type": "effect",
+            "name": "enter",
+            "params": {
+              "object": {
+                "step": {
+                  "value": "intake-01"
+                }
+              }
+            }
+          }
+        ],
+        "on": {
+          "DONE": [
+            {
+              "target": "s2",
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "and": [
+                          {
+                            "equals": [
+                              {
+                                "read": "event",
+                                "path": ["payload", "step"]
+                              },
+                              {
+                                "value": "intake-01"
+                              }
+                            ]
+                          },
+                          {
+                            "in": "#s1.status.working"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s1.s1_1.completed"
+                      }
+                    ]
+                  },
+                  {
+                    "equals": [
+                      {
+                        "read": "event",
+                        "path": ["payload", "keep"]
+                      },
+                      {
+                        "value": "r_1_1"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "send",
+                  "to": "r_1_1",
+                  "event": "FINISH"
+                },
+                {
+                  "type": "stop",
+                  "id": "m_1_1"
+                },
+                {
+                  "type": "effect",
+                  "name": "complete",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                }
+              ]
+            },
+            {
+              "target": "s2",
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "and": [
+                          {
+                            "equals": [
+                              {
+                                "read": "event",
+                                "path": ["payload", "step"]
+                              },
+                              {
+                                "value": "intake-01"
+                              }
+                            ]
+                          },
+                          {
+                            "in": "#s1.status.working"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s1.s1_1.completed"
+                      }
+                    ]
+                  },
+                  {
+                    "equals": [
+                      {
+                        "read": "event",
+                        "path": ["payload", "keep"]
+                      },
+                      {
+                        "value": "m_1_1"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "send",
+                  "to": "m_1_1",
+                  "event": "FINISH"
+                },
+                {
+                  "type": "stop",
+                  "id": "r_1_1"
+                },
+                {
+                  "type": "effect",
+                  "name": "complete",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                }
+              ]
+            },
+            {
+              "target": "s2",
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "equals": [
+                          {
+                            "read": "event",
+                            "path": ["payload", "step"]
+                          },
+                          {
+                            "value": "intake-01"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s1.status.working"
+                      }
+                    ]
+                  },
+                  {
+                    "in": "#s1.s1_1.completed"
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "stop",
+                  "id": "r_1_1"
+                },
+                {
+                  "type": "stop",
+                  "id": "m_1_1"
+                },
+                {
+                  "type": "effect",
+                  "name": "complete",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                }
+              ]
+            }
+          ],
+          "RUN": [
+            {
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "equals": [
+                          {
+                            "read": "event",
+                            "path": ["payload", "step"]
+                          },
+                          {
+                            "value": "intake-01"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s1.status.working"
+                      }
+                    ]
+                  },
+                  {
+                    "equals": [
+                      {
+                        "read": "event",
+                        "path": ["payload", "automation"]
+                      },
+                      {
+                        "value": "automation-1"
+                      }
+                    ]
+                  },
+                  {
+                    "equals": [
+                      {
+                        "read": "event",
+                        "path": ["payload", "isMention"]
+                      },
+                      {
+                        "value": false
+                      }
+                    ]
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "effect",
+                  "name": "startRun",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                },
+                {
+                  "type": "stop",
+                  "id": "r_1_1"
+                },
+                {
+                  "type": "spawn",
+                  "id": "r_1_1",
+                  "program": {
+                    "program": "automation-1"
+                  },
+                  "input": {
+                    "read": "event",
+                    "path": ["payload"]
+                  },
+                  "onDone": [
+                    {
+                      "guard": {
+                        "in": "#closing"
+                      },
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": false
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "effect",
+                          "name": "close"
+                        }
+                      ]
+                    },
+                    {
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": false
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "onError": [
+                    {
+                      "guard": {
+                        "in": "#closing"
+                      },
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": false
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "effect",
+                          "name": "close"
+                        }
+                      ]
+                    },
+                    {
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": false
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "equals": [
+                          {
+                            "read": "event",
+                            "path": ["payload", "step"]
+                          },
+                          {
+                            "value": "intake-01"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s1.status.working"
+                      }
+                    ]
+                  },
+                  {
+                    "equals": [
+                      {
+                        "read": "event",
+                        "path": ["payload", "automation"]
+                      },
+                      {
+                        "value": "automation-1"
+                      }
+                    ]
+                  },
+                  {
+                    "equals": [
+                      {
+                        "read": "event",
+                        "path": ["payload", "isMention"]
+                      },
+                      {
+                        "value": true
+                      }
+                    ]
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "effect",
+                  "name": "startRun",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                },
+                {
+                  "type": "stop",
+                  "id": "m_1_1"
+                },
+                {
+                  "type": "spawn",
+                  "id": "m_1_1",
+                  "program": {
+                    "program": "automation-1"
+                  },
+                  "input": {
+                    "read": "event",
+                    "path": ["payload"]
+                  },
+                  "onDone": [
+                    {
+                      "guard": {
+                        "in": "#closing"
+                      },
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": true
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "effect",
+                          "name": "close"
+                        }
+                      ]
+                    },
+                    {
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": true
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "onError": [
+                    {
+                      "guard": {
+                        "in": "#closing"
+                      },
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": true
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        },
+                        {
+                          "type": "effect",
+                          "name": "close"
+                        }
+                      ]
+                    },
+                    {
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "runEnded",
+                          "params": {
+                            "object": {
+                              "step": {
+                                "value": "intake-01"
+                              },
+                              "automation": {
+                                "value": "automation-1"
+                              },
+                              "isMention": {
+                                "value": true
+                              },
+                              "event": {
+                                "read": "event",
+                                "path": []
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "STOP_RUN": [
+            {
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "equals": [
+                          {
+                            "read": "event",
+                            "path": ["payload", "step"]
+                          },
+                          {
+                            "value": "intake-01"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s1.status.working"
+                      }
+                    ]
+                  },
+                  {
+                    "equals": [
+                      {
+                        "read": "event",
+                        "path": ["payload", "automation"]
+                      },
+                      {
+                        "value": "automation-1"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "effect",
+                  "name": "stopRun",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                },
+                {
+                  "type": "stop",
+                  "id": "r_1_1"
+                },
+                {
+                  "type": "stop",
+                  "id": "m_1_1"
+                }
+              ]
+            }
+          ],
+          "CANCEL": {
+            "target": "#cancelled",
+            "actions": [
+              {
+                "type": "effect",
+                "name": "cancel",
+                "params": {
+                  "read": "event",
+                  "path": ["payload"]
+                }
+              },
+              {
+                "type": "assign",
+                "path": ["outcome"],
+                "value": {
+                  "value": "cancelled"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "s2": {
+        "type": "parallel",
+        "states": {
+          "status": {
+            "initial": "working",
+            "states": {
+              "working": {
+                "on": {
+                  "BLOCK": {
+                    "target": "blocked",
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "approve-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "block",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload"]
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "blocked": {
+                "on": {
+                  "UNBLOCK": {
+                    "target": "working",
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "approve-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "unblock",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload"]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "view": "approve-01",
+        "entry": [
+          {
+            "type": "effect",
+            "name": "enter",
+            "params": {
+              "object": {
+                "step": {
+                  "value": "approve-01"
+                }
+              }
+            }
+          }
+        ],
+        "on": {
+          "DONE": [
+            {
+              "target": "#closing",
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "equals": [
+                          {
+                            "read": "event",
+                            "path": ["payload", "step"]
+                          },
+                          {
+                            "value": "approve-01"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s2.status.working"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "effect",
+                  "name": "complete",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                },
+                {
+                  "type": "assign",
+                  "path": ["outcome"],
+                  "value": {
+                    "value": "done"
+                  }
+                }
+              ]
+            }
+          ],
+          "CANCEL": {
+            "target": "#cancelled",
+            "actions": [
+              {
+                "type": "effect",
+                "name": "cancel",
+                "params": {
+                  "read": "event",
+                  "path": ["payload"]
+                }
+              },
+              {
+                "type": "assign",
+                "path": ["outcome"],
+                "value": {
+                  "value": "cancelled"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "closing": {
+        "entry": [
+          {
+            "type": "effect",
+            "name": "close"
+          }
+        ],
+        "on": {
+          "CLOSED": {
+            "target": "done"
+          }
+        }
+      },
+      "done": {
+        "type": "final"
+      },
+      "cancelled": {
+        "type": "final"
+      }
+    },
+    "entry": [
+      {
+        "type": "effect",
+        "name": "open"
+      }
+    ],
+    "on": {
+      "UPDATE": {
+        "actions": [
+          {
+            "type": "effect",
+            "name": "update",
+            "params": {
+              "read": "event",
+              "path": ["payload"]
+            }
+          }
+        ]
+      },
+      "INPUTS_CHANGED": {
+        "actions": [
+          {
+            "type": "effect",
+            "name": "refresh"
+          }
+        ]
+      }
+    },
+    "output": {
+      "object": {
+        "outcome": {
+          "read": "data",
+          "path": ["outcome"]
+        }
+      }
+    }
+  },
+  "input": {
+    "workflowVersionId": "version-1",
+    "title": "Order 7",
+    "description": "",
+    "creatorUserId": "user-ana",
+    "values": {},
+    "command": "workflows.startTicket"
+  },
+  "snapshot": {
+    "status": "active",
+    "value": {
+      "s1": {
+        "calculation": "running",
+        "status": "working",
+        "s1_1": {
+          "open": {
+            "status": "working"
+          }
+        }
+      }
+    },
+    "historyValue": {},
+    "context": {
+      "data": "{\"input\":{\"workflowVersionId\":\"version-1\",\"title\":\"Order 7\",\"description\":\"\",\"creatorUserId\":\"user-ana\",\"values\":{},\"command\":\"workflows.startTicket\"},\"data\":{\"c_1\":\"r1\"}}"
+    },
+    "children": {
+      "r_1_1": {
+        "snapshot": {
+          "status": "active",
+          "input": "{\"step\":\"intake-01\",\"automation\":\"automation-1\",\"isMention\":false,\"isAutomatic\":false,\"request\":null}"
+        },
+        "src": "program:automation-1",
+        "syncSnapshot": false
+      },
+      "c_1": {
+        "snapshot": {
+          "status": "active",
+          "input": "{\"amount\":3}"
+        },
+        "src": "program:script:script-1",
+        "syncSnapshot": false
+      }
+    }
+  },
+  "event": {
+    "type": "xstate.done.actor.c_1",
+    "output": {
+      "total": 3
+    }
+  },
+  "next": {
+    "status": "active",
+    "value": {
+      "s1": {
+        "calculation": "idle",
+        "status": "working",
+        "s1_1": {
+          "open": {
+            "status": "working"
+          }
+        }
+      }
+    },
+    "actions": [
+      {
+        "type": "xstate.stopChild"
+      },
+      {
+        "type": "calculated",
+        "params": {
+          "step": "intake-01",
+          "revision": "r1",
+          "output": {
+            "total": 3
+          }
+        }
+      }
+    ]
+  }
+}

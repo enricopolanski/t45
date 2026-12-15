@@ -101,8 +101,10 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         Effect.flatMap(caller, (actor) => workflows.setProposalFilters(actor, input)),
       "workflows.confirmRecordEntry": (input) =>
         Effect.flatMap(caller, (actor) => workflows.confirmRecordEntry(actor, input)),
-      "workflows.markStepDone": ({ stepId }) =>
-        Effect.flatMap(caller, (actor) => workflows.markStepDone(actor, stepId)),
+      "workflows.markStepDone": (input) =>
+        Effect.flatMap(caller, (actor) => workflows.markStepDone(actor, input)),
+      "workflows.sendStepEvent": (input) =>
+        Effect.flatMap(caller, (actor) => workflows.sendStepEvent(actor, input)),
       "workflows.runStepAutomation": (input) =>
         asViewer((id) => workflows.runStepAutomation(id, input)),
       "workflows.stopStepAutomation": (input) =>
@@ -110,7 +112,7 @@ export const layer = Workflows.middleware(Authorization).toLayer(
       "workflows.setStepAssignee": (input) =>
         asViewer((id) => workflows.setStepAssignee(id, input)),
       "workflows.blockStep": (input) => asActor((id) => workflows.blockStep(id, input)),
-      "workflows.unblockStep": ({ stepId }) => asActor((id) => workflows.unblockStep(id, stepId)),
+      "workflows.unblockStep": (input) => asActor((id) => workflows.unblockStep(id, input)),
       "workflows.commentOnStep": (input) =>
         Effect.flatMap(caller, (actor) => workflows.commentOnStep(actor, input)),
       "workflows.attachStepFile": (input) =>

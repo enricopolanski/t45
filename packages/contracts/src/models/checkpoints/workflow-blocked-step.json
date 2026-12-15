@@ -1,0 +1,660 @@
+{
+  "kind": "workflow",
+  "chart": {
+    "initial": "s_intake-01",
+    "states": {
+      "s_intake-01": {
+        "type": "parallel",
+        "states": {
+          "status": {
+            "initial": "working",
+            "states": {
+              "working": {
+                "on": {
+                  "BLOCK": {
+                    "target": "blocked",
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "block",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload"]
+                        }
+                      }
+                    ]
+                  },
+                  "PROPOSE_FIELD": {
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "proposeStepField",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload", "input"]
+                        }
+                      }
+                    ]
+                  },
+                  "APPROVE_PROPOSAL": {
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "approveProposal",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload", "input"]
+                        }
+                      }
+                    ]
+                  },
+                  "DISCARD_PROPOSAL": {
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "discardProposal",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload", "input"]
+                        }
+                      }
+                    ]
+                  },
+                  "REVIEW_PROPOSALS": {
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "reviewProposals",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload", "input"]
+                        }
+                      }
+                    ]
+                  },
+                  "CONFIRM_RECORD": {
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "confirmRecordEntry",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload", "input"]
+                        }
+                      }
+                    ]
+                  },
+                  "APPROVE_CALCULATION": {
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "approveCalculatedStep",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload", "input"]
+                        }
+                      }
+                    ]
+                  }
+                }
+              },
+              "blocked": {
+                "on": {
+                  "UNBLOCK": {
+                    "target": "working",
+                    "guard": {
+                      "equals": [
+                        {
+                          "read": "event",
+                          "path": ["payload", "step"]
+                        },
+                        {
+                          "value": "intake-01"
+                        }
+                      ]
+                    },
+                    "actions": [
+                      {
+                        "type": "effect",
+                        "name": "unblock",
+                        "params": {
+                          "read": "event",
+                          "path": ["payload"]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "s_check-01": {
+            "initial": "open",
+            "states": {
+              "open": {
+                "type": "parallel",
+                "states": {
+                  "status": {
+                    "initial": "working",
+                    "states": {
+                      "working": {
+                        "on": {
+                          "BLOCK": {
+                            "target": "blocked",
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "block",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload"]
+                                }
+                              }
+                            ]
+                          },
+                          "PROPOSE_FIELD": {
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "proposeStepField",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload", "input"]
+                                }
+                              }
+                            ]
+                          },
+                          "APPROVE_PROPOSAL": {
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "approveProposal",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload", "input"]
+                                }
+                              }
+                            ]
+                          },
+                          "DISCARD_PROPOSAL": {
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "discardProposal",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload", "input"]
+                                }
+                              }
+                            ]
+                          },
+                          "REVIEW_PROPOSALS": {
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "reviewProposals",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload", "input"]
+                                }
+                              }
+                            ]
+                          },
+                          "CONFIRM_RECORD": {
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "confirmRecordEntry",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload", "input"]
+                                }
+                              }
+                            ]
+                          },
+                          "APPROVE_CALCULATION": {
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "approveCalculatedStep",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload", "input"]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "blocked": {
+                        "on": {
+                          "UNBLOCK": {
+                            "target": "working",
+                            "guard": {
+                              "equals": [
+                                {
+                                  "read": "event",
+                                  "path": ["payload", "step"]
+                                },
+                                {
+                                  "value": "check-01"
+                                }
+                              ]
+                            },
+                            "actions": [
+                              {
+                                "type": "effect",
+                                "name": "unblock",
+                                "params": {
+                                  "read": "event",
+                                  "path": ["payload"]
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "view": "check-01",
+                "entry": [
+                  {
+                    "type": "effect",
+                    "name": "enter",
+                    "params": {
+                      "object": {
+                        "step": {
+                          "value": "check-01"
+                        }
+                      }
+                    }
+                  }
+                ],
+                "on": {
+                  "DONE": [
+                    {
+                      "target": "completed",
+                      "guard": {
+                        "and": [
+                          {
+                            "and": [
+                              {
+                                "equals": [
+                                  {
+                                    "read": "event",
+                                    "path": ["payload", "step"]
+                                  },
+                                  {
+                                    "value": "check-01"
+                                  }
+                                ]
+                              },
+                              {
+                                "in": "#s_intake-01.s_check-01.open.status.working"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "actions": [
+                        {
+                          "type": "effect",
+                          "name": "complete",
+                          "params": {
+                            "read": "event",
+                            "path": ["payload"]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "completed": {
+                "type": "final"
+              }
+            }
+          }
+        },
+        "view": "intake-01",
+        "entry": [
+          {
+            "type": "effect",
+            "name": "enter",
+            "params": {
+              "object": {
+                "step": {
+                  "value": "intake-01"
+                }
+              }
+            }
+          }
+        ],
+        "on": {
+          "DONE": [
+            {
+              "target": "#closing",
+              "guard": {
+                "and": [
+                  {
+                    "and": [
+                      {
+                        "equals": [
+                          {
+                            "read": "event",
+                            "path": ["payload", "step"]
+                          },
+                          {
+                            "value": "intake-01"
+                          }
+                        ]
+                      },
+                      {
+                        "in": "#s_intake-01.status.working"
+                      }
+                    ]
+                  },
+                  {
+                    "in": "#s_intake-01.s_check-01.completed"
+                  }
+                ]
+              },
+              "actions": [
+                {
+                  "type": "effect",
+                  "name": "complete",
+                  "params": {
+                    "read": "event",
+                    "path": ["payload"]
+                  }
+                },
+                {
+                  "type": "assign",
+                  "path": ["outcome"],
+                  "value": {
+                    "value": "done"
+                  }
+                }
+              ]
+            }
+          ],
+          "CANCEL": {
+            "target": "#cancelled",
+            "actions": [
+              {
+                "type": "effect",
+                "name": "cancel",
+                "params": {
+                  "read": "event",
+                  "path": ["payload"]
+                }
+              },
+              {
+                "type": "assign",
+                "path": ["outcome"],
+                "value": {
+                  "value": "cancelled"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "closing": {
+        "entry": [
+          {
+            "type": "effect",
+            "name": "close"
+          }
+        ],
+        "on": {
+          "CLOSED": {
+            "target": "done"
+          }
+        }
+      },
+      "done": {
+        "type": "final"
+      },
+      "cancelled": {
+        "type": "final"
+      }
+    },
+    "entry": [
+      {
+        "type": "effect",
+        "name": "open"
+      }
+    ],
+    "on": {
+      "UPDATE": {
+        "actions": [
+          {
+            "type": "effect",
+            "name": "update",
+            "params": {
+              "read": "event",
+              "path": ["payload"]
+            }
+          }
+        ]
+      },
+      "INPUTS_CHANGED": {
+        "actions": [
+          {
+            "type": "effect",
+            "name": "refresh"
+          }
+        ]
+      }
+    },
+    "output": {
+      "object": {
+        "outcome": {
+          "read": "data",
+          "path": ["outcome"]
+        }
+      }
+    }
+  },
+  "input": {
+    "workflowVersionId": "version-1",
+    "title": "Order 7",
+    "description": "",
+    "creatorUserId": "user-ana",
+    "values": {},
+    "command": "workflows.startTicket"
+  },
+  "snapshot": {
+    "status": "active",
+    "value": {
+      "s_intake-01": {
+        "status": "blocked",
+        "s_check-01": "completed"
+      }
+    },
+    "historyValue": {},
+    "context": {
+      "data": "{\"input\":{\"workflowVersionId\":\"version-1\",\"title\":\"Order 7\",\"description\":\"\",\"creatorUserId\":\"user-ana\",\"values\":{},\"command\":\"workflows.startTicket\"},\"data\":{}}"
+    },
+    "children": {}
+  },
+  "event": {
+    "type": "UNBLOCK",
+    "payload": {
+      "step": "intake-01"
+    }
+  },
+  "next": {
+    "status": "active",
+    "value": {
+      "s_intake-01": {
+        "status": "working",
+        "s_check-01": "completed"
+      }
+    },
+    "actions": [
+      {
+        "type": "unblock",
+        "params": {
+          "step": "intake-01"
+        }
+      }
+    ]
+  }
+}

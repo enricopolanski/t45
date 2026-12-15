@@ -1,8 +1,11 @@
 import * as Equal from "effect/Equal";
+import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { Capability } from "./Capability.ts";
 import { FilesByPath, StringId, TrimmedNonEmptyString } from "./primitives.ts";
+import { SkillSetup } from "./Skill.ts";
 import { Role } from "./User.ts";
 
 export class AgentModel extends Schema.Opaque<AgentModel>()(
@@ -77,6 +80,57 @@ export class Agent extends Schema.Opaque<Agent>()(
   }),
 ) {}
 
+/** What of an agent's own setup its runs read. */
+const SETUP_KEYS = [
+  "instructions",
+  "model",
+  "fallbackModel",
+  "lastResortModel",
+  "files",
+  "permissions",
+  "hasSummarizer",
+  "isContainerless",
+] as const;
+
+/**
+ * An agent's setup as one of its program versions pins it. What people wrote for it, its skills
+ * and the capabilities they imported, is pinned as it was when the version was published, so
+ * editing it changes no running work. T45's own capabilities are named: each turn takes them from
+ * the release it runs on, whose server their tools call. Secrets and API keys are read at each turn.
+ */
+export const AgentDefinition = Schema.Struct({
+  ...Struct.pick(Agent.fields, SETUP_KEYS),
+  skills: Schema.Array(SkillSetup),
+  builtInCapabilityIds: Schema.Array(StringId),
+  importedCapabilities: Schema.Array(Capability),
+});
+export type AgentDefinition = typeof AgentDefinition.Type;
+
+/** One of an agent's capabilities as it is now, and whether it ships with T45. */
+export interface AgentCapability {
+  readonly capability: Capability;
+  readonly isBuiltIn: boolean;
+}
+
+/**
+ * The definition an agent's next version pins, from its setup and its skills and capabilities as
+ * they are now. They are sets, in a fixed order, so reordering them publishes nothing.
+ */
+export const definitionOf = (
+  agent: Pick<Agent, (typeof SETUP_KEYS)[number]>,
+  skills: ReadonlyArray<typeof SkillSetup.Type>,
+  capabilities: ReadonlyArray<AgentCapability>,
+): AgentDefinition => ({
+  ...Struct.pick(agent, SETUP_KEYS),
+  skills: skills.toSorted(Order.mapInput(Order.String, (skill) => skill.name)),
+  builtInCapabilityIds: capabilities
+    .flatMap((each) => (each.isBuiltIn ? [each.capability.id] : []))
+    .toSorted(),
+  importedCapabilities: capabilities
+    .flatMap((each) => (each.isBuiltIn ? [] : [each.capability]))
+    .toSorted(Order.mapInput(Order.String, (capability) => capability.id)),
+});
+
 /** Supplied agents have no creator; their setup comes from deployment data. */
 export const isBuiltIn = (agent: Pick<Agent, "creatorUserId">) => agent.creatorUserId === null;
 
@@ -126,7 +180,6 @@ const REFUSALS = {
   built_in: "T45 manages this agent, so it can't be changed or archived.",
   attached_to_workflow:
     "A workflow step runs an automation of this agent, so it can't be archived. Give that automation another agent first.",
-  last_admin_protected: "An organization must keep at least one active admin.",
 };
 export type Refusal = keyof typeof REFUSALS;
 

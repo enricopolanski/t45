@@ -7,7 +7,7 @@ import { type ChatId, titleOf } from "@t45/contracts/models/Chat";
 import type { PendingInput } from "@t45/contracts/resources/Chats";
 import { useNavigate } from "@tanstack/react-router";
 import { ArrowUpLeftIcon, BotIcon, ChevronDownIcon, PaperclipIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import {
@@ -111,12 +111,14 @@ export default function ChatView({
   const running = status === "running" && !waiting;
   const canInterrupt = !readOnly && status === "running";
   const working = running && !ready?.replying;
-  // The next input to an agent between turns is on its way into the conversation, and shows
-  // there; what follows it waits its turn in the queue.
+  // Inputs a turn took are on their way into the conversation, and show at its end until they are
+  // there; queued and interrupted ones wait above the composer.
   const pendingInputs = ready?.inputs ?? NO_INPUTS;
-  const sendingInput =
-    !readOnly && running && ready?.betweenTurns === true ? (pendingInputs[0] ?? null) : null;
-  const queuedInputs = sendingInput === null ? pendingInputs : pendingInputs.slice(1);
+  const sendingInputs = useMemo(
+    () => pendingInputs.filter((input) => input.state === "sent"),
+    [pendingInputs],
+  );
+  const waitingInputs = pendingInputs.filter((input) => input.state !== "sent");
 
   const newAgent = useApiQuery(isNew ? chatTargets : null).data?.find(
     (target) => target.agentId === newAgentId && target.projectId === newProjectId,
@@ -325,6 +327,10 @@ export default function ChatView({
     api("chats.cancel", { chatId, inputId: input.inputId }).catch((error: unknown) =>
       toastFailure(t("Couldn't cancel the queued message"), error),
     );
+  const onResendInput = (input: PendingInput) =>
+    api("chats.resend", { chatId, inputId: input.inputId }).catch((error: unknown) =>
+      toastFailure(t("Couldn't send the message"), error),
+    );
 
   const history: ChatTimelineHistory | null =
     ready === null || (!ready.hasEarlier && ready.earlierError === null)
@@ -387,7 +393,7 @@ export default function ChatView({
                 chatId={chatId}
                 sessions={ready?.sessions ?? []}
                 working={working}
-                sending={sendingInput}
+                sending={sendingInputs}
                 listRef={listRef}
                 history={history}
                 onImageExpand={setExpandedImage}
@@ -458,8 +464,12 @@ export default function ChatView({
                           isSendBusy={sendBusy}
                           sendDisabledReason={sendDisabledReason}
                           queueBanner={
-                            queuedInputs.length > 0 ? (
-                              <QueuedInputsBanner inputs={queuedInputs} onCancel={onCancelInput} />
+                            waitingInputs.length > 0 ? (
+                              <QueuedInputsBanner
+                                inputs={waitingInputs}
+                                onCancel={onCancelInput}
+                                onResend={onResendInput}
+                              />
                             ) : null
                           }
                           question={question}

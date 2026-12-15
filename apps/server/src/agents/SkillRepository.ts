@@ -6,6 +6,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
+import { makeAgentPrograms } from "./AgentRepository.ts";
+
 const decodeSkills = Schema.decodeUnknownEffect(Schema.Array(Skill));
 const encodeSkill = Schema.encodeEffect(
   Schema.Struct({ ...Skill.fields, files: Schema.fromJsonString(Skill.fields.files) }),
@@ -17,7 +19,9 @@ export class SkillRepository extends Context.Service<
     readonly list: Effect.Effect<ReadonlyArray<Skill>>;
     readonly get: (skillId: string) => Effect.Effect<Skill | null>;
     readonly listForAgent: (agentId: string) => Effect.Effect<ReadonlyArray<Skill>>;
+    /** Saves the skill and publishes the next version of each agent with it. */
     readonly save: (skill: Skill) => Effect.Effect<void, Refused>;
+    /** Deletes the skill and publishes the next version of each agent that had it, without it. */
     readonly remove: (skillId: string) => Effect.Effect<boolean>;
   }
 >()("t45/agents/SkillRepository") {}
@@ -26,6 +30,7 @@ export const layer = Layer.effect(
   SkillRepository,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const agentPrograms = yield* makeAgentPrograms;
     const read = (where: Fragment) =>
       sql<{ readonly skill: unknown }>`SELECT jsonb_build_object(
           'id', id, 'name', name, 'description', description, 'content', content,
@@ -50,6 +55,7 @@ export const layer = Layer.effect(
         read(sql`id IN (SELECT skill_id FROM agent_skills WHERE agent_id = ${agentId})`),
       save: (skill) =>
         Effect.gen(function* () {
+          yield* agentPrograms.lockPublishing;
           yield* requireNameFree(skill);
           const row = yield* encodeSkill(skill).pipe(Effect.orDie);
           yield* sql`INSERT INTO skills (id, name, description, content, files, created_at,
@@ -59,12 +65,17 @@ export const layer = Layer.effect(
             ON CONFLICT (id) DO UPDATE SET name = excluded.name,
               description = excluded.description, content = excluded.content,
               files = excluded.files, updated_at = excluded.updated_at`;
+          yield* agentPrograms.publish(yield* agentPrograms.listWithSkill(skill.id));
         }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: Effect.die })),
       remove: (skillId) =>
-        sql`DELETE FROM skills WHERE id = ${skillId} RETURNING id`.pipe(
-          Effect.map((rows) => rows.length > 0),
-          Effect.orDie,
-        ),
+        Effect.gen(function* () {
+          yield* agentPrograms.lockPublishing;
+          // Read before the delete, which takes the skill off its agents.
+          const agents = yield* agentPrograms.listWithSkill(skillId);
+          const removed = yield* sql`DELETE FROM skills WHERE id = ${skillId} RETURNING id`;
+          yield* agentPrograms.publish(agents);
+          return removed.length > 0;
+        }).pipe(sql.withTransaction, Effect.orDie),
     });
   }),
 );

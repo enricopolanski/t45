@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import * as Schema from "effect/Schema";
 import type { ChatId } from "../models/Chat.ts";
+import type { Grant } from "../models/Grant.ts";
 import { makeId } from "../models/primitives.ts";
 import type { Role } from "../models/User.ts";
 
@@ -21,6 +22,8 @@ export class CurrentActor extends Context.Service<
     /** The session or running chat it signed in with, when any. */
     readonly sessionId?: AuthSessionId;
     readonly chatId?: ChatId;
+    /** For an agent's token, the grant of the execution it runs: whom its tool calls act for, and where. */
+    readonly grant?: Grant;
   }
 >()("@t45/contracts/auth/Authorization/CurrentActor") {}
 

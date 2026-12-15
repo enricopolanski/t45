@@ -22,7 +22,21 @@ export const Message = Schema.Struct({
 });
 export type Message = typeof Message.Type;
 
+/**
+ * The most one request to the runner may carry: the Cloudflare runner refuses a larger body, so a
+ * turn's request takes waiting messages only while they fit.
+ */
+export const RUNNER_REQUEST_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The execution a request starts or a later call is about: its root session, and the id the server
+ * chose for it. An older server sends no id and means whichever execution the root holds; it has no
+ * `attach` or `release`, which always name one.
+ */
+const executionAddress = { rootId: Session.ID, executionId: Schema.optionalKey(Schema.String) };
+
 export const ExecutionRequest = Schema.Struct({
+  ...executionAddress,
   agent: Schema.Struct({
     ...Struct.pick(Agent.fields, ["instructions", "model", "permissions", "isContainerless"]),
     /** Resolved bundle content; the runner needs no catalogue or capability IDs. */
@@ -54,7 +68,6 @@ export const ExecutionRequest = Schema.Struct({
   toolToken: Schema.Redacted(Schema.String),
   /** One of the organization's keys for the model's provider; the VM only ever holds a placeholder. */
   providerKey: Schema.Redacted(Schema.String),
-  rootId: Session.ID,
   title: Schema.String,
   /**
    * When the agent has a summarizer, what the run is for as people read it, such as its step's
@@ -120,7 +133,7 @@ export const ExecutionUpdate = Schema.Union([
     message: TrimmedNonEmptyString,
     translations: Translations,
   }),
-  /** Keeps the call's connection from going idle while the agent waits. */
+  /** Keeps a follower's connection from going idle while the agent waits. */
   Schema.TaggedStruct("heartbeat", {}),
   /**
    * An HTTP request the agent sent to the T45 server, from a runner whose sandboxes can't reach the
@@ -158,36 +171,87 @@ export class ExecutionFailed extends Schema.TaggedError<ExecutionFailed>()("Exec
   reason: Schema.String,
 }) {}
 
+/** The sandbox failed, before what it runs started or under it, rather than that itself: running it again may work. */
+export class SandboxUnavailable extends Schema.TaggedError<SandboxUnavailable>()(
+  "SandboxUnavailable",
+  { reason: Schema.String },
+) {}
+
+/**
+ * The runner lost touch with the execution, which may run on: on Cloudflare a deployment resets its
+ * object, not its container. Following it again tells.
+ */
+export class ExecutionUnreachable extends Schema.TaggedError<ExecutionUnreachable>()(
+  "ExecutionUnreachable",
+  { reason: Schema.String },
+) {}
+
+/** The runner doesn't hold the execution: it never had it, lost it, or let it go. */
+export class ExecutionUnknown extends Schema.TaggedError<ExecutionUnknown>()(
+  "ExecutionUnknown",
+  {},
+) {}
+
 export class QuestionGone extends Schema.TaggedError<QuestionGone>()("QuestionGone", {}) {}
 
 export class AnswerInvalid extends Schema.TaggedError<AnswerInvalid>()("AnswerInvalid", {}) {}
 
-const question = { rootId: Session.ID, sessionId: Session.ID, formId: Form.ID };
+const question = { ...executionAddress, sessionId: Session.ID, formId: Form.ID };
 
-/** One execution per root session at a time; it lasts as long as its `execute` call. */
+/**
+ * One execution per root session at a time, each under an id of its own. The runner acts on the
+ * execution a call names and no other: a call about one the root's next execution replaced, such as
+ * a release that arrives late, finds none. An execution outlives the streams that follow it: a
+ * stream cut short leaves it running, and the server follows it again with `attach`. One nobody
+ * follows for a while stops, and an end the server never releases is forgotten.
+ */
 export const RunnerRpcs = RpcGroup.make(
-  Rpc.make("runScript", { payload: ScriptRequest, success: ScriptOutputs, error: ExecutionFailed }),
+  Rpc.make("runScript", {
+    payload: ScriptRequest,
+    success: ScriptOutputs,
+    error: Schema.Union([ExecutionFailed, SandboxUnavailable]),
+  }),
   Rpc.make("runScriptForFile", {
     payload: ScriptFileRequest,
     success: ScriptFileBytes,
     error: ExecutionFailed,
   }),
+  /**
+   * Starts the root's next execution and follows it to its end. One still running for the root
+   * stops first: the release that stops it may still be on its way.
+   */
   Rpc.make("execute", {
     payload: ExecutionRequest,
     success: ExecutionUpdate,
-    error: ExecutionFailed,
+    error: Schema.Union([ExecutionFailed, SandboxUnavailable, ExecutionUnreachable]),
     stream: true,
   }),
-  Rpc.make("send", { payload: { rootId: Session.ID, message: Message, files: Files } }),
+  /**
+   * Follows the execution from where it stands: what it wrote, read in full, then its updates to
+   * its end. An ended one answers with what it wrote and its end, kept until released.
+   */
+  Rpc.make("attach", {
+    payload: { rootId: Session.ID, executionId: Schema.String },
+    success: ExecutionUpdate,
+    error: Schema.Union([
+      ExecutionFailed,
+      SandboxUnavailable,
+      ExecutionUnreachable,
+      ExecutionUnknown,
+    ]),
+    stream: true,
+  }),
+  /** The server needs nothing more from the execution: it stops if it runs, and its end is forgotten. */
+  Rpc.make("release", { payload: { rootId: Session.ID, executionId: Schema.String } }),
+  Rpc.make("send", { payload: { ...executionAddress, message: Message, files: Files } }),
   Rpc.make("answer", {
     payload: { ...question, answer: Form.Answer, files: Files },
     error: Schema.Union([QuestionGone, AnswerInvalid]),
   }),
   Rpc.make("dismiss", { payload: question, error: QuestionGone }),
-  Rpc.make("cancel", { payload: { rootId: Session.ID, messageId: SessionMessage.ID } }),
   Rpc.make("respond", {
     payload: {
-      rootId: Session.ID,
+      ...executionAddress,
       requestId: Schema.String,
       status: Schema.Int,
       headers: Schema.Record(Schema.String, Schema.String),

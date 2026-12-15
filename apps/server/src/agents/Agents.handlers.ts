@@ -9,7 +9,6 @@ import {
   Refused,
 } from "@t45/contracts/models/Agent";
 import type { ProviderId } from "@t45/contracts/models/Provider";
-import { lastAdminRefusal } from "@t45/contracts/models/User";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Agents } from "@t45/contracts/resources/Agents";
 import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
@@ -23,7 +22,6 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
-import { UserRepository } from "../org/UserRepository.ts";
 import { CommandLogRepository } from "../persistence/CommandLogRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { AgentRepository } from "./AgentRepository.ts";
@@ -106,7 +104,6 @@ const decodeAnthropicModels = HttpClientResponse.schemaBodyJson(
 
 export const layer = Agents.middleware(Authorization).toLayer(
   Effect.gen(function* () {
-    const users = yield* UserRepository;
     const agents = yield* AgentRepository;
     const collectionRecords = yield* CollectionRecordRepository;
     const skills = yield* SkillRepository;
@@ -286,12 +283,6 @@ export const layer = Agents.middleware(Authorization).toLayer(
                 if ((yield* workflows.listAttaching(automation.id)).length > 0)
                   return yield* new Refused({ reason: "attached_to_workflow" });
               }
-              const refusal = lastAdminRefusal(
-                yield* users.list,
-                yield* agents.listSummaries,
-                current.id,
-              );
-              if (refusal !== null) return yield* new Refused({ reason: refusal });
               return { ...current, status: "archived" as const, updatedAt: yield* DateTime.now };
             }),
           );
@@ -329,15 +320,12 @@ export const layer = Agents.middleware(Authorization).toLayer(
               agent.id,
               Effect.fnUntraced(function* (current) {
                 if (current.isPublished) return current;
-                const now = yield* DateTime.now;
                 yield* commandLog.append({
                   command: "agents.publish",
                   actorId: id,
-                  chatId: null,
                   details: { agentId: current.id },
-                  createdAt: now,
                 });
-                return { ...current, isPublished: true, updatedAt: now };
+                return { ...current, isPublished: true, updatedAt: yield* DateTime.now };
               }),
             )
             .pipe(Effect.orDie);
@@ -347,19 +335,33 @@ export const layer = Agents.middleware(Authorization).toLayer(
         Effect.gen(function* () {
           const agent = yield* findCustom(agentId);
           const actor = yield* CurrentActor;
-          // An agent tunes other agents' instructions and models; people change the rest.
-          if (
-            actor.chatId !== undefined &&
-            (actor.id === agentId || !hasOnlyInstructionOrModelChanges(agent, draft))
-          )
-            return yield* new AccessDenied({
-              message:
-                "An agent changes only another agent's instructions and models, never its own setup.",
-            });
           yield* requireOfferedModels(draft, agent);
           yield* requireSkills(draft.skills);
           yield* requireCapabilities(draft.capabilities);
-          return yield* save({ ...agent, ...draft, updatedAt: yield* DateTime.now });
+          const updated = yield* agents.modify(
+            agent.id,
+            Effect.fnUntraced(function* (current) {
+              // An agent tunes other agents' instructions and models; people change the rest.
+              // Checked on the locked row the update writes, so a capability a manager removed
+              // meanwhile isn't granted back.
+              if (
+                actor.chatId !== undefined &&
+                (actor.id === agentId || !hasOnlyInstructionOrModelChanges(current, draft))
+              )
+                return yield* new AccessDenied({
+                  message:
+                    "An agent changes only another agent's instructions and models, never its own setup.",
+                });
+              // The log entry commits with the change it records.
+              yield* commandLog.append({
+                command: "agents.update",
+                actorId: actor.id,
+                details: { agentId: current.id },
+              });
+              return { ...current, ...draft, updatedAt: yield* DateTime.now };
+            }),
+          );
+          return updated ?? (yield* new NotFound());
         }),
       "agents.changeRole": ({ agentId, role }) =>
         Effect.gen(function* () {
@@ -367,12 +369,6 @@ export const layer = Agents.middleware(Authorization).toLayer(
             agentId,
             Effect.fnUntraced(function* (current) {
               if (current.role === role) return current;
-              const refusal = lastAdminRefusal(
-                yield* users.list,
-                yield* agents.listSummaries,
-                current.id,
-              );
-              if (refusal !== null) return yield* new Refused({ reason: refusal });
               return { ...current, role, updatedAt: yield* DateTime.now };
             }),
           );

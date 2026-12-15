@@ -172,6 +172,9 @@ importers:
       jose:
         specifier: 'catalog:'
         version: 6.2.2
+      xstate:
+        specifier: 5.33.5
+        version: 5.33.5
     devDependencies:
       '@effect/vitest':
         specifier: 4.1.0
@@ -446,6 +449,9 @@ importers:
       effect:
         specifier: 4.1.0
         version: 4.1.0
+      xstate:
+        specifier: 5.33.5
+        version: 5.33.5
     devDependencies:
       '@effect/vitest':
         specifier: 4.1.0
@@ -7472,6 +7478,9 @@ packages:
   xmlhttprequest-ssl@2.1.2:
     resolution: {integrity: sha512-TEU+nJVUUnA4CYJFLvK5X9AOeH4KvDvhIfm0vV1GaQRtchnG0hgK5p8hw/xjv8cunWYCsiPCSDzObPyhEwq3KQ==}
     engines: {node: '>=0.4.0'}
+
+  xstate@5.33.5:
+    resolution: {integrity: sha512-i6lL5nZqAUo98TfvOsRETUJS9tlXfcmDuNuyZyNCIR8jIdVorqoMcce5pGyWwA6g2aagtWobCrMsNbd93xgjhg==}
 
   y18n@5.0.8:
     resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
@@ -15133,6 +15142,8 @@ snapshots:
   xmlchars@2.2.0: {}
 
   xmlhttprequest-ssl@2.1.2: {}
+
+  xstate@5.33.5: {}
 
   y18n@5.0.8:
     optional: true

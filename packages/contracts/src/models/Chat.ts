@@ -1,7 +1,12 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { ChatAttachment, limitRefusal, MESSAGE_MAX_ATTACHMENTS } from "./Attachment.ts";
+import {
+  ChatAttachment,
+  limitRefusal,
+  MESSAGE_MAX_ATTACHMENT_BYTES,
+  MESSAGE_MAX_ATTACHMENTS,
+} from "./Attachment.ts";
 import {
   NonNegativeInt,
   StringId,
@@ -28,8 +33,11 @@ export const InputId = TrimmedNonEmptyString.check(
 );
 export type InputId = typeof InputId.Type;
 
-/** What a chat is doing; null when it is idle. */
-export const ChatStatus = Schema.Literals(["running", "failed", "interrupted"]);
+/**
+ * What a chat is doing; null when it is idle. `uncertain`: its run lost its runner or server
+ * before it finished and may have acted, so it waits for someone who controls it to settle it.
+ */
+export const ChatStatus = Schema.Literals(["running", "failed", "interrupted", "uncertain"]);
 export type ChatStatus = typeof ChatStatus.Type;
 
 export const Report = Schema.Struct({
@@ -63,11 +71,21 @@ export const InputPayload = Schema.Struct({
 });
 export type InputPayload = typeof InputPayload.Type;
 
+/**
+ * Where an input stands: `queued` until a turn takes it, `sent` once one did (the runner may have
+ * it), `committed` once that turn finished and the chat's disk holds it, `interrupted` when that
+ * turn was stopped, lost or failed first. An interrupted input may have acted, so it is never sent
+ * again by itself: its member sends it again or discards it.
+ */
+export const InputState = Schema.Literals(["queued", "sent", "committed", "interrupted"]);
+export type InputState = typeof InputState.Type;
+
 export class Input extends Schema.Opaque<Input>()(
   Schema.Struct({
     inputId: InputId,
     ordinal: NonNegativeInt,
     payload: InputPayload,
+    state: InputState,
     createdAt: Schema.DateTimeUtcFromString,
   }),
 ) {}
@@ -83,8 +101,7 @@ const REFUSALS = {
   empty_input: "A message needs text or an attachment.",
   input_too_long: "This message is too long.",
   too_many_files: `You can attach up to ${MESSAGE_MAX_ATTACHMENTS} files per message or question response.`,
-  images_too_large:
-    "Images can total up to 80 MiB per message or question response. Use smaller images or send fewer at once.",
+  attachments_too_large: `Attachments can total up to ${MESSAGE_MAX_ATTACHMENT_BYTES / 1024 / 1024} MiB per message or question response. Send fewer or smaller files at once.`,
   file_unavailable: "An attached file is no longer available. Attach it again.",
   already_taken: "The agent already took this message.",
   question_gone: "This question is no longer waiting for an answer.",

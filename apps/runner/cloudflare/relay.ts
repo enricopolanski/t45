@@ -1,35 +1,25 @@
 // @effect-diagnostics globalFetch:off
-import type { ExecutionUpdate, RunnerRpcs } from "@t45/contracts/resources/Runner";
-import type * as Rpc from "effect/rpc/Rpc";
-import type * as RpcGroup from "effect/rpc/RpcGroup";
-
 import { TOOL_TOKEN_PLACEHOLDER } from "../src/AgentSetup.ts";
-
-type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
-
-/** A request an agent's tools send to T45, which the execution passes to the server over its stream. */
-export type ServerRequest = Omit<
-  Extract<ExecutionUpdate, { _tag: "serverRequest" }>,
-  "_tag" | "requestId"
->;
-export type ServerResponse = Omit<
-  Rpc.Payload<Rpc.ExtractTag<RunnerRpc, "respond">>,
-  "rootId" | "requestId"
->;
+import type { ServerRequest, ServerResponse } from "../src/ExecutionOrchestrator.ts";
 
 /** Set by the connection itself, not forwarded with a request for T45. */
 const CONNECTION_HEADERS = new Set(["host", "connection", "accept-encoding"]);
 
-/** Sends a request for T45 back to the server over the execution's stream, and answers with its answer. */
+/**
+ * Sends a request for T45 back to the server over the execution's stream, the tool token in place
+ * of its placeholder, and answers with its answer.
+ */
 export const relayToServer = async (
   request: Request,
+  toolToken: string,
   relay: (request: ServerRequest) => Promise<ServerResponse>,
 ) => {
   const url = new URL(request.url);
   const headers: Record<string, string> = {};
   for (const [name, value] of request.headers)
     // The relayed body travels whole, so its length is set again.
-    if (!CONNECTION_HEADERS.has(name) && name !== "content-length") headers[name] = value;
+    if (!CONNECTION_HEADERS.has(name) && name !== "content-length")
+      headers[name] = value.replaceAll(TOOL_TOKEN_PLACEHOLDER, toolToken);
   const answer = await relay({
     method: request.method,
     path: `${url.pathname}${url.search}`,

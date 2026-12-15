@@ -1,5 +1,5 @@
 import { useTranslation } from "~/i18n/locale";
-import { toSlug } from "@t45/contracts/models/Workflow";
+import { stepsOf, toSlug } from "@t45/contracts/models/Workflow";
 import type { ProjectView } from "@t45/contracts/resources/Workflows";
 import { Link } from "@tanstack/react-router";
 import { useCallback, useId } from "react";
@@ -41,6 +41,8 @@ export function ProjectEditor({ projectId }: { readonly projectId: string }) {
   }
 
   const { project, workflow, adopted, latest } = detail;
+  const latestSteps = stepsOf(latest).length;
+  const adoptedSteps = adopted === null ? 0 : stepsOf(adopted).length;
   const update = (change: Omit<ApiInput<"workflows.updateProject">, "projectId">) =>
     run(() => api("workflows.updateProject", { projectId: project.id, ...change }));
 
@@ -94,10 +96,7 @@ export function ProjectEditor({ projectId }: { readonly projectId: string }) {
                   : t(
                       "New tickets start on version {0}, with {1}.",
                       adopted.number,
-                      t(
-                        adopted.steps.length === 1 ? "{0} step" : "{0} steps",
-                        adopted.steps.length,
-                      ),
+                      t(adoptedSteps === 1 ? "{0} step" : "{0} steps", adoptedSteps),
                     )
               }
               action={
@@ -120,13 +119,13 @@ export function ProjectEditor({ projectId }: { readonly projectId: string }) {
                 title={t("Adopt version {0}", latest.number)}
                 description={t(
                   "{0}, each of which needs a member below first. {1}Tickets already started stay on their version.",
-                  t(latest.steps.length === 1 ? "{0} step" : "{0} steps", latest.steps.length),
+                  t(latestSteps === 1 ? "{0} step" : "{0} steps", latestSteps),
                   latest.isFrozen ? "" : t("It is a draft: adopting it freezes it for good. "),
                 )}
                 action={
                   <Button
                     size="sm"
-                    disabled={busy || latest.steps.length === 0}
+                    disabled={busy || latestSteps === 0}
                     onClick={() =>
                       void run(() =>
                         api("workflows.adoptWorkflowVersion", {

@@ -1,4 +1,5 @@
 import { useTranslation } from "~/i18n/locale";
+import { stepsOf } from "@t45/contracts/models/Workflow";
 import type { WorkflowView } from "@t45/contracts/resources/Workflows";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { XIcon } from "lucide-react";
@@ -56,7 +57,10 @@ export function WorkflowList() {
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{workflow.name}</p>
               <p className="text-xs text-muted-foreground">
-                {t(version.steps.length === 1 ? "{0} step" : "{0} steps", version.steps.length)}{" "}
+                {t(
+                  stepsOf(version).length === 1 ? "{0} step" : "{0} steps",
+                  stepsOf(version).length,
+                )}{" "}
                 {t("· Version")} {version.number}
               </p>
             </div>
@@ -214,7 +218,7 @@ export function WorkflowEditor({ workflowId }: { readonly workflowId: string }) 
           title={t(
             "Version {0} · {1}",
             version.number,
-            t(version.steps.length === 1 ? "{0} step" : "{0} steps", version.steps.length),
+            t(stepsOf(version).length === 1 ? "{0} step" : "{0} steps", stepsOf(version).length),
           )}
           description={
             version.isFrozen

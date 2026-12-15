@@ -1,7 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import type { Agent } from "./Agent.ts";
 import { Avatar } from "./Avatar.ts";
 import { StringId, TrimmedNonEmptyString } from "./primitives.ts";
 
@@ -44,16 +43,16 @@ export const pendingRequestRefusal = (user: Pick<User, "state">) => stateRefusal
 export const activeUserRefusal = (user: Pick<User, "state">) => stateRefusal(user, "active");
 export const reactivationRefusal = (user: Pick<User, "state">) => stateRefusal(user, "deactivated");
 
-/** The organization must keep another active admin before this one loses access or their role. */
+/**
+ * The organization must keep another active admin before this one loses access or their role.
+ * Only people count: an admin agent acts for the people who run it, so it cannot keep the
+ * organization administrable on its own.
+ */
 export const lastAdminRefusal = (
   users: ReadonlyArray<Pick<User, "id" | "role" | "state">>,
-  agents: ReadonlyArray<Pick<Agent, "id" | "role" | "status">>,
   targetId: string,
 ) => {
-  const activeAdminIds = [
-    ...users.filter(canManageUsers),
-    ...agents.filter((agent) => agent.status === "active" && agent.role === "admin"),
-  ].map(({ id }) => id);
+  const activeAdminIds = users.filter(canManageUsers).map(({ id }) => id);
   return activeAdminIds.length === 1 && activeAdminIds[0] === targetId
     ? ("last_admin_protected" as const)
     : null;

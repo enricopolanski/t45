@@ -70,6 +70,16 @@ export class CollectionRecordRepository extends Context.Service<
   CollectionRecordRepository,
   {
     readonly get: (collectionId: string, key: string) => Effect.Effect<CollectionRecord | null>;
+    /**
+     * The record, locked until the transaction ends: for a `link` to it against its removal, as a
+     * foreign key would be; for an `update` against other writers, so what it reads of the record
+     * meanwhile stays true; for its `remove` against new links while its own are counted.
+     */
+    readonly lock: (
+      collectionId: string,
+      key: string,
+      purpose: "link" | "update" | "remove",
+    ) => Effect.Effect<CollectionRecord | null>;
     readonly keys: (collectionId: string) => Effect.Effect<ReadonlyArray<string>>;
     readonly listByKeys: (
       collectionId: string,
@@ -116,7 +126,10 @@ export class CollectionRecordRepository extends Context.Service<
       collectionId: string,
       fieldId: string,
     ) => Effect.Effect<ReadonlyArray<CollectionRecord & { readonly secret: Redacted.Redacted }>>;
-    /** Reads from one snapshot and commits any writes together. */
+    /**
+     * Commits any writes together. Each statement reads what was committed when it began, so a
+     * check that must see a concurrent writer's commit takes its lock first.
+     */
     readonly transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   }
 >()("t45/collections/CollectionRecordRepository") {}
@@ -607,6 +620,11 @@ export const layer = Layer.effect(
         ),
       get: (collectionId, key) =>
         read(sql`collection_id = ${collectionId} AND key = ${key}`).pipe(
+          Effect.map(([record]) => record ?? null),
+        ),
+      lock: (collectionId, key, purpose) =>
+        read(sql`collection_id = ${collectionId} AND key = ${key}
+          ${sql.literal(purpose === "link" ? "FOR KEY SHARE" : "FOR UPDATE")}`).pipe(
           Effect.map(([record]) => record ?? null),
         ),
       hasAny: (collectionId) =>

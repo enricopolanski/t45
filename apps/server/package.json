@@ -15,7 +15,8 @@
     "@opencode/schema": "catalog:",
     "aws4fetch": "catalog:",
     "effect": "catalog:",
-    "jose": "catalog:"
+    "jose": "catalog:",
+    "xstate": "5.33.5"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
