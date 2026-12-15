@@ -12,11 +12,13 @@ import {
   valuesProblem,
 } from "./Field.ts";
 import { NonNegativeInt, StringId, TrimmedNonEmptyString } from "./primitives.ts";
+import type { ProgramProtocol } from "./Program.ts";
 import {
   StepResultSnapshot,
   type StepResultGroup,
   type StepResultValue,
 } from "./StepResultHistory.ts";
+import { valueSchemaOf } from "./ValueSchema.ts";
 
 export const CalculatorInput = Schema.Struct({
   ...StepFieldReference.fields,
@@ -79,6 +81,20 @@ const ScriptExport = Schema.Struct({
   label: Schema.optionalKey(TrimmedNonEmptyString),
   capabilities: Schema.optionalKey(Schema.UniqueArray(StringId)),
 });
+
+/** What a script takes and returns: values by the names its calculator declares. */
+const ScriptValues = Schema.Record(Schema.String, Schema.Json);
+
+/** A script calculator's program: the script a step binds, run on the inputs it starts with. */
+export const SCRIPT_PROTOCOL: ProgramProtocol = {
+  input: valueSchemaOf(ScriptValues),
+  events: {},
+  emits: {},
+  output: valueSchemaOf(ScriptValues),
+};
+
+/** The program of the script calculator a step binds by its automation. */
+export const scriptProgramId = (automationId: string) => `script:${automationId}`;
 
 const ScriptCalculator = Schema.Struct({
   entrypoint: TrimmedNonEmptyString,

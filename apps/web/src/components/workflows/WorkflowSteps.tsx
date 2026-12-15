@@ -1,4 +1,3 @@
-import { WorkflowChartEditor, readChart, adaptChart } from "./WorkflowChartEditor";
 import { useTranslation } from "~/i18n/locale";
 import type { DraftStep } from "./workflowLogic";
 import type { WorkflowView } from "@t45/contracts/resources/Workflows";
@@ -72,12 +71,10 @@ export function WorkflowSteps({
 }) {
   const t = useTranslation();
   const [steps, setSteps] = useState<ReadonlyArray<DraftStep>>([]);
-  const [source, setSource] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   /** Takes the server's steps as they are, dropping unsaved edits. */
   const resetToLoaded = useCallback((loaded: WorkflowView) => {
     setSteps(loaded.version.steps);
-    setSource(loaded.version.chart ? JSON.stringify(loaded.version.chart, null, 2) : null);
     setDirty(false);
   }, []);
   const { detail, busy, error, run } = useWorkflowData(
@@ -109,18 +106,14 @@ export function WorkflowSteps({
   const hasInvalidFlow = hasUnsavableFlow(steps);
   const edit = (next: ReadonlyArray<DraftStep>) => {
     setSteps(next);
-    setSource((current) => adaptChart(current, next));
     setDirty(true);
   };
   const addStep = () => edit([...steps, blankStep()]);
-  const chart = readChart(source);
   const save = () => {
-    if (chart === undefined) return;
     void run(() =>
       api("workflows.saveWorkflowDraft", {
         versionId: version.id,
         revision: version.revision,
-        chart,
         edits: editsBetween(version.steps, cleanSteps(steps)),
       }),
     );
@@ -149,11 +142,7 @@ export function WorkflowSteps({
                 ? t("Unsaved changes.")
                 : t("All changes saved.")}
           </span>
-          <Button
-            size="sm"
-            disabled={disabled || !dirty || hasInvalidFlow || chart === undefined}
-            onClick={save}
-          >
+          <Button size="sm" disabled={disabled || !dirty || hasInvalidFlow} onClick={save}>
             {t("Save")}
           </Button>
         </>
@@ -174,17 +163,6 @@ export function WorkflowSteps({
           {t("Only this workflow's creator, its editors and organization admins can edit it.")}
         </p>
       ) : null}
-      {openStepKey === null && (
-        <WorkflowChartEditor
-          source={source}
-          steps={steps}
-          disabled={disabled}
-          onChange={(value) => {
-            setSource(value);
-            setDirty(true);
-          }}
-        />
-      )}
       <section aria-label={t("Step Editor")} className="flex flex-col gap-2.5">
         <h2 className="text-sm font-semibold">{t("Step Editor")}</h2>
         {error && <ErrorText text={error} />}

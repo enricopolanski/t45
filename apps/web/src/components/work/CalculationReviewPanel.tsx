@@ -11,6 +11,7 @@ import { useState, type FormEvent } from "react";
 import { useLocale, useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
+import { randomUUID } from "../../lib/utils";
 import { api } from "../../rpc/api";
 import { ExternalUrl } from "../ExternalUrl";
 import { Badge } from "../ui/badge";
@@ -155,7 +156,13 @@ function CalculationInputs({
     setSaving(true);
     setError(null);
     try {
-      await api("workflows.setCalculatedStepRow", { stepId, rowId: form.rowId, revision, values });
+      await api("workflows.setCalculatedStepRow", {
+        stepId,
+        commandId: randomUUID(),
+        rowId: form.rowId,
+        revision,
+        values,
+      });
       setEdited({});
       onChanged();
     } catch (cause) {
@@ -268,7 +275,11 @@ export function CalculationReviewPanel({
     setBusy(true);
     setError(null);
     try {
-      await api("workflows.approveCalculatedStep", { stepId: step.id, revision });
+      await api("workflows.approveCalculatedStep", {
+        stepId: step.id,
+        commandId: randomUUID(),
+        revision,
+      });
       onChanged();
     } catch (error) {
       setError(describeFailure(error));

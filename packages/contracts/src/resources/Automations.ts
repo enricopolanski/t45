@@ -3,24 +3,25 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
-import { ChatId, Refused as ChatRefused, Report } from "../models/Chat.ts";
+import { ChatId, Report } from "../models/Chat.ts";
 import { PhaseNumber, RunStatus } from "../models/ChatOrigin.ts";
 import { StringId } from "../models/primitives.ts";
 import {
   Refused as AutomationRefused,
   Automation,
   AutomationId,
+  PauseReason,
   Phase,
 } from "../models/Automation.ts";
 import { AccessDenied, AdminOnly } from "../auth/Authorization.ts";
 import { NotFound } from "./errors.ts";
+import { ExecutionOutcome } from "./Programs.ts";
 
 const Settings = Struct.pick(Automation.fields, [
   "title",
   "prompt",
   "agentId",
   "stepContext",
-  "requiresMembership",
   "firstPhaseTitle",
   "nextPhases",
   "schedule",
@@ -35,7 +36,7 @@ export const AutomationRun = Schema.Struct({
   chatId: ChatId,
   /** The step it ran on; null for a run started from settings. */
   stepId: Schema.NullOr(StringId),
-  /** The initiating participant, if known. Older scheduled runs have none. */
+  /** Null when its schedule or webhook started it. */
   ranBy: Schema.NullOr(StringId),
   /** Whether entering its step started it, rather than a member. */
   isAutomatic: Schema.Boolean,
@@ -61,24 +62,12 @@ export type AutomationRun = typeof AutomationRun.Type;
 
 export const AutomationSummary = Schema.Struct({
   ...Automation.fields,
-  /** A saved schedule can lose its sponsor or the right to use its agent. */
-  isScheduleAuthorized: Schema.Boolean,
+  /** Why its schedule or webhook waits for an admin to take it over; null while it runs. */
+  pauseReason: Schema.NullOr(PauseReason),
   /** Newest first. */
   runs: Schema.Array(AutomationRun),
 });
 export type AutomationSummary = typeof AutomationSummary.Type;
-
-/** An agent-started run as it stands; report and answer stay null while it runs. */
-const RunForAgentResult = Schema.Struct({
-  chatId: ChatId,
-  status: RunStatus,
-  /** What the run's report says, if it wrote one. */
-  report: Schema.NullOr(Schema.String),
-  /** The run's final answer, if it gave one. */
-  answer: Schema.NullOr(Schema.String),
-  /** What the run returned with run_return_result, when its automation asks for a result. */
-  result: Schema.NullOr(Schema.Json),
-});
 
 export const Automations = RpcGroup.make(
   Rpc.make("list", { success: Schema.Array(AutomationSummary) }),
@@ -88,25 +77,22 @@ export const Automations = RpcGroup.make(
     success: Automation,
     error: Schema.Union([AutomationRefused, AccessDenied]),
   }),
-  Rpc.make("runNow", {
-    payload: { id: AutomationId },
-    error: Schema.Union([AutomationRefused, ChatRefused, NotFound, AccessDenied]),
-  }),
   Rpc.make("update", {
     payload: { id: AutomationId, ...Settings },
     success: Automation,
     error: Errors,
   }),
-  /** Permanently withdraws the automation’s grants and prevents new runs. */
+  /**
+   * Its schedule or webhook runs for the caller from now on, as if they had set it up: a webhook
+   * gets a new URL, and the old one stops working.
+   */
+  Rpc.make("takeOver", { payload: { id: AutomationId }, success: Automation, error: Errors }),
+  /** For good: it starts no new run; a run under way finishes. */
   Rpc.make("archive", { payload: { id: AutomationId }, error: NotFound }),
 )
   // Middleware applies only to existing RPCs; adding listForSteps afterward keeps it member-accessible.
   .middleware(AdminOnly)
   .add(
-    /** Names for project and collection membership, without prompts or secrets. */
-    Rpc.make("listParticipants", {
-      success: Schema.Array(Schema.Struct({ id: StringId, name: Schema.String })),
-    }),
     Rpc.make("listForSteps", {
       success: Schema.Array(
         Schema.Struct({
@@ -123,7 +109,7 @@ export const Automations = RpcGroup.make(
       ),
       error: AccessDenied,
     }),
-    /** For a running agent whose entire delegation can start the automation. */
+    /** For a running chat's agent with the "Run automations" capability: what `programs.start` takes. */
     Rpc.make("listStartable", {
       success: Schema.Array(
         Schema.Struct(Struct.pick(Automation.fields, ["id", "title", "prompt", "resultSchema"])),
@@ -131,28 +117,13 @@ export const Automations = RpcGroup.make(
       error: AccessDenied,
     }),
     /**
-     * Starts the automation's run with the input after its prompt, and answers once it ends, or
-     * still running after a while: then `waitForRun` waits on.
-     */
-    Rpc.make("runForAgent", {
-      payload: { automationId: AutomationId, input: Schema.String },
-      success: RunForAgentResult,
-      error: Schema.Union([AutomationRefused, ChatRefused, NotFound, AccessDenied]),
-    }),
-    /** Waits on a run the caller's chat started, as `runForAgent` does. */
-    Rpc.make("waitForRun", {
-      payload: { chatId: ChatId },
-      success: RunForAgentResult,
-      error: NotFound,
-    }),
-    /**
-     * Waits on the newest run a webhook request started with this reference, of an automation the
-     * caller may start, as `runForAgent` does. While no such run exists it waits for one as long,
-     * then answers null.
+     * The newest run a webhook request started with this reference, of an automation the caller
+     * may start, once it ends or as it stands after a while. While none exists it waits a while
+     * for one, then answers null.
      */
     Rpc.make("waitForReference", {
       payload: { reference: Schema.String },
-      success: Schema.NullOr(RunForAgentResult),
+      success: Schema.NullOr(ExecutionOutcome),
       error: AccessDenied,
     }),
   )

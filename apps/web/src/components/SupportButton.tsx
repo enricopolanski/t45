@@ -3,6 +3,7 @@ import { useParams } from "@tanstack/react-router";
 import { CircleHelpIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
 
+import { randomUUID } from "../lib/utils";
 import { api } from "../rpc/api";
 import { toastFailure } from "../state/query";
 import { Button } from "./ui/button";
@@ -28,6 +29,7 @@ export function SupportButton() {
     try {
       const attachmentIds = await Promise.all(files.map(uploadFile));
       await api("workflows.fileSupportRequest", {
+        commandId: randomUUID(),
         problem: problem.trim(),
         url: window.location.href,
         ...(stepId === undefined ? {} : { stepId }),

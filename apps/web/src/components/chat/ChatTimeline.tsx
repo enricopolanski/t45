@@ -138,8 +138,8 @@ export const ChatTimeline = memo(function ChatTimeline(props: {
   readonly sessions: ReadonlyArray<ChatSession>;
   /** The agent is at work and no streaming message shows it yet. */
   readonly working: boolean;
-  /** A message on its way into the conversation, shown at its end until it is there. */
-  readonly sending: PendingInput | null;
+  /** Messages on their way into the conversation, shown at its end until they are there. */
+  readonly sending: ReadonlyArray<PendingInput>;
   readonly listRef: React.RefObject<LegendListRef | null>;
   readonly history: ChatTimelineHistory | null;
   readonly onImageExpand: (gallery: ImageGallery) => void;
@@ -236,7 +236,9 @@ export const ChatTimeline = memo(function ChatTimeline(props: {
   );
   const footer = (
     <>
-      {props.sending ? <SendingRow input={props.sending} /> : null}
+      {props.sending.map((input) => (
+        <SendingRow key={input.inputId} input={input} />
+      ))}
       <div aria-hidden={!props.working}>
         {props.working ? <WorkingRow /> : null}
         <div style={{ height: composerInset }} />

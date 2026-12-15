@@ -7,35 +7,6 @@ export const log = (event: string, fields: Record<string, unknown>) =>
 
 export const toIsoTime = (time: number) => new Date(time).toISOString();
 
-/** Both scripts and agents use the largest container available by default. */
-const INSTANCE = { vcpu: 4, memoryMib: 12_288, diskMb: 20_000 };
-
-export const startContainer = (container: Container, enableInternet: boolean) =>
-  container.start({ image: container.images["agent"]!, instance: INSTANCE, enableInternet });
-
-export const stopContainer = async (
-  container: Container,
-  sandboxId: string,
-  startedAt: number,
-  details: Record<string, unknown>,
-) => {
-  let isDestroyed = true;
-  try {
-    await container.destroy();
-  } catch (error) {
-    isDestroyed = false;
-    log("sandbox.destroy_failed", { sandboxId, error: String(error) });
-  }
-  log("sandbox.stop", {
-    sandboxId,
-    isDestroyed,
-    instance: INSTANCE,
-    startedAt: toIsoTime(startedAt),
-    stoppedAt: toIsoTime(Date.now()),
-    ...details,
-  });
-};
-
 /** Writes each file at its absolute path, making the folders it needs first. */
 export const writeFiles = async (
   files: Files,

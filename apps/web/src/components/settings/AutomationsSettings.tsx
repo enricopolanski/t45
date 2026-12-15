@@ -1,5 +1,5 @@
-import { useLocale, useTranslation } from "~/i18n/locale";
-import { type Automation, webhookPath } from "@t45/contracts/models/Automation";
+import { type Message, useLocale, useTranslation } from "~/i18n/locale";
+import { type Automation, type PauseReason, webhookPath } from "@t45/contracts/models/Automation";
 import { canUse } from "@t45/contracts/models/Agent";
 import type { AutomationRun, AutomationSummary } from "@t45/contracts/resources/Automations";
 import { Link } from "@tanstack/react-router";
@@ -17,21 +17,19 @@ import {
   PlusIcon,
   SquareIcon,
   TimerIcon,
+  UserCheckIcon,
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useGuardedAction } from "../../hooks/useGuardedAction";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useRowKeys } from "../../hooks/useRowKeys";
 import { describeFailure } from "../../lib/failures";
+import { randomUUID } from "../../lib/utils";
 import { api } from "../../rpc/api";
-import {
-  agentsList,
-  automationParticipants,
-  stepAutomationList,
-  programsList,
-} from "../../state/agents";
+import { agentsList, stepAutomationList } from "../../state/agents";
 import { appAtomRegistry } from "../../state/atomRegistry";
 import { apiWatch, useApiQuery } from "../../state/rpc";
 import { useSession } from "../../state/session";
@@ -40,6 +38,7 @@ import {
   formatDurationLabel,
   formatRelativeTimeLabel,
 } from "../../timestampFormat";
+import { ExecutionNotice } from "../programs/ExecutionNotice";
 import { ProgressReport, useReportText } from "../ProgressReport";
 import { Button } from "../ui/button";
 import {
@@ -64,7 +63,6 @@ import { RunHistory } from "../work/RunPage";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { useWorkDirectory } from "../work/useWorkDirectory";
 import { actorName, runNumber, runTitle } from "../work/workLogic";
-import { useAutomationAction } from "./useAutomationAction";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
 import {
   draftOf,
@@ -76,6 +74,17 @@ import {
 } from "./automationsSettings.logic";
 
 const automationList = apiWatch("automations.watch", { idleTtlMs: 30_000 })(undefined);
+
+const PAUSED_BECAUSE = {
+  agent_archived: "Paused: its agent is archived. Choose another agent to resume.",
+  no_sponsor: "Paused: it runs under no admin's name. Run it under your name to resume.",
+  sponsor_inactive:
+    "Paused: it runs for {0}, who is no longer active. Run it under your name to resume.",
+  sponsor_not_admin:
+    "Paused: it runs for {0}, who is no longer an admin. Run it under your name to resume.",
+  agent_unavailable:
+    "Paused: it runs for {0}, who can't use its agent. Run it under your name to resume.",
+} as const satisfies Record<PauseReason, Message>;
 
 function reportFailure(title: string, description: string) {
   toastManager.add({ type: "error", title, description });
@@ -89,11 +98,11 @@ export function AutomationsSettings({
   readonly onSelect: (id: string | null) => void;
 }) {
   const t = useTranslation();
-  const directory = useWorkDirectory();
   const automationsQuery = useApiQuery(automationList);
   const automations = automationsQuery.data;
   const [editor, setEditor] = useState<{ automation: Automation | null } | null>(null);
   const selected = automations?.find(({ id }) => id === selectedId) ?? null;
+  const sponsorName = actorName(useWorkDirectory(), selected?.sponsorUserId ?? null);
   const shown = selected === null ? (automations ?? []) : [selected];
   const runs = shown
     .flatMap((automation) =>
@@ -160,18 +169,17 @@ export function AutomationsSettings({
           </p>
           {selected?.schedule !== undefined && (
             <p className="text-sm text-muted-foreground">
-              {!selected.isScheduleAuthorized
-                ? t("Automatic runs are paused. Save the automation to authorize them.")
+              {selected.pauseReason !== null
+                ? t(PAUSED_BECAUSE[selected.pauseReason], sponsorName)
                 : selected.schedule.type === "webhook"
-                  ? t("Runs on each request to its webhook URL")
+                  ? t("Runs for {0} on each request to its webhook URL", sponsorName)
                   : selected.nextRunAt === undefined
                     ? null
-                    : t("Runs by itself next at {0}", formatDayAwareTimestamp(selected.nextRunAt))}
-            </p>
-          )}
-          {selected?.isScheduleAuthorized && selected.scheduleAuthority && (
-            <p className="text-sm text-muted-foreground">
-              {t("Authorized by {0}", actorName(directory, selected.scheduleAuthority))}
+                    : t(
+                        "Runs for {0} by itself, next at {1}",
+                        sponsorName,
+                        formatDayAwareTimestamp(selected.nextRunAt),
+                      )}
             </p>
           )}
         </div>
@@ -179,7 +187,7 @@ export function AutomationsSettings({
           <AutomationActions
             automation={selected}
             onEdit={() => setEditor({ automation: selected })}
-            onArchived={automationsQuery.refresh}
+            onChanged={automationsQuery.refresh}
           />
         )}
       </div>
@@ -201,7 +209,6 @@ export function AutomationsSettings({
                 run={run}
                 automation={automation}
                 number={number}
-                startedBy={run.ranBy === null ? null : actorName(directory, run.ranBy)}
               />
             ))}
           </ol>
@@ -222,15 +229,17 @@ export function AutomationsSettings({
 function AutomationActions({
   automation,
   onEdit,
-  onArchived,
+  onChanged,
 }: {
   readonly automation: AutomationSummary;
   readonly onEdit: () => void;
-  readonly onArchived: () => void;
+  readonly onChanged: () => void;
 }) {
   const t = useTranslation();
-  const { busy, act } = useAutomationAction();
-  const path = automation.isScheduleAuthorized ? webhookPath(automation) : null;
+  const { isBusy, act } = useGuardedAction();
+  const viewerId = useSession()?.userId;
+  // Only the admin it runs for gets its webhook URL.
+  const path = webhookPath(automation);
   const { copyToClipboard } = useCopyToClipboard({
     onCopy: () => toastManager.add({ type: "success", title: t("Webhook URL copied") }),
     onError: () => reportFailure(t("Couldn't copy to the clipboard"), ""),
@@ -242,7 +251,7 @@ function AutomationActions({
           <Button
             size="icon-sm"
             variant="ghost"
-            disabled={busy}
+            disabled={isBusy}
             aria-label={t("Actions for {0}", automation.title)}
           />
         }
@@ -257,7 +266,11 @@ function AutomationActions({
         <MenuItem
           onClick={() =>
             void act(t("Could not run automation"), () =>
-              api("automations.runNow", { id: automation.id }),
+              api("programs.start", {
+                programId: automation.id,
+                input: { text: null },
+                commandId: randomUUID(),
+              }),
             )
           }
         >
@@ -270,15 +283,32 @@ function AutomationActions({
             {t("Copy webhook URL")}
           </MenuItem>
         )}
+        {automation.schedule !== undefined && automation.sponsorUserId !== viewerId && (
+          <MenuItem
+            onClick={() =>
+              void act(t("Could not take over automation"), async () => {
+                await api("automations.takeOver", { id: automation.id });
+                toastManager.add({
+                  type: "success",
+                  title: t("It runs under your name now"),
+                  ...(automation.schedule?.type === "webhook"
+                    ? { description: t("Its old webhook URL no longer works: copy the new one.") }
+                    : {}),
+                });
+                onChanged();
+              })
+            }
+          >
+            <UserCheckIcon />
+            {t("Run under my name")}
+          </MenuItem>
+        )}
         <MenuItem
           variant="destructive"
           onClick={() =>
             void act(t("Could not archive automation"), async () => {
               await api("automations.archive", { id: automation.id });
-              appAtomRegistry.refresh(stepAutomationList);
-              appAtomRegistry.refresh(automationParticipants);
-              appAtomRegistry.refresh(programsList);
-              onArchived();
+              onChanged();
             })
           }
         >
@@ -299,9 +329,7 @@ function AutomationRunRow({
   run,
   automation,
   number,
-  startedBy,
 }: {
-  readonly startedBy: string | null;
   readonly run: AutomationRun;
   readonly automation: AutomationSummary;
   readonly number: number;
@@ -309,7 +337,7 @@ function AutomationRunRow({
   const t = useTranslation();
   const reportText = useReportText();
   const now = useNowMinute();
-  const { busy, act } = useAutomationAction();
+  const { isBusy, act } = useGuardedAction();
   const title = runTitle(automation, run.phase);
   const step = run.step ?? null;
   const { label, Icon, tone } = RUN_STATUSES[run.status];
@@ -319,13 +347,17 @@ function AutomationRunRow({
       tag === "workflows.stopStepAutomation"
         ? t("Could not stop run")
         : t("Could not run automation"),
-      () => api(tag, { stepId: run.stepId!, automationId: automation.id }),
+      () => api(tag, { stepId: run.stepId!, automationId: automation.id, commandId: randomUUID() }),
     );
   const runAgain =
     run.stepId === null
       ? () =>
           void act(t("Could not run automation"), () =>
-            api("automations.runNow", { id: automation.id }),
+            api("programs.start", {
+              programId: automation.id,
+              input: { text: null },
+              commandId: randomUUID(),
+            }),
           )
       : step?.canRun
         ? () => callOnStep("workflows.runStepAutomation")
@@ -360,9 +392,6 @@ function AutomationRunRow({
             )}
           </span>
         </p>
-        {startedBy !== null && (
-          <p className="pl-6 text-xs text-muted-foreground">{t("Started by {0}", startedBy)}</p>
-        )}
         {run.parentChatId !== null && (
           <p className="pl-6">
             <ParentRunLink parentChatId={run.parentChatId} />
@@ -401,7 +430,7 @@ function AutomationRunRow({
               <Button
                 size="xs"
                 variant="outline"
-                disabled={busy}
+                disabled={isBusy}
                 onClick={() => callOnStep("workflows.stopStepAutomation")}
               >
                 <SquareIcon aria-hidden className="size-2.5 fill-current" />
@@ -415,7 +444,7 @@ function AutomationRunRow({
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      disabled={busy}
+                      disabled={isBusy}
                       aria-label={t("Options for {0} run {1}", title, number)}
                     />
                   }
@@ -485,8 +514,6 @@ function AutomationEditorDialog({
         ? api("automations.update", { id: automation.id, ...checked.settings })
         : api("automations.create", checked.settings));
       appAtomRegistry.refresh(stepAutomationList);
-      appAtomRegistry.refresh(automationParticipants);
-      appAtomRegistry.refresh(programsList);
       onSaved();
       onClose();
     } catch (error) {
@@ -572,34 +599,21 @@ function AutomationEditorDialog({
               </Select>
             </Field>
 
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={draft.requiresMembership ?? false}
-                onCheckedChange={(requiresMembership) => patch({ requiresMembership })}
-              />
-              {t("Require separate memberships for this automation")}
-            </label>
-            {draft.requiresMembership && (
-              <p className="text-xs text-muted-foreground">
-                {t("Add the automation alongside its agents to each step and collection it needs.")}
-              </p>
-            )}
-
             <WhenField when={draft.when} onChange={(when) => patch({ when })} />
-            {draft.when.type === "webhook" &&
-              automation?.schedule?.type === "webhook" &&
-              automation.scheduleAuthority !== userId && (
-                <p className="text-xs text-muted-foreground">
-                  {t("Saving replaces the webhook URL. Update services that use it.")}
-                </p>
-              )}
 
-            <label className="flex items-center gap-2 text-sm">
+            <label className="flex items-start gap-2 text-sm">
               <Checkbox
                 checked={draft.isStartableByAgents ?? false}
                 onCheckedChange={(checked) => patch({ isStartableByAgents: checked })}
               />
-              {t("Other agents' runs can start it")}
+              <span className="min-w-0">
+                <span className="block">{t("Other agents' runs can start it")}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {t(
+                    "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent.",
+                  )}
+                </span>
+              </span>
             </label>
 
             <div className="grid grid-cols-[1fr_8rem] gap-3">
@@ -794,11 +808,6 @@ function WhenField({
           ))}
         </SelectPopup>
       </Select>
-      {when.type !== "never" && (
-        <p className="text-xs text-muted-foreground">
-          {t("Saving authorizes these runs with your permissions and the agent's.")}
-        </p>
-      )}
       {when.type === "interval" && (
         <label className="flex items-center gap-2 text-sm">
           {t("Every")}
@@ -820,7 +829,7 @@ function WhenField({
             className="w-32"
             aria-label={t("Time of day")}
             value={when.timeOfDay}
-            onChange={(event) => patch({ timeOfDay: event.target.value })}
+            onChange={(event) => patch({ timeOfDay: event.target.value, timeZone: null })}
           />
           {WEEK.map((day) => (
             <label key={day} className="flex items-center gap-1.5 text-sm">
@@ -831,6 +840,7 @@ function WhenField({
                     weekdays: checked
                       ? [...when.weekdays, day]
                       : when.weekdays.filter((each) => each !== day),
+                    timeZone: null,
                   })
                 }
               />
@@ -899,6 +909,7 @@ export function AutomationRunPage({ chatId }: { readonly chatId: string }) {
             : formatDurationLabel(run.startedAt, run.endedAt)}
         </RunDetail>
       </div>
+      <ExecutionNotice executionId={run.chatId} />
       {run.parentChatId !== null && <ParentRunLink parentChatId={run.parentChatId} />}
       <RunHistory chatId={run.chatId} />
     </div>

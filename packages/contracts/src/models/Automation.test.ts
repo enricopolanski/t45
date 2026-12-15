@@ -5,16 +5,20 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import {
+  AutomationId,
   canRun,
-  checkResult,
+  findRunRefusal,
   formatHandoff,
   hasOnlyPromptChanges,
   isMissed,
+  checkSponsor,
   nextRunAt,
-  ResultSchema,
   runText,
+  compareSchedules,
+  hideWebhookToken,
   splitHandoff,
 } from "./Automation.ts";
+import { checkValue, ValueSchema } from "./ValueSchema.ts";
 
 const admin = { id: "user-ana", role: "admin" } as const;
 const agent = { status: "active", creatorUserId: "user-ben", isPublished: true } as const;
@@ -30,6 +34,21 @@ describe("running an automation", () => {
     assert.isFalse(canRun(admin, { ...agent, status: "archived" }));
     assert.isFalse(canRun(admin, { ...agent, isPublished: false }));
     assert.isTrue(canRun(admin, { ...agent, isPublished: false, creatorUserId: admin.id }));
+  });
+
+  it("is refused with why: its agent first, then who runs it, then their use of the agent", () => {
+    const member = { ...admin, role: "member" } as const;
+    const archived = { ...agent, status: "archived" } as const;
+    const privateAgent = { ...agent, isPublished: false };
+    assert.isNull(findRunRefusal(admin, agent));
+    // No one runs an archived agent's automation, whoever they are.
+    assert.equal(findRunRefusal(admin, null), "agent_archived");
+    assert.equal(findRunRefusal(member, archived), "agent_archived");
+    assert.equal(findRunRefusal(null, archived), "agent_archived");
+    assert.equal(findRunRefusal(member, privateAgent), "not_admin");
+    // A person no longer found is no admin.
+    assert.equal(findRunRefusal(null, agent), "not_admin");
+    assert.equal(findRunRefusal(admin, privateAgent), "agent_unavailable");
   });
 });
 
@@ -127,6 +146,67 @@ describe("a schedule's next run", () => {
   });
 });
 
+describe("whom a schedule or webhook runs for", () => {
+  const daily = {
+    type: "daily",
+    timeOfDay: "09:00",
+    timeZone: "Europe/Berlin",
+    weekdays: [1, 2, 3, 4, 5],
+  } as const;
+  const sponsor = { id: "user-ana", role: "admin", state: "active" } as const;
+  const pauseOf = (...args: Parameters<typeof checkSponsor>) => {
+    const checked = checkSponsor(...args);
+    return Result.isFailure(checked) ? checked.failure : null;
+  };
+
+  it("stays the admin who set it up while it stays the same, whoever saves the automation", () => {
+    assert.equal(compareSchedules(daily, daily), "kept");
+    assert.equal(compareSchedules({ type: "webhook" }, { type: "webhook" }), "kept");
+  });
+
+  it("becomes whoever sets up another one, and nobody once it is gone", () => {
+    assert.equal(compareSchedules(undefined, daily), "new");
+    assert.equal(compareSchedules(daily, { ...daily, timeOfDay: "10:00" }), "new");
+    assert.equal(compareSchedules(daily, { type: "webhook" }), "new");
+    assert.equal(compareSchedules(daily, undefined), "none");
+  });
+
+  it("pauses it, saying why, while their own run of it would be refused", () => {
+    assert.isNull(pauseOf(sponsor, agent));
+    // One set up before sponsors were recorded runs under no one's name.
+    assert.equal(pauseOf(null, agent), "no_sponsor");
+    assert.equal(pauseOf({ ...sponsor, state: "deactivated" }, agent), "sponsor_inactive");
+    assert.equal(
+      pauseOf({ ...sponsor, state: "deactivated", role: "member" }, agent),
+      "sponsor_inactive",
+    );
+    assert.equal(pauseOf({ ...sponsor, role: "member" }, agent), "sponsor_not_admin");
+    assert.equal(pauseOf(sponsor, { ...agent, isPublished: false }), "agent_unavailable");
+    // Running it under another admin's name can't resume it: it needs another agent.
+    assert.equal(pauseOf(sponsor, { ...agent, status: "archived" }), "agent_archived");
+    assert.equal(pauseOf(null, { ...agent, status: "archived" }), "agent_archived");
+  });
+
+  it("alone gets the secret in its webhook URL", () => {
+    const at = DateTime.makeUnsafe("2026-11-30T10:00:00Z");
+    const automation = {
+      id: AutomationId.make("automation-hook"),
+      title: "Hook",
+      prompt: "Read the request.",
+      agentId: "agent-reader",
+      schedule: { type: "webhook" },
+      webhookToken: "secret",
+      sponsorUserId: sponsor.id,
+      isStartableByAgents: false,
+      isArchived: false,
+      createdAt: at,
+      updatedAt: at,
+    } as const;
+    assert.equal(hideWebhookToken(automation, sponsor.id).webhookToken, "secret");
+    assert.notProperty(hideWebhookToken(automation, "user-ben"), "webhookToken");
+  });
+});
+
 describe("a run's result", () => {
   const summaries = {
     type: "object",
@@ -138,25 +218,26 @@ describe("a run's result", () => {
   };
 
   it("is kept when it matches its automation's JSON Schema, and refused with why otherwise", () => {
-    assert.isTrue(Result.isSuccess(checkResult(summaries, { summaries: ["notes.md"], failed: 0 })));
-    assert.isTrue(Result.isFailure(checkResult(summaries, { failed: 1 })));
-    assert.isTrue(Result.isFailure(checkResult(summaries, { summaries: "notes.md" })));
-    assert.isTrue(Result.isFailure(checkResult(summaries, { summaries: [], failed: -1 })));
+    assert.isTrue(Result.isSuccess(checkValue(summaries, { summaries: ["notes.md"], failed: 0 })));
+    assert.isTrue(Result.isFailure(checkValue(summaries, { failed: 1 })));
+    assert.isTrue(Result.isFailure(checkValue(summaries, { summaries: "notes.md" })));
+    assert.isTrue(Result.isFailure(checkValue(summaries, { summaries: [], failed: -1 })));
+    // Every constraint applies, patterns too.
+    assert.isTrue(Result.isFailure(checkValue({ type: "string", pattern: "^SKU-" }, "A-1")));
   });
 
-  it("schema must be one T45 can check against", () => {
-    const isResultSchema = Schema.is(ResultSchema);
-    assert.isTrue(isResultSchema(summaries));
-    assert.isFalse(isResultSchema({ $ref: "https://example.com/elsewhere.json" }));
+  it("schema must be one T45 can check in full", () => {
+    const isValueSchema = Schema.is(ValueSchema);
+    assert.isTrue(isValueSchema(summaries));
+    assert.isFalse(isValueSchema({ $ref: "https://example.com/elsewhere.json" }));
+    assert.isFalse(isValueSchema({ type: "string", pattern: "[" }));
   });
 
-  it("is asked for after the run's input, only when its automation declares one", () => {
-    assert.strictEqual(
-      runText({ prompt: "Summarize it." }, "  notes.md "),
-      "Summarize it.\n\nnotes.md",
-    );
-    assert.strictEqual(runText({ prompt: "Summarize it." }, " "), "Summarize it.");
-    const text = runText({ prompt: "Summarize it.", resultSchema: summaries }, "notes.md");
+  it("is asked for after the run's input, only when the run returns one", () => {
+    assert.strictEqual(runText("Summarize it.", "  notes.md ", null), "Summarize it.\n\nnotes.md");
+    assert.strictEqual(runText("Summarize it.", " ", null), "Summarize it.");
+    assert.strictEqual(runText("Summarize it.", null, null), "Summarize it.");
+    const text = runText("Summarize it.", "notes.md", summaries);
     assert.isTrue(
       text.startsWith(
         "Summarize it.\n\nnotes.md\n\nWhen your work is done, call run_return_result",

@@ -1,5 +1,6 @@
 // @effect-diagnostics globalFetch:off - Tools call the server with the fetch their host gives them.
 import { Authorization } from "@t45/contracts/auth/Authorization";
+import { generateId } from "@t45/contracts/models/primitives";
 import { Agents } from "@t45/contracts/resources/Agents";
 import { Automations } from "@t45/contracts/resources/Automations";
 import { Benchmarks } from "@t45/contracts/resources/Benchmarks";
@@ -53,26 +54,21 @@ const operations = Workflows.omit("workflows.watchStep")
   .add(ReportProgress, WriteRunReport, ReturnRunResult)
   .merge(CollectionOperations)
   .merge(
-    Programs.omit("programs.create", "programs.watchExecution"),
     Benchmarks.omit("benchmarks.watchRuns", "benchmarks.delete", "benchmarks.pinGrader"),
     Agents.omit("agents.archive", "agents.create", "agents.publish", "agents.changeRole"),
-    Automations.omit(
-      "automations.watch",
-      "automations.archive",
-      "automations.create",
-      "automations.runNow",
+    Automations.omit("automations.watch", "automations.archive", "automations.create"),
+    Programs.omit(
+      "programs.watch",
+      "programs.publish",
+      "programs.version",
+      "programs.tasks",
+      "programs.completeTask",
     ),
   )
   .middleware(Authorization);
 const client = RpcClient.make(operations, { disableTracing: true, flatten: true });
 
 export type OperationTag = RpcGroup.Rpcs<typeof operations>["_tag"];
-const encodeAnswers = new Map(
-  Array.from(
-    operations.requests,
-    ([tag, rpc]) => [tag, Schema.encodeUnknownSync(rpc.successSchema)] as const,
-  ),
-);
 
 /** The server's operations as tools, for one environment. */
 export const makeOperations = (environment: ToolEnvironment) => {
@@ -112,11 +108,12 @@ export const makeOperations = (environment: ToolEnvironment) => {
   const readOperation = async (tag: OperationTag, payload: unknown) => {
     const result = await callOperation(tag, payload);
     if (Result.isFailure(result)) refuse(result.failure);
-    return encodeAnswers.get(tag)!(result.success);
+    return Schema.encodeUnknownSync(operations.requests.get(tag)!.successSchema)(result.success);
   };
 
   /**
-   * The API payload supplies the tool schema; bound IDs come from its execution. An operation that
+   * The API payload supplies the tool schema; bound IDs come from its execution, and a command's id
+   * is fresh for each call, since each call the model makes is a new command. An operation that
    * replaces a whole value takes `current`: the tool then requires only `keys`, and the arguments
    * left out keep what `current` reads; `fixed` arguments, such as a revision, always do.
    */
@@ -133,7 +130,7 @@ export const makeOperations = (environment: ToolEnvironment) => {
   ): Tool => {
     const rpc = operations.requests.get(tag)!;
     const fixed = merge?.fixed ?? [];
-    const isGiven = (key: string) => !(key in bound) && !fixed.includes(key);
+    const isGiven = (key: string) => !(key in bound) && !fixed.includes(key) && key !== "commandId";
     const decode = Schema.decodeUnknownSync(rpc.payloadSchema);
     const decodeArguments = (input: Record<string, unknown>) => {
       try {
@@ -146,6 +143,8 @@ export const makeOperations = (environment: ToolEnvironment) => {
     };
     const document = Schema.toJsonSchemaDocument(rpc.payloadSchema);
     const schema = document.schema;
+    const isCommand =
+      schema.type === "object" && Object.keys(schema.properties ?? {}).includes("commandId");
     const inputSchema =
       schema.type === "object"
         ? {
@@ -177,7 +176,13 @@ export const makeOperations = (environment: ToolEnvironment) => {
         );
         const result = await callOperation(
           tag,
-          decodeArguments({ ...current, ...given, ...kept, ...bound }),
+          decodeArguments({
+            ...current,
+            ...given,
+            ...kept,
+            ...bound,
+            ...(isCommand ? { commandId: generateId() } : {}),
+          }),
         );
         if (Result.isFailure(result)) refuse(result.failure);
         return JSON.stringify(result.success) ?? "Done.";

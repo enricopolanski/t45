@@ -1,7 +1,6 @@
 import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
-import { canChatWith, canUse, chatScope } from "@t45/contracts/models/Agent";
-import { checkResult, ResultRefused } from "@t45/contracts/models/Automation";
+import { canChatWithMembers, canUse, type Agent } from "@t45/contracts/models/Agent";
 import { limitRefusal } from "@t45/contracts/models/Attachment";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import {
@@ -14,42 +13,53 @@ import {
   titleOf,
   type Chat,
 } from "@t45/contracts/models/Chat";
-import type { ChatOrigin, Trigger } from "@t45/contracts/models/ChatOrigin";
+import {
+  AgentRunInput,
+  INTERRUPT,
+  MESSAGE,
+  type RunOrigin,
+} from "@t45/contracts/models/AgentProgram";
+import { initiatorOf, type Principal, type Scope } from "@t45/contracts/models/Grant";
+import type { Refused as ProgramRefused } from "@t45/contracts/models/Program";
 import { StringId } from "@t45/contracts/models/primitives";
+import { canWorkOnOrConsultStep, stepInTicket } from "@t45/contracts/models/Workflow";
 import {
   type ChatEvent,
   ChatList,
   ChatMessage,
   type ChatSession,
   type PendingInput,
+  type Question,
   type Chats,
+  type WriteRunReport,
 } from "@t45/contracts/resources/Chats";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as Result from "effect/Result";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as SqlClient from "effect/sql/SqlClient";
-import { transactionFor } from "../persistence/Transaction.ts";
 
 import { makeAccess as makeProjectAccess } from "../workflows/ProjectAssistant.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
+import { TicketRepository } from "../workflows/TicketRepository.ts";
+import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import * as AgentRepository from "../agents/AgentRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import * as AttachmentRepository from "../attachments/AttachmentRepository.ts";
+import { CommandLogRepository } from "../persistence/CommandLogRepository.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
+import { Runtime } from "../runtime/Runtime.ts";
+import * as AgentRuns from "./AgentRuns.ts";
 import * as ChatEvents from "./ChatEvents.ts";
-import * as ChatExecutions from "./ChatExecutions.ts";
-import { inputMessageId, rootSessionId } from "./ChatIds.ts";
+import { rootSessionId } from "./ChatIds.ts";
 import { ChatDisks } from "./ChatDisks.ts";
-import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import * as ChatRepository from "./ChatRepository.ts";
 import * as PromptService from "./PromptService.ts";
 
@@ -61,28 +71,51 @@ import * as DateTime from "effect/DateTime";
 export interface Member {
   readonly userId: StringId;
   readonly role: Role;
-  readonly programIds?: ReadonlyArray<string>;
 }
 
 type ChatRpc = RpcGroup.Rpcs<typeof Chats>;
 type Payload<Tag extends ChatRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<ChatRpc, Tag>>;
 
-interface Start {
-  readonly agentId: string;
-  readonly title: string | null;
-  readonly origin: ChatOrigin;
-}
+/** A member's message, starting their conversation with `agentId` when the chat is new. */
 interface Post {
   readonly chatId: ChatId;
   readonly inputId: InputId;
-  readonly from: string | null;
+  readonly member: Member;
   readonly input: InputPayload;
-  readonly start?: Start;
+  readonly start?: {
+    readonly agentId: string;
+    readonly origin: Extract<RunOrigin, { readonly kind: "conversation" }>;
+    /** What the conversation, and everything it starts, may touch. */
+    readonly scope: Scope;
+  };
 }
 const refuse = (reason: Refused["reason"]) => new Refused({ reason });
 const notFound = () => new NotFound();
 const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 const encodePayload = Schema.encodeSync(Schema.fromJsonString(InputPayload));
+const encodeRunInput = Schema.encodeSync(Schema.toCodecJson(AgentRunInput));
+const chainOf = (userId: string): ReadonlyArray<Principal> => [{ kind: "user", id: userId }];
+
+/** What the runtime's refusal of a chat's command means for the chat. */
+const chatRefusal = (refused: ProgramRefused): Effect.Effect<never, Refused> => {
+  switch (refused.reason) {
+    case "unknown_program":
+    case "unavailable":
+      return Effect.fail(refuse("agent_unavailable"));
+    case "id_taken":
+      return Effect.fail(refuse("id_taken"));
+    case "not_running":
+      return Effect.fail(refuse("not_running"));
+    default:
+      return Effect.die(refused);
+  }
+};
+/**
+ * What the runtime's refusal of a chat's stop means: the chat ended meanwhile, or what it runs
+ * can't take the stop now, such as a chart over its limits or a newer T45's program.
+ */
+const stopRefusal = (refused: ProgramRefused) =>
+  Effect.fail(refuse(refused.reason === "not_running" ? "not_running" : "unavailable"));
 
 const PAGE_MESSAGES = 50;
 const PAGE_BYTES = 512 * 1024;
@@ -109,7 +142,6 @@ const cut = (value: unknown, key: string | undefined, cutAny: { cut: boolean }):
 };
 
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(SessionMessage.Assistant));
 const decodeWireMessage = Schema.decodeUnknownEffect(SessionMessage.Info);
 
 const readMessage = (
@@ -136,80 +168,89 @@ const encodeChatMessage = Schema.encodeSync(Schema.fromJsonString(ChatMessage));
 const readBytes = (message: ChatMessage) =>
   new TextEncoder().encode(encodeChatMessage(message)).byteLength;
 
-const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel) {
+const make = Effect.fnUntraced(function* (model?: AgentRuns.ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
-  const random = yield* SecureRandom.SecureRandom;
-  const transaction = transactionFor(sql);
+  const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
   const repository = yield* ChatRepository.ChatRepository;
   const disks = yield* ChatDisks;
-  const automations = yield* AutomationRepository;
   const changes = yield* ChatEvents.ChatEvents;
+  const runtime = yield* Runtime;
   const runner = yield* RunnerService;
   const agents = yield* AgentRepository.AgentRepository;
   const capabilities = yield* CapabilityRepository;
   const records = yield* CollectionRecordRepository;
+  const commandLog = yield* CommandLogRepository;
+  const requiresProject = (agent: Agent) =>
+    capabilities
+      .listForAgent(agent.id)
+      .pipe(
+        Effect.map((selected) =>
+          selected.some((capability) => capability.requiredContext?.includes("projectId")),
+        ),
+      );
   const projects = yield* ProjectRepository;
   const projectAccess = yield* makeProjectAccess;
+  const tickets = yield* TicketRepository;
+  const workflows = yield* WorkflowRepository;
   const attachments = yield* AttachmentRepository.AttachmentRepository;
   const origins = repository.origins;
   const publish = (chatId: ChatId, kind: "chat" | "sessions" | "inputs" | "posted" | "deleted") =>
     changes.publish({ kind, chatId });
   const scope = yield* Effect.scope;
-  const executions = yield* ChatExecutions.make(model);
-  /** Members see the input, and execution takes it, once the post commits. */
-  const announce = (chatId: ChatId, posted?: ChatExecutions.Posted) =>
-    sql.afterCommit(
-      publish(chatId, "posted").pipe(Effect.andThen(executions.deliver(chatId, posted))),
-    );
+  const runs = yield* AgentRuns.make(model);
   /** Refuses when the runner didn't answer. */
   const unavailable = (chatId: ChatId) => (error: unknown) =>
     Effect.logWarning("The runner refused a chat's request", { chatId, error }).pipe(
       Effect.andThen(refuse("unavailable")),
     );
 
+  /**
+   * A member's message is held by the chat and handed to the conversation's execution as an event,
+   * in one transaction; a new chat starts the execution first.
+   */
   const post = Effect.fnUntraced(function* (post: Post) {
-    const chat = yield* repository.getForUpdate(post.chatId);
-    const origin = post.start?.origin;
-    const automation =
-      origin?.kind === "automation" ? yield* automations.get(origin.trigger.automationId) : null;
+    const chat = yield* repository.get(post.chatId);
     const at = yield* nowIso;
     if (chat === null) {
       const start = post.start;
       if (start === undefined || (yield* repository.exists(post.chatId))) return yield* notFound();
       const agent = yield* agents.get(start.agentId);
-      if (
-        agent === null ||
-        (start.origin.kind === "conversation"
-          ? !canChatWith(agent, start.origin.ownerUserId)
-          : agent.status !== "active")
-      )
+      if (agent === null || !canChatWithMembers(agent) || !canUse(agent, start.origin.ownerUserId))
         return yield* refuse("agent_unavailable");
-      if (start.origin.kind === "conversation") {
-        const { projectId, ownerUserId, stepId } = start.origin;
-        if (projectId !== null) yield* projectAccess.load(ownerUserId, projectId);
-        if (stepId === null) {
-          const contexts = yield* capabilities.listRequiredContextsForAgents([agent.id]);
-          if (chatScope(contexts.get(agent.id)) !== (projectId === null ? "standalone" : "project"))
-            return yield* refuse("agent_unavailable");
-        }
-      }
-      yield* repository.insert({ id: post.chatId, ...start, at });
-      yield* origins.insert(
-        start.origin.kind === "automation" && automation?.requiresMembership
-          ? { ...start.origin, trigger: { ...start.origin.trigger, requiresMembership: true } }
-          : start.origin,
-      );
-    } else {
+      if (start.origin.projectId !== null) {
+        yield* projectAccess.load(start.origin.ownerUserId, start.origin.projectId);
+        // A step's conversation takes the agents working the step; the project's takes those
+        // with project tools.
+        if (start.origin.stepId === null && !(yield* requiresProject(agent)))
+          return yield* refuse("agent_unavailable");
+      } else if (yield* requiresProject(agent)) return yield* refuse("agent_unavailable");
+      yield* runtime
+        .start({
+          executionId: post.chatId,
+          programId: agent.id,
+          input: encodeRunInput({
+            title: null,
+            origin: start.origin,
+            message: null,
+            uploader: null,
+            resultSchema: null,
+            queue: null,
+          }),
+          starter: { chain: chainOf(post.member.userId), scope: start.scope },
+        })
+        // An agent's program has no host effects to refuse it.
+        .pipe(Effect.catchTags({ ProgramRefused: chatRefusal, EffectRefused: Effect.die }));
+    }
+    const payloadJson = encodePayload(post.input);
+    if (chat !== null) {
       const sent = yield* repository.input(post.chatId, post.inputId);
       if (sent !== null) {
-        if (encodePayload(sent.payload) !== encodePayload(post.input)) {
+        if (encodePayload(sent.payload) !== payloadJson) {
           return yield* refuse("input_conflict");
         }
         return;
       }
-      // The parent still reads this run's status and answer until it acknowledges the end.
-      if (chat.status !== "running" && (yield* repository.executions.hasPendingEnd(post.chatId)))
-        return yield* refuse("unavailable");
       // An archived agent takes no new message, in a chat it already has either; what it is
       // running finishes.
       if ((yield* agents.get(chat.agentId))?.status !== "active")
@@ -218,48 +259,60 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     const refusal = inputRefusal(post.input, PromptService.format(post.input).length);
     if (refusal !== null) return yield* refuse(refusal);
 
-    yield* attachments.bindToChat(post.chatId, post.input.attachments, post.from);
+    yield* attachments.bindToChat(post.chatId, post.input.attachments, post.member.userId);
     yield* repository.addInput(post.chatId, { inputId: post.inputId, payload: post.input, at });
-    const isNew = yield* repository.executions.enqueue(post.chatId, at, automation?.runQueue);
-    if ((chat?.title ?? post.start?.title ?? null) === null) {
+    if ((chat?.title ?? null) === null) {
       const plainText = replaceComposerContextReferences(post.input.text, () => "");
       yield* repository.setTitleIfUntitled(
         post.chatId,
         titleFromText(plainText, post.input.attachments),
       );
     }
-    yield* announce(
-      post.chatId,
-      isNew ? undefined : { inputId: post.inputId, payload: post.input },
-    );
+    yield* runtime
+      .send({
+        executionId: post.chatId,
+        event: { type: MESSAGE, payload: { inputId: post.inputId } },
+        sender: chainOf(post.member.userId),
+        commandId: `${post.chatId}:${post.inputId}`,
+      })
+      .pipe(Effect.catchTags({ ProgramRefused: chatRefusal, EffectRefused: Effect.die }));
+    yield* sql.afterCommit(publish(post.chatId, "posted"));
   }, transaction);
 
-  /** The text of the last answer in a chat's main conversation. */
-  const finalAnswer = Effect.fnUntraced(function* (chatId: ChatId) {
-    const root = (yield* repository.sessions(chatId)).find(
-      (session) => session.parentSessionId === null,
-    );
-    if (root === undefined) return null;
-    const { rows } = yield* repository.page(chatId, root.sessionId, null, 20);
-    for (const row of rows) {
-      const message = decodeAnswer(row.json);
-      if (Option.isNone(message)) continue;
-      const answer = message.value.content
-        .flatMap((part) => (part.type === "text" && part.text ? [part.text] : []))
-        .join("\n\n")
-        .trim();
-      if (answer) return answer;
+  /**
+   * A member stops their conversation's turn, and the runs its agent started and still waits for;
+   * the conversation goes on with its next message.
+   */
+  const requestStop = Effect.fnUntraced(function* (chatId: ChatId, member: Member) {
+    if ((yield* repository.get(chatId))?.status !== "running") return;
+    yield* runtime
+      .send({
+        executionId: chatId,
+        event: { type: INTERRUPT, payload: null },
+        sender: chainOf(member.userId),
+      })
+      .pipe(Effect.catchTags({ ProgramRefused: stopRefusal, EffectRefused: Effect.die }));
+    for (const child of yield* runtime.runningChildrenOf(chatId)) {
+      // The member controls their conversation; what it started stops with its own authority.
+      const execution = yield* runtime.read(child);
+      if (execution !== null)
+        yield* runtime
+          .stop({ executionId: child, actor: execution.grant.chain })
+          .pipe(Effect.catchTags({ ProgramRefused: stopRefusal, EffectRefused: Effect.die }));
     }
-    return null;
-  });
+  }, transaction);
 
-  /** Stops what runs for a deleted chat, then removes its files, disk and copy. */
+  /**
+   * Removes a deleted chat's files, disk and copy, and its conversation's executions, which its
+   * delete stopped. The runs its agent started, stopped with it, stay as trees of their own.
+   */
   const cleanup = (chatId: ChatId) =>
     Effect.gen(function* () {
-      yield* executions.awaitStop(chatId);
       yield* attachments.release(chatId);
-      yield* disks.remove(chatId);
+      const diskId = yield* repository.diskId(chatId);
+      if (diskId !== null) yield* disks.remove(diskId);
       yield* repository.finishDelete(chatId);
+      yield* runtime.forget(chatId);
     }).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
@@ -273,27 +326,83 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
   const liveChat = (chatId: ChatId) =>
     repository.get(chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
-  const owns = (
-    member: Pick<Member, "userId">,
-    origin: ChatOrigin | null,
-  ): origin is Extract<ChatOrigin, { kind: "conversation" }> =>
-    origin?.kind === "conversation" && origin.ownerUserId === member.userId;
+  /**
+   * The conversations among `held` that their owner `userId` still reads: one held in a project
+   * while they are a member of one of its steps, and one held on a ticket step while they work on or
+   * consult it, as `canWorkOnOrConsultStep` decides. Each shows that work; unlike a run on a step,
+   * it stays readable once the ticket moves on, as its owner may still send to it.
+   */
+  const filterReadable = <
+    Held extends { readonly projectId: string | null; readonly stepId: string | null },
+  >(
+    userId: string,
+    held: ReadonlyArray<Held>,
+  ) =>
+    Effect.gen(function* () {
+      const [memberships, onSteps] = yield* Effect.all(
+        [
+          projects.members.listForUser(userId),
+          tickets.listLightByStepIds(
+            held.flatMap(({ stepId }) => (stepId === null ? [] : [stepId])),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+      return yield* Effect.filter(held, ({ projectId, stepId }) =>
+        Effect.gen(function* () {
+          if (projectId === null) return true;
+          const memberOf = new Set(
+            memberships.flatMap((each) => (each.projectId === projectId ? [each.stepId] : [])),
+          );
+          if (stepId === null) return memberOf.size > 0;
+          const ticket = onSteps.find((each) => stepInTicket(each, stepId) !== null);
+          const step = ticket === undefined ? null : stepInTicket(ticket, stepId);
+          if (ticket === undefined || step === null) return false;
+          const [project, version] = yield* Effect.all([
+            projects.get(ticket.projectId),
+            workflows.versions.get(ticket.workflowVersionId),
+          ]);
+          return (
+            project !== null &&
+            version !== null &&
+            canWorkOnOrConsultStep(memberOf, project, version, ticket, step)
+          );
+        }),
+      );
+    });
+  /**
+   * `member`'s own conversation while they still read it, else null: whatever they do with it,
+   * from posting to it to downloading its files, follows reading it.
+   */
   const access = (member: Pick<Member, "userId">, chatId: ChatId) =>
     Effect.gen(function* () {
-      return owns(member, yield* origins.get(chatId)) ? yield* repository.get(chatId) : null;
+      const origin = yield* origins.get(chatId);
+      if (origin?.kind !== "conversation" || origin.ownerUserId !== member.userId) return null;
+      const [readable] = yield* filterReadable(member.userId, [origin]);
+      return readable === undefined ? null : yield* repository.get(chatId);
     });
   const memberChat = (member: Member, chatId: ChatId) =>
     access(member, chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
+  // Through the runtime too, a conversation reaches its owner as `access` decides, and so does
+  // everything it started.
+  yield* runtime.registerAccess("agent", {
+    ...runtime.defaultAccess,
+    mayInitiatorReach: (root) =>
+      Effect.gen(function* () {
+        const chatId = ChatId.make(root.id);
+        if ((yield* origins.get(chatId))?.kind !== "conversation") return true;
+        return (yield* access({ userId: initiatorOf(root.grant).id }, chatId)) !== null;
+      }),
+  });
   /**
-   * A chat someone reads: their own, an automation's run on a step they see, or, for an admin, a
-   * run off any step. The run shows its agent's setup, so it reads only to those who can use that
-   * agent, as running it does.
+   * A chat someone reads: their own conversation, while they still read it; an automation's run
+   * on a step they see, or, for an admin, a run off any step. The run shows its agent's setup, so
+   * it reads only to those who can use that agent, as running it does.
    */
   const readableChat = (member: Member, chatId: ChatId) =>
     Effect.gen(function* () {
       const origin = yield* origins.get(chatId);
-      if (origin?.kind !== "automation")
-        return owns(member, origin) ? yield* liveChat(chatId) : yield* notFound();
+      if (origin?.kind !== "automation") return yield* memberChat(member, chatId);
       const chat = yield* liveChat(chatId);
       const agent = yield* agents.get(chat.agentId);
       const { trigger } = origin;
@@ -354,27 +463,18 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
           inputId: row.inputId,
           text: row.payload.text,
           attachments: row.payload.attachments,
+          state: row.state,
           createdAt: row.createdAt,
         })),
       ),
     );
 
-  /** A question is answerable only in the VM which asked it. A stopped or lost VM has
-   * no endpoint for that form, even when a client still has it open. */
-  const liveQuestion = Effect.fnUntraced(function* (
-    input: Payload<"chats.dismiss">,
-    member: Member,
-  ) {
-    const origin = yield* origins.get(input.chatId);
-    if (!owns(member, origin)) return yield* notFound();
-    const chat = yield* liveChat(input.chatId);
-    if (origin.projectId !== null) yield* projectAccess.load(member.userId, origin.projectId);
-    const asked = (yield* repository.questions(chat.id)).find(
-      (question) => question.sessionId === input.sessionId && question.form.id === input.formId,
-    );
-    if (asked === undefined) return yield* refuse("question_gone");
-    return { chat, asked };
-  });
+  const questionsOf = (chatId: ChatId) =>
+    repository
+      .questions(chatId)
+      .pipe(
+        Effect.map((rows) => rows.map(({ sessionId, form }): Question => ({ sessionId, form }))),
+      );
 
   const pageOf = (chatId: ChatId, sessionId: string, beforeOrdinal: number | null) =>
     Effect.gen(function* () {
@@ -394,32 +494,34 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       };
     });
 
-  const remove = Effect.fnUntraced(function* (chatId: ChatId) {
-    yield* executions.requestStop(chatId);
+  /** The conversation ends with its chat: what runs for it stops in the same transaction. */
+  const remove = Effect.fnUntraced(function* (chatId: ChatId, member: Member) {
+    // Stopped while its owner still reads it: a deleted chat reads to no one.
+    yield* runtime
+      .stop({ executionId: chatId, actor: chainOf(member.userId) })
+      .pipe(Effect.catchTags({ ProgramRefused: stopRefusal, EffectRefused: Effect.die }));
     yield* repository.markDeleted(chatId, yield* nowIso);
     yield* sql.afterCommit(
       publish(chatId, "deleted").pipe(Effect.andThen(cleanup(chatId).pipe(Effect.forkIn(scope)))),
     );
   }, transaction);
 
-  // A result or report must commit before the parent observes the end of this run.
-  const requireRunning = Effect.fnUntraced(function* (chatId: ChatId) {
-    if ((yield* repository.getForUpdate(chatId))?.status !== "running")
-      return yield* refuse("not_running");
-  });
-
   return {
-    report: Effect.fnUntraced(function* (chatId: ChatId, message: string) {
+    /** Adds a running chat's progress report; the command log names the run, never the text. */
+    report: Effect.fnUntraced(function* (chatId: ChatId, agentId: string, message: string) {
       const saved = yield* repository.appendReport(chatId, { message, at: yield* DateTime.now });
       if (!saved) return yield* refuse("not_running");
+      yield* commandLog.append({ command: "chats.report", actorId: agentId, details: {} });
       yield* sql.afterCommit(publish(chatId, "chat"));
     }, transaction),
     /** Saves a running chat's report of its run, replacing the one it wrote before. */
     writeRunReport: Effect.fnUntraced(function* (
       chatId: ChatId,
-      { content, translations }: Payload<"chats.writeRunReport">,
+      agentId: string,
+      { content, translations }: typeof WriteRunReport.payloadSchema.Type,
     ) {
-      yield* requireRunning(chatId);
+      if ((yield* repository.get(chatId))?.status !== "running")
+        return yield* refuse("not_running");
       const now = yield* DateTime.now;
       yield* records.save({
         collectionId: RUN_REPORTS.collectionId,
@@ -433,53 +535,31 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         createdAt: now,
         updatedAt: now,
       });
+      yield* commandLog.append({
+        command: "chats.writeRunReport",
+        actorId: agentId,
+        details: { collectionId: RUN_REPORTS.collectionId, recordKey: chatId },
+      });
       yield* sql.afterCommit(publish(chatId, "chat"));
     }, transaction),
-    returnRunResult: Effect.fnUntraced(function* (
+    /** Saves the result a run returned, replacing the one it returned before. */
+    saveRunResult: Effect.fnUntraced(function* (
       chatId: ChatId,
-      { result }: Payload<"chats.returnRunResult">,
-    ) {
-      yield* requireRunning(chatId);
-      const origin = yield* origins.get(chatId);
-      const automation =
-        origin?.kind === "automation" ? yield* automations.get(origin.trigger.automationId) : null;
-      if (automation?.resultSchema === undefined) return yield* new ResultRefused({});
-      const checked = checkResult(automation.resultSchema, result);
-      if (Result.isFailure(checked)) return yield* new ResultRefused({ mismatch: checked.failure });
-      yield* origins.saveResult(chatId, result);
-    }, transaction),
-    startAutomation: Effect.fnUntraced(function* (
-      trigger: Trigger,
       agentId: string,
-      {
-        title,
-        input,
-        uploader = null,
-      }: {
-        readonly title: string;
-        readonly input: InputPayload;
-        readonly uploader?: string | null;
-      },
+      result: Schema.Json,
     ) {
-      const chatId = ChatId.make(yield* random.uuidV4());
-      yield* post({
-        chatId,
-        inputId: InputId.make(yield* random.uuidV4()),
-        from: uploader,
-        input,
-        start: { agentId, title, origin: { kind: "automation", chatId, trigger } },
-      });
-      return chatId;
-    }),
-    requestStop: executions.requestStop,
-    finalAnswer,
-    onEnd: executions.onEnd,
+      yield* origins.saveResult(chatId, result);
+      yield* commandLog.append({ command: "chats.returnRunResult", actorId: agentId, details: {} });
+    }, transaction),
+    /** The run or conversation a tool token authenticates, while the claim that issued it holds. */
     authenticateAgent: Effect.fnUntraced(function* (token: string) {
-      const chatId = yield* executions.chatForToken(token);
-      if (chatId === null) return yield* notFound();
-      const chat = yield* repository.get(chatId);
-      if (chat?.status !== "running") return yield* notFound();
-      return { chatId, agentId: chat.agentId };
+      const leaf = yield* runtime.leafOfToken(token);
+      if (leaf === null || leaf.version.implementation.kind !== "agent") return yield* notFound();
+      return {
+        chatId: ChatId.make(leaf.executionId),
+        agentId: leaf.version.programId,
+        grant: leaf.grant,
+      };
     }),
     listTargets: (member: Member) =>
       Effect.gen(function* () {
@@ -487,18 +567,38 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
           [agents.listSummaries, projectAccess.list(member.userId)],
           { concurrency: "unbounded" },
         );
-        const available = allAgents.filter((agent) => canChatWith(agent, member.userId));
-        const contexts = yield* capabilities.listRequiredContextsForAgents(
+        const available = allAgents.filter(
+          (agent) => canChatWithMembers(agent) && canUse(agent, member.userId),
+        );
+        const contextsByAgent = yield* capabilities.listRequiredContextsForAgents(
           available.map((agent) => agent.id),
         );
-        const { standalone = [], project: assistants = [] } = Object.groupBy(available, (agent) =>
-          chatScope(contexts.get(agent.id)),
-        );
-        const plain = standalone.map((agent) => ({
-          agentId: agent.id,
-          name: agent.name,
-          projectId: null,
-        }));
+        const scoped = available.map((agent) => {
+          const selected = contextsByAgent.get(agent.id) ?? [];
+          return {
+            agent,
+            requiresProject: selected.some((requiredContext) =>
+              requiredContext.includes("projectId"),
+            ),
+            selected,
+          };
+        });
+        // An agent whose every tool works a step is chatted with on its steps only.
+        const plain = scoped
+          .filter(
+            (entry) =>
+              !entry.requiresProject &&
+              (entry.selected.length === 0 ||
+                !entry.selected.every((requiredContext) => requiredContext.includes("stepId"))),
+          )
+          .map(({ agent }) => ({
+            agentId: agent.id,
+            name: agent.name,
+            projectId: null,
+          }));
+        const assistants = scoped
+          .filter((entry) => entry.requiresProject)
+          .map((entry) => entry.agent);
         if (assistants.length === 0) return plain;
         const bound = memberProjects.flatMap((project) =>
           assistants.map((agent) => ({
@@ -511,9 +611,43 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       }),
     access,
     subscribe: (member: Member) =>
-      changes
-        .watchList(repository.list(member).pipe(Effect.map((chats) => ({ chats }))))
-        .pipe(Stream.changesWith(Schema.toEquivalence(ChatList))),
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const listed = yield* changes.subscribe(
+            (change) =>
+              change.kind === "chat" || change.kind === "posted" || change.kind === "deleted",
+          );
+          // Each list shows only the conversations their owner still reads, and a change to a
+          // project holding one of them, such as its owner leaving a step, sends it again. Each such
+          // project is watched from the first list that holds it, and its watch starts by sending
+          // the list again, so a change made before the watch began is never missed.
+          const watched = new Set<string>();
+          const toWatch = yield* Queue.unbounded<string>();
+          const load = Effect.gen(function* () {
+            const chats = yield* repository.list(member);
+            for (const { projectId } of chats)
+              if (projectId !== null && !watched.has(projectId)) {
+                watched.add(projectId);
+                Queue.offerUnsafe(toWatch, projectId);
+              }
+            const readable = yield* filterReadable(member.userId, chats);
+            return { chats: readable.map((chat) => Struct.omit(chat, ["stepId"])) };
+          });
+          const projectChanged = Stream.fromQueue(toWatch).pipe(
+            Stream.flatMap(
+              (projectId) => tickets.watch({ id: projectId, projectId }, Effect.void),
+              { concurrency: "unbounded" },
+            ),
+          );
+          return Stream.concat(
+            Stream.fromEffect(load),
+            Stream.merge(listed, projectChanged).pipe(
+              Stream.groupedWithin(1_000, "1 second"),
+              Stream.mapEffect(() => load),
+            ),
+          ).pipe(Stream.changesWith(Schema.toEquivalence(ChatList)));
+        }),
+      ),
 
     open: (input: Payload<"chats.watch">, member: Member) =>
       Stream.unwrap(
@@ -526,19 +660,20 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
                 ? change.sessionId === requested
                 : change.kind !== "delta" || change.event.sessionId === requested),
           );
-          const { chatId } = input;
+          const chat = yield* readableChat(member, input.chatId);
+          const origin = yield* origins.get(chat.id);
+          const sessionId = yield* sessionOf(chat, requested);
           const snapshotOf = Effect.gen(function* () {
-            const now = yield* readableChat(member, chatId);
-            const sessionId = yield* sessionOf(now, requested);
-            const first = yield* pageOf(chatId, sessionId, null);
+            const now = yield* readableChat(member, chat.id);
+            const first = yield* pageOf(chat.id, sessionId, null);
             return {
               _tag: "snapshot",
               chat: yield* openChatOf(now),
               sessions: yield* sessionsOf(now),
               messages: first.messages,
               hasEarlier: first.hasEarlier,
-              inputs: yield* inputsOf(chatId),
-              questions: yield* repository.questions(chatId),
+              inputs: yield* inputsOf(chat.id),
+              questions: yield* questionsOf(chat.id),
             } satisfies ChatEvent;
           });
           const eventsOf = (
@@ -550,19 +685,19 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
               case "deleted":
                 return Effect.fail(notFound());
               case "chat":
-                return liveChat(chatId).pipe(
-                  Effect.flatMap(openChatOf),
+                return liveChat(chat.id).pipe(
+                  Effect.flatMap((chat) => openChatOf(chat)),
                   Effect.map((now) => [{ _tag: "chat", chat: now }]),
                 );
               case "sessions":
-                return liveChat(chatId).pipe(
+                return liveChat(chat.id).pipe(
                   Effect.flatMap(sessionsOf),
                   Effect.map((sessions) => [{ _tag: "sessions", sessions }]),
                 );
               case "messages":
-                return repository.messages(chatId, requested, change.messageIds).pipe(
+                return repository.messages(chat.id, sessionId, change.messageIds).pipe(
                   Effect.flatMap((rows) =>
-                    Effect.forEach(rows, (row) => readMessage(requested, row)),
+                    Effect.forEach(rows, (row) => readMessage(sessionId, row)),
                   ),
                   Effect.map((messages) =>
                     messages.length === 0 ? [] : [{ _tag: "messages", messages }],
@@ -571,11 +706,11 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
               case "delta":
                 return Effect.succeed([change.event]);
               case "inputs":
-                return inputsOf(chatId).pipe(Effect.map((inputs) => [{ _tag: "inputs", inputs }]));
+                return inputsOf(chat.id).pipe(Effect.map((inputs) => [{ _tag: "inputs", inputs }]));
               case "posted":
                 return Effect.all([
-                  inputsOf(chatId),
-                  liveChat(chatId).pipe(Effect.flatMap(openChatOf)),
+                  inputsOf(chat.id),
+                  liveChat(chat.id).pipe(Effect.flatMap((chat) => openChatOf(chat))),
                 ]).pipe(
                   Effect.map(([inputs, now]) => [
                     { _tag: "inputs", inputs },
@@ -583,15 +718,35 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
                   ]),
                 );
               case "questions":
-                return repository
-                  .questions(chatId)
-                  .pipe(Effect.map((questions) => [{ _tag: "questions", questions }]));
+                return questionsOf(chat.id).pipe(
+                  Effect.map((questions) => [{ _tag: "questions", questions }]),
+                );
             }
           };
-          return Stream.concat(
+          // What the chat's readability follows: its run's ticket, or the project whose step members
+          // decide who reads its conversation. A change there, such as someone leaving a step,
+          // checks again, and the stream ends once the viewer no longer reads the chat.
+          const followed =
+            origin?.kind === "conversation"
+              ? origin.projectId === null
+                ? null
+                : { id: origin.projectId, projectId: origin.projectId }
+              : origin?.kind === "automation" && origin.trigger.type === "step"
+                ? yield* tickets.get(origin.trigger.ticketId)
+                : null;
+          const events = Stream.concat(
             Stream.fromEffect(snapshotOf),
             changed.pipe(Stream.mapEffect(eventsOf), Stream.flattenIterable),
           );
+          // The check runs beside the events rather than merged with them, so each event is still
+          // read only when the viewer pulls it, and one who fell behind gets a fresh snapshot.
+          return followed === null
+            ? events
+            : events.pipe(
+                Stream.interruptWhen(
+                  Stream.runDrain(tickets.watch(followed, readableChat(member, chat.id))),
+                ),
+              );
         }),
       ),
 
@@ -625,7 +780,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       );
       if (viewerAccess === null) return yield* notFound();
       const assistants = allAgents.filter(
-        (agent) => canChatWith(agent, member.userId) && viewerAccess.canActiveAgentSee(agent.id),
+        (agent) =>
+          canChatWithMembers(agent) &&
+          canUse(agent, member.userId) &&
+          viewerAccess.canActiveAgentSee(agent.id),
       );
       return {
         assistants: assistants.map((agent) => ({ agentId: agent.id, name: agent.name })),
@@ -636,13 +794,15 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     send: Effect.fnUntraced(function* (input: Payload<"chats.send">, member: Member) {
       const origin = yield* origins.get(input.chatId);
       if (origin !== null) {
-        if (!owns(member, origin)) return yield* notFound();
-        const existing = yield* liveChat(input.chatId);
-        if (origin.projectId !== null) yield* projectAccess.load(member.userId, origin.projectId);
+        const existing = yield* memberChat(member, input.chatId);
+        if (origin.kind === "conversation" && origin.projectId !== null)
+          yield* projectAccess.load(member.userId, origin.projectId);
         if (
           (input.agentId !== undefined && existing.agentId !== input.agentId) ||
-          (input.projectId !== undefined && origin.projectId !== input.projectId) ||
-          (input.step !== undefined && origin.stepId !== input.step.stepId)
+          (input.projectId !== undefined &&
+            (origin.kind !== "conversation" || origin.projectId !== input.projectId)) ||
+          (input.step !== undefined &&
+            (origin.kind !== "conversation" || origin.stepId !== input.step.stepId))
         )
           return yield* refuse("id_taken");
       }
@@ -667,23 +827,27 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         text: input.text,
         attachments: input.attachments,
       };
+      const projectId = stepProjectId ?? input.projectId ?? null;
+      const step = stepProjectId === null ? undefined : input.step;
       yield* post({
         chatId: input.chatId,
         inputId: input.inputId,
-        from: member.userId,
+        member,
         input: payload,
         ...(origin === null && input.agentId !== undefined
           ? {
               start: {
                 agentId: input.agentId,
-                title: null,
                 origin: {
                   kind: "conversation" as const,
-                  chatId: input.chatId,
                   ownerUserId: member.userId,
-                  ...(member.programIds?.length ? { programIds: member.programIds } : {}),
-                  projectId: stepProjectId ?? input.projectId ?? null,
-                  stepId: stepProjectId === null ? null : (input.step?.stepId ?? null),
+                  projectId,
+                  stepId: step?.stepId ?? null,
+                },
+                // A step's conversation works on the step: so does what its agent starts.
+                scope: {
+                  ...(projectId === null ? {} : { projectId }),
+                  ...(step === undefined ? {} : { ticketId: step.ticketId, stepId: step.stepId }),
                 },
               },
             }
@@ -691,27 +855,52 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       });
     }, transaction),
 
+    /**
+     * Withdraws an input no turn holds. Withdrawing and a turn taking it are one statement each on
+     * its row, so a taken input is never withdrawn, and a withdrawn one never reaches the runner.
+     */
     cancel: (input: Payload<"chats.cancel">, member: Member) =>
       Effect.gen(function* () {
         const chat = yield* memberChat(member, input.chatId);
+        if (yield* repository.withdrawInput(chat.id, input.inputId))
+          return yield* publish(chat.id, "inputs");
         if ((yield* repository.input(chat.id, input.inputId)) === null) return yield* notFound();
-        const pending = yield* repository.pendingInputs(chat.id);
-        if (!pending.some((each) => each.inputId === input.inputId)) {
-          return yield* refuse("already_taken");
-        }
-        yield* runner
-          .cancel({
-            rootId: rootSessionId(chat.id),
-            messageId: inputMessageId(chat.id, input.inputId),
-          })
-          .pipe(Effect.catchTags({ RpcClientError: unavailable(chat.id) }));
-        yield* repository.deleteInput(chat.id, input.inputId);
-        yield* publish(chat.id, "inputs");
+        return yield* refuse("already_taken");
       }),
+
+    /** Queues an input its turn left interrupted again, for the conversation's next turn. */
+    resend: Effect.fnUntraced(function* (input: Payload<"chats.resend">, member: Member) {
+      const chat = yield* memberChat(member, input.chatId);
+      const origin = yield* origins.get(chat.id);
+      if (origin?.kind === "conversation" && origin.projectId !== null)
+        yield* projectAccess.load(member.userId, origin.projectId);
+      // As with a new message: an archived agent takes none.
+      if ((yield* agents.get(chat.agentId))?.status !== "active")
+        return yield* refuse("agent_unavailable");
+      if (!(yield* repository.requeueInput(chat.id, input.inputId))) {
+        if ((yield* repository.input(chat.id, input.inputId)) === null) return yield* notFound();
+        return yield* refuse("already_taken");
+      }
+      yield* runtime
+        .send({
+          executionId: chat.id,
+          event: { type: MESSAGE, payload: { inputId: input.inputId } },
+          sender: chainOf(member.userId),
+        })
+        .pipe(Effect.catchTags({ ProgramRefused: chatRefusal, EffectRefused: Effect.die }));
+      yield* sql.afterCommit(publish(chat.id, "posted"));
+    }, transaction),
 
     answer: (input: Payload<"chats.answer">, member: Member) =>
       Effect.gen(function* () {
-        const { chat, asked } = yield* liveQuestion(input, member);
+        const chat = yield* memberChat(member, input.chatId);
+        const origin = yield* origins.get(chat.id);
+        if (origin?.kind === "conversation" && origin.projectId !== null)
+          yield* projectAccess.load(member.userId, origin.projectId);
+        const asked = (yield* repository.questions(chat.id)).find(
+          (question) => question.sessionId === input.sessionId && question.form.id === input.formId,
+        );
+        if (asked === undefined) return yield* refuse("question_gone");
         const files = Object.entries(input.attachments).filter(([, list]) => list.length > 0);
         for (const [key] of files) {
           const field = asked.form.fields.find((each) => each.key === key);
@@ -733,13 +922,16 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
           answers: input.answers,
           attachmentsByField: Object.fromEntries(files),
         });
+        const executionId = yield* repository.runnerExecutionId(chat.id);
+        if (executionId === null) return yield* refuse("question_gone");
         yield* runner
           .answer({
             rootId: rootSessionId(chat.id),
+            executionId,
             sessionId: input.sessionId,
             formId: input.formId,
             answer,
-            files: yield* executions.filesOf(sent.map((file) => file.id)),
+            files: yield* runs.filesOf(sent.map((file) => file.id)),
           })
           .pipe(
             Effect.catchTags({
@@ -752,10 +944,13 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
     dismiss: (input: Payload<"chats.dismiss">, member: Member) =>
       Effect.gen(function* () {
-        const { chat } = yield* liveQuestion(input, member);
+        const chat = yield* memberChat(member, input.chatId);
+        const executionId = yield* repository.runnerExecutionId(chat.id);
+        if (executionId === null) return yield* refuse("question_gone");
         yield* runner
           .dismiss({
             rootId: rootSessionId(chat.id),
+            executionId,
             sessionId: input.sessionId,
             formId: input.formId,
           })
@@ -770,7 +965,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     stop: (input: Payload<"chats.stop">, member: Member) =>
       Effect.gen(function* () {
         const chat = yield* memberChat(member, input.chatId);
-        yield* executions.requestStop(chat.id);
+        yield* requestStop(chat.id, member);
       }),
 
     rename: (input: Payload<"chats.rename">, member: Member) =>
@@ -783,7 +978,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
 
     delete: Effect.fnUntraced(function* (input: Payload<"chats.delete">, member: Member) {
       const chat = yield* memberChat(member, input.chatId);
-      yield* remove(chat.id);
+      yield* remove(chat.id, member);
     }, transaction),
   };
 });
@@ -796,11 +991,11 @@ export class ChatService extends Context.Service<
     return layer;
   }
 
-  static forModel(model: ChatExecutions.ExecutionModel) {
+  static forModel(model: AgentRuns.ExecutionModel) {
     return makeLayer(model);
   }
 }
-const makeLayer = (model?: ChatExecutions.ExecutionModel) =>
+const makeLayer = (model?: AgentRuns.ExecutionModel) =>
   Layer.effect(ChatService, make(model)).pipe(Layer.provideMerge(ChatEvents.layer));
 
 const layer = makeLayer();

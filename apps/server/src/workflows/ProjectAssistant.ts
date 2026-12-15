@@ -6,31 +6,29 @@ import {
 } from "@t45/contracts/models/Workflow";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
-import { memberIds } from "../auth/Authority.ts";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import { ProjectRepository } from "./ProjectRepository.ts";
 import { SUPPORT_BOARD } from "./SupportBoard.ts";
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
 
-// New inputs and tool calls need current access; the owner retains their conversation history.
+// New inputs and tool calls need current access, as reading a conversation held in a project does.
 export const makeAccess = Effect.gen(function* () {
   const activeActor = yield* makeActiveActor;
   const projects = yield* ProjectRepository;
   const tickets = yield* TicketRepository;
   const workflows = yield* WorkflowRepository;
-
-  const memberships = (actorId: string, projectId?: string) =>
-    Effect.flatMap(memberIds(actorId), (ids) => projects.members.shared(ids, projectId));
-  const memberSteps = (projectId: string, actorId: string) =>
-    Effect.map(memberships(actorId, projectId), (rows) => rows.map((row) => row.stepId));
   /**
    * Finds a project for one of its people: an active member of a step of its workflow. `steps`
    * holds those steps' definition ids.
    */
   const load = Effect.fnUntraced(function* (actorId: string, projectId: string) {
     const [actor, project, stepIds] = yield* Effect.all(
-      [activeActor(actorId), projects.get(projectId), memberSteps(projectId, actorId)],
+      [
+        activeActor(actorId),
+        projects.get(projectId),
+        projects.members.stepIdsOf(projectId, actorId),
+      ],
       { concurrency: "unbounded" },
     );
     if (
@@ -46,10 +44,11 @@ export const makeAccess = Effect.gen(function* () {
   });
   /** The projects whose board `actorId` opens: unarchived, adopted, with a step they work on. */
   const list = Effect.fnUntraced(function* (actorId: string) {
-    const [steps, allProjects] = yield* Effect.all([memberships(actorId), projects.list], {
-      concurrency: "unbounded",
-    });
-    const memberOf = new Set(steps.map((member) => member.projectId));
+    const [memberships, allProjects] = yield* Effect.all(
+      [projects.members.listForUser(actorId), projects.list],
+      { concurrency: "unbounded" },
+    );
+    const memberOf = new Set(memberships.map((member) => member.projectId));
     return allProjects.filter(
       (project) =>
         !project.isArchived && project.workflowVersionId !== null && memberOf.has(project.id),
@@ -74,7 +73,7 @@ export const makeAccess = Effect.gen(function* () {
         workflows.versions.get(ticket.workflowVersionId),
         projects.get(ticket.projectId),
         actor !== null
-          ? memberSteps(ticket.projectId, actorId)
+          ? projects.members.stepIdsOf(ticket.projectId, actorId)
           : Effect.succeed([] as ReadonlyArray<string>),
       ],
       { concurrency: "unbounded" },
@@ -106,19 +105,42 @@ export const makeAccess = Effect.gen(function* () {
       { concurrency: "unbounded" },
     );
     if (version === null || project === null) return null;
-    const stepsByUser = Map.groupBy(allMembers, (row) => row.userId);
-    const canSee = (viewerId?: string) => {
-      const steps = new Set(viewerId ? stepsByUser.get(viewerId)?.map((row) => row.stepId) : []);
-      if (viewerId && ticket.projectId === SUPPORT_BOARD.projectId) steps.add(SUPPORT_BOARD.stepId);
-      const access = ticketAccess(steps, version, ticket);
+    const stepsByUser = new Map<string, Set<string>>();
+    for (const row of allMembers) {
+      let set = stepsByUser.get(row.userId);
+      if (set === undefined) {
+        set = new Set();
+        stepsByUser.set(row.userId, set);
+      }
+      set.add(row.stepId);
+    }
+    const isSupportBoard = ticket.projectId === SUPPORT_BOARD.projectId;
+    const canActiveViewerSee = (viewerId: string) => {
+      const held = stepsByUser.get(viewerId);
+      const memberSteps = isSupportBoard
+        ? new Set([...(held ?? []), SUPPORT_BOARD.stepId])
+        : (held ?? new Set<string>());
+      const access = ticketAccess(memberSteps, version, ticket);
       return (
         canSeeStep(access, ticket, step) ||
         canReadStepHistory(access, project, version, ticket, step)
       );
     };
-    return canSee(member?.id) ? { canActiveAgentSee: canSee } : null;
+    const memberSees =
+      member !== null
+        ? canActiveViewerSee(memberId)
+        : canSeeStep(ticketAccess(new Set(), version, ticket), ticket, step) ||
+          canReadStepHistory(
+            ticketAccess(new Set(), version, ticket),
+            project,
+            version,
+            ticket,
+            step,
+          );
+    if (!memberSees) return null;
+    return { canActiveAgentSee: canActiveViewerSee };
   });
   const seesStep = (actorId: string, ticketId: string, stepId: string) =>
     Effect.map(projectOfStep(actorId, ticketId, stepId), (projectId) => projectId !== null);
-  return { load, list, seesStep, projectOfStep, stepViewerAccess, memberSteps, memberships };
+  return { load, list, seesStep, projectOfStep, stepViewerAccess };
 });

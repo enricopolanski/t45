@@ -1,15 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { StringId } from "@t45/contracts/models/primitives";
-import * as Schema from "effect/Schema";
 
 import { ProgramsSettings } from "../components/settings/ProgramsSettings";
 
-const isExecutionId = Schema.is(StringId);
-
 export const Route = createFileRoute("/settings/automations/programs")({
-  validateSearch: ({ programId, executionId }: Record<string, unknown>) => ({
-    ...(typeof programId === "string" && programId.trim() ? { programId } : {}),
-    ...(isExecutionId(executionId) ? { executionId } : {}),
+  validateSearch: ({ programId, executionId, view }: Record<string, unknown>) => ({
+    ...(typeof programId === "string" && programId !== "" ? { programId } : {}),
+    ...(typeof executionId === "string" && executionId !== "" ? { executionId } : {}),
+    ...(view === "edit" ? { view: "edit" as const } : {}),
   }),
   component: ProgramsRoute,
 });

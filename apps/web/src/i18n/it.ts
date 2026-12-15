@@ -1,50 +1,6 @@
 import type { Message } from "./de";
 
 export const it = {
-  Programs: "Programmi",
-  "New program": "Nuovo programma",
-  "Edit the example or try it as written. It sends the input for review and returns the decision you send back.":
-    "Modifica l’esempio o provalo così com’è. Invia l’input per la revisione e restituisce la decisione che comunichi.",
-  Protocol: "Protocollo",
-  "Use JSON Schema to describe the input, events and output.":
-    "Descrivi l’input, gli eventi e l’output con JSON Schema.",
-  "Check the protocol before saving.": "Controlla il protocollo prima di salvare.",
-  "Create program": "Crea programma",
-  "Could not create program": "Impossibile creare il programma",
-  "Could not start program": "Impossibile avviare il programma",
-  "Input (JSON or text)": "Input (JSON o testo)",
-  Refresh: "Aggiorna",
-  "New run": "Nuova esecuzione",
-  Output: "Output",
-  "sent an event": "ha inviato un evento",
-  "Initial state": "Stato iniziale",
-  "Programs on entry": "Programmi all’ingresso",
-  "Until the ticket closes": "Fino alla chiusura del ticket",
-  "While in this state": "Solo in questo stato",
-  "Choose a program": "Scegli un programma",
-  "Slot name": "Nome dello slot",
-  "Attach program": "Collega programma",
-  "Resume previous work": "Riprendi il lavoro precedente",
-  "Program input (JSON or text)": "Input del programma (JSON o testo)",
-  Statechart: "Diagramma degli stati",
-  "Edit transitions": "Modifica transizioni",
-  "Use step order": "Usa ordine dei passaggi",
-  "From state": "Stato di partenza",
-  Destination: "Destinazione",
-  "Destination for {0}": "Destinazione per {0}",
-  "Event name": "Nome evento",
-  "Add transition": "Aggiungi transizione",
-  "Stay here": "Rimani qui",
-  "Chart definition": "Definizione del diagramma",
-  "Check the chart definition before saving.":
-    "Controlla la definizione del diagramma prima di salvare.",
-  "Event data (JSON or text)": "Dati evento (JSON o testo)",
-  "Edit the JSON to set guards, parallel regions, history and program calls. The first matching transition wins.":
-    "Modifica il JSON per definire condizioni, regioni parallele, cronologia e chiamate ai programmi. Si applica la prima transizione valida.",
-  "Steps run in order. Sub-steps run in parallel.":
-    "I passaggi si susseguono in ordine. I sottopassaggi procedono in parallelo.",
-  "The workflow controls transitions and automatic runs in every project.":
-    "Il flusso di lavoro controlla le transizioni e le esecuzioni automatiche in ogni progetto.",
   "Ad-hoc case": "Caso ad hoc",
   "Add a case to run this benchmark.": "Aggiungi un caso per eseguire questo benchmark.",
   "Add case": "Aggiungi caso",
@@ -117,6 +73,8 @@ export const it = {
   "Target agent or automation": "Agente o automazione da valutare",
   "Choose an agent or automation": "Scegli un agente o un'automazione",
   "This agent has no finished runs.": "Questo agente non ha esecuzioni terminate.",
+  "Runs on workflow steps you don't see are not listed.":
+    "Le esecuzioni sui passaggi del workflow che non vedi non sono elencate.",
   True: "Vero",
   "True or false": "Vero o falso",
   "Value type": "Tipo di valore",
@@ -298,6 +256,14 @@ export const it = {
   "{0} steps": "{0} passaggi",
   "{0} sub-step": "{0} sottopassaggio",
   "{0} sub-steps": "{0} sottopassaggi",
+  "{0} stays on its version: the adopted one no longer has a step it went through.":
+    "{0} mantiene la sua versione: in quella adottata manca un passaggio che ha già attraversato.",
+  "{0} stays on its version: in the adopted one, a step it went through comes after its current step.":
+    "{0} mantiene la sua versione: in quella adottata un passaggio che ha già attraversato viene dopo il suo passaggio attuale.",
+  "{0} stays on its version: in the adopted one, its step has sub-steps it never entered.":
+    "{0} mantiene la sua versione: in quella adottata il suo passaggio ha sottopassaggi che non ha mai iniziato.",
+  "{0} stays on its version: an event of its waits for someone to retry or discard it.":
+    "{0} mantiene la sua versione: un suo evento attende che qualcuno lo riprovi o lo scarti.",
   "{0} was not saved with this draft. Attach it again to send it.":
     "{0} non è stato salvato con questa bozza. Allegalo di nuovo per inviarlo.",
   "{0}, an agent": "{0}, agente",
@@ -357,8 +323,7 @@ export const it = {
   Agent: "Agente",
   "Agent instructions": "Istruzioni per l’agente",
   Agents: "Agenti",
-  "Require review permission to set this field":
-    "Richiedi il permesso di revisione per modificare il campo",
+  "Agents propose, members approve": "Gli agenti propongono, i membri approvano",
   "Agents read the description to decide when to use the skill.":
     "Gli agenti leggono la descrizione per decidere quando usare la skill.",
   "AI Team": "Team AI",
@@ -795,6 +760,9 @@ export const it = {
   "Move {0} left": "Sposta {0} a sinistra",
   "Move {0} right": "Sposta {0} a destra",
   "Move {0} up": "Sposta {0} verso l’alto",
+  Move: "Sposta",
+  "Move open tickets to this version": "Sposta i ticket aperti su questa versione",
+  "Moved: {0}": "Spostati: {0}",
   "Multiple choices": "Scelta multipla",
   "Multiple entries": "Più voci",
   "My work": "Il mio lavoro",
@@ -914,6 +882,8 @@ export const it = {
   "Open step": "Apri passaggio",
   "Open tickets": "Ticket aperti",
   "Open tickets assigned to {0}": "Ticket aperti assegnati a {0}",
+  "Open tickets on an older version: {0}. Each moves to the same steps in version {1}; one whose steps it changed stays on its own.":
+    "Ticket aperti su una versione precedente: {0}. Ognuno passa agli stessi passaggi nella versione {1}; quello i cui passaggi sono cambiati mantiene la sua.",
   "Open workflow": "Apri flusso",
   "Option {0}": "Opzione {0}",
   Optional: "Facoltativo",
@@ -1057,21 +1027,26 @@ export const it = {
   "Run again": "Esegui di nuovo",
   "Run automation": "Esegui automazione",
   "Run Automation": "Esegui automazione",
-  "Require separate memberships for this automation":
-    "Richiedi autorizzazioni separate per questa automazione",
-  "Add the automation alongside its agents to each step and collection it needs.":
-    "Aggiungi l’automazione insieme ai suoi agenti a ogni passaggio e raccolta di cui ha bisogno.",
-  "{0} (automation)": "{0} (automazione)",
-  "Authorized by {0}": "Autorizzata da {0}",
-  "Started by {0}": "Avviata da {0}",
-  "Automatic runs are paused. Save the automation to authorize them.":
-    "Le esecuzioni automatiche sono in pausa. Salva l’automazione per autorizzarle.",
-  "Saving authorizes these runs with your permissions and the agent's.":
-    "Salvando autorizzi queste esecuzioni con i tuoi permessi e quelli dell’agente.",
-  "Saving replaces the webhook URL. Update services that use it.":
-    "Il salvataggio sostituisce l’URL del webhook. Aggiorna i servizi che lo usano.",
-  "Runs on each request to its webhook URL": "Parte a ogni richiesta al suo URL webhook",
-  "Runs by itself next at {0}": "Parte da sola la prossima volta alle {0}",
+  "Runs for {0} on each request to its webhook URL":
+    "Parte per {0} a ogni richiesta al suo URL webhook",
+  "Runs for {0} by itself, next at {1}": "Parte da sola per {0}, la prossima volta alle {1}",
+  "Paused: it runs under no admin's name. Run it under your name to resume.":
+    "In pausa: non parte a nome di nessun amministratore. Eseguila a tuo nome per riprenderla.",
+  "Paused: it runs for {0}, who is no longer active. Run it under your name to resume.":
+    "In pausa: parte per {0}, il cui account non è più attivo. Eseguila a tuo nome per riprenderla.",
+  "Paused: it runs for {0}, who is no longer an admin. Run it under your name to resume.":
+    "In pausa: parte per {0}, che non ha più il ruolo di amministratore. Eseguila a tuo nome per riprenderla.",
+  "Paused: it runs for {0}, who can't use its agent. Run it under your name to resume.":
+    "In pausa: parte per {0}, che non può usare il suo agente. Eseguila a tuo nome per riprenderla.",
+  "Paused: its agent is archived. Choose another agent to resume.":
+    "In pausa: il suo agente è archiviato. Scegli un altro agente per riprenderla.",
+  "Run under my name": "Esegui a mio nome",
+  "Could not take over automation": "Impossibile prendere in carico l’automazione",
+  "An agent with Run automations can then start it from a run that acts only for organization admins who can use this automation's agent.":
+    "Un agente con «Run automations» può quindi avviarla da un'esecuzione che agisce solo per amministratori dell'organizzazione che possono usare l'agente di questa automazione.",
+  "It runs under your name now": "Ora parte a tuo nome",
+  "Its old webhook URL no longer works: copy the new one.":
+    "Il suo vecchio URL webhook non funziona più: copia quello nuovo.",
   "Webhook URL copied": "URL webhook copiato",
   "Copy webhook URL": "Copia URL webhook",
   "Run it every minute or more, or at a time on at least one day.":
@@ -1528,20 +1503,15 @@ export const it = {
   "{0} variants": "{0} varianti",
   "1 model": "1 modello",
   "{0} models": "{0} modelli",
-  "1 path": "1 percorso",
-  "{0} paths": "{0} percorsi",
   "1 problem": "1 problema",
   "{0} problems": "{0} problemi",
-  "A case ending here passes when the step is blocked with a comment containing this text.":
-    "Un caso che finisce qui è superato quando il passaggio è bloccato con un commento che contiene questo testo.",
-  "A resume arrow is a later attempt once someone acted on a stop; paths leave it out.":
-    "Una freccia di ripresa è un tentativo successivo, dopo che qualcuno ha agito su uno stop; i percorsi la escludono.",
+  "Whoever stops the step here leaves a comment containing this text.":
+    "Chi ferma il passaggio qui lascia un commento che contiene questo testo.",
+  "A resume arrow is a later attempt once someone acted on a stop.":
+    "Una freccia di ripresa è un tentativo successivo, dopo che qualcuno ha agito su uno stop.",
   "Add {0}": "Aggiungi {0}",
   "Added 1 case.": "1 caso aggiunto.",
   "Added {0} cases.": "{0} casi aggiunti.",
-  "All {0} paths": "Tutti i {0} percorsi",
-  "{0} paths that take every arrow": "{0} percorsi che passano per ogni freccia",
-  "{0} cover every arrow": "{0} coprono ogni freccia",
   Answers: "Risposte",
   "Any comment": "Qualsiasi commento",
   Any: "Qualsiasi",
@@ -1553,20 +1523,21 @@ export const it = {
   STOP: "STOP",
   "Start point": "Punto di partenza",
   "Stop point": "Punto di stop",
-  "Create benchmark cases from paths": "Crea casi di benchmark dai percorsi",
+  "Create benchmark cases from the step's automations":
+    "Crea casi di benchmark dalle automazioni del passaggio",
   "Create cases": "Crea casi",
   "Draw how work moves through this step: where it starts, the work, the decisions, and where it stops or ends.":
     "Disegna come il lavoro attraversa questo passaggio: dove inizia, il lavoro, le decisioni e dove si ferma o finisce.",
-  "Each path through the saved flow becomes a case named by its arrows, expecting the step to stop or complete as the path does. Cases wait for their inputs before they run.":
-    "Ogni percorso del flusso salvato diventa un caso, chiamato come le sue frecce, che si aspetta che il passaggio si fermi o si completi come il percorso. I casi aspettano i loro input prima di essere eseguiti.",
-  "Every chosen path already has a case.": "Ogni percorso scelto ha già un caso.",
+  "Each way a phase of the benchmark's agent or automation can leave the saved step becomes a case, expecting the step done, blocked or still to do. Cases wait for their inputs before they run.":
+    "Ogni modo in cui una fase dell'agente o dell'automazione del benchmark può lasciare il passaggio salvato diventa un caso, che si aspetta il passaggio completato, bloccato o ancora da fare. I casi aspettano i loro input prima di essere eseguiti.",
+  "The benchmark already has these cases.": "Il benchmark ha già questi casi.",
   "Exit full screen": "Esci da schermo intero",
   "Full screen": "Schermo intero",
   "Shown in full screen": "Mostrato a schermo intero",
   "Expected comment": "Commento atteso",
   Flow: "Flusso",
-  "How work moves through the step: each path from the start to a stop or the end can become a benchmark case.":
-    "Come il lavoro attraversa il passaggio: ogni percorso dall'inizio a uno stop o alla fine può diventare un caso di benchmark.",
+  "How work moves through the step, for people and agents to read. Automations don't follow it.":
+    "Come il lavoro attraversa il passaggio, da leggere per persone e agenti. Le automazioni non lo seguono.",
   "Import Mermaid": "Importa Mermaid",
   "Import a Mermaid flowchart": "Importa un diagramma di flusso Mermaid",
   Import: "Importa",
@@ -1580,7 +1551,6 @@ export const it = {
   Owner: "Responsabile",
   "Paste a flowchart. Diamonds become decisions, a rounded node nothing leads to becomes the start, nodes of class stop become stops, other rounded nodes the end, and dotted arrows resume arrows.":
     "Incolla un diagramma di flusso. I rombi diventano decisioni, un nodo arrotondato a cui non porta nulla diventa l'inizio, i nodi di classe stop diventano stop, gli altri nodi arrotondati la fine e le frecce tratteggiate frecce di ripresa.",
-  Paths: "Percorsi",
   Phase: "Fase",
   Question: "Domanda",
   "Question?": "Domanda?",
@@ -1618,32 +1588,16 @@ export const it = {
     "Una parte del flusso non può essere salvata così com'è.",
   Undo: "Annulla",
   "Back to the start": "Torna all'inizio",
-  "Hide paths": "Nascondi percorsi",
-  "Show paths": "Mostra percorsi",
-  Covering: "Copre",
   "1 line couldn't be read and is left out:": "1 riga non è leggibile e viene esclusa:",
   "{0} lines couldn't be read and are left out:": "{0} righe non sono leggibili e vengono escluse:",
-  "Save the workflow first: cases are made from the saved flow.":
-    "Salva prima il workflow: i casi nascono dal flusso salvato.",
   "Create a benchmark in settings": "Crea un benchmark nelle impostazioni",
-  "Every case is a run for each variant and model compared: {0} cases make a long, costly benchmark.":
-    "Ogni caso è un'esecuzione per ogni variante e modello confrontati: {0} casi rendono il benchmark lungo e costoso.",
   "Fix the problems listed under a step's flow before saving.":
     "Prima di salvare, correggi i problemi elencati sotto il flusso di un passaggio.",
-  "Paths with cases": "Percorsi con casi",
-  "No results shown": "Nessun risultato mostrato",
-  Results: "Risultati",
   Variant: "Variante",
-  Cases: "Casi",
-  "The step ended otherwise": "Il passaggio è finito diversamente",
-  "No case of this run goes this way.": "Nessun caso di questa esecuzione passa di qui.",
-  "{0} of {1} attempts through here passed": "{0} di {1} tentativi passati da qui superati",
   "Documents alone give the case no step, so add the outputs to check. A recorded run on the step also checks that it ends as the path does.":
     "I soli documenti non danno un passaggio al caso, quindi aggiungi gli output da verificare. Un'esecuzione registrata sul passaggio verifica anche che finisca come il percorso.",
-  "Saving also checks that the step is blocked with a comment, as its path stops.":
-    "Il salvataggio verifica anche che il passaggio sia bloccato con un commento, come si ferma il suo percorso.",
-  "Saving also checks that the step completes, as its path ends.":
-    "Il salvataggio verifica anche che il passaggio si completi, come finisce il suo percorso.",
+  "Saving also checks that the step ends as its path does: {0}.":
+    "Il salvataggio verifica anche che il passaggio finisca come il suo percorso: {0}.",
   "Failed here": "Fallito qui",
   "Ended here": "Terminato qui",
   "Recorded chat, read only": "Chat registrata, sola lettura",
@@ -1680,4 +1634,57 @@ export const it = {
   "Couldn't send your request": "Impossibile inviare la richiesta",
   "asked for support": "ha chiesto assistenza",
   "changed a step script": "ha modificato uno script del passaggio",
+  "A run was interrupted before it finished, and it may have acted. Someone who controls it decides whether it runs again.":
+    "Un’esecuzione è stata interrotta prima di finire e potrebbe aver già agito. Chi la controlla decide se rieseguirla.",
+  Active: "Attivo",
+  "An event could not be applied, so nothing after it is. Someone who controls it retries or discards it.":
+    "Un evento non è stato applicato, quindi nemmeno quelli successivi. Chi lo controlla lo riprova o lo scarta.",
+  Chart: "Diagramma degli stati",
+  Charts: "Diagrammi degli stati",
+  "Couldn't publish the program": "Impossibile pubblicare il programma",
+  "Couldn't send the event": "Impossibile inviare l’evento",
+  "Couldn't settle the event": "Impossibile risolvere l’evento",
+  "Couldn't settle the run": "Impossibile risolvere l’esecuzione",
+  "Couldn't start the program": "Impossibile avviare il programma",
+  "Couldn't stop it": "Impossibile fermarla",
+  "Each start runs the chart with what its caller passes. Publishing makes a new version: running executions keep theirs.":
+    "Ogni avvio esegue il diagramma con ciò che passa chi lo avvia. Pubblicare crea una nuova versione: le esecuzioni in corso mantengono la loro.",
+  Event: "Evento",
+  Executions: "Esecuzioni",
+  "In any state: {0}": "In ogni stato: {0}",
+  Input: "Input",
+  "It starts from where it's used, not from here.": "Si avvia dove viene usato, non da qui.",
+  "It takes events only from the chart that started it.":
+    "Riceve eventi solo dal diagramma che l'ha avviato.",
+  "It takes no {0} event in the state it is in.":
+    "Nello stato in cui si trova non accetta l’evento {0}.",
+  "Items take these events only from their steps, which check who sends each.":
+    "I ticket ricevono questi eventi solo dai loro passaggi, che controllano chi invia ciascuno.",
+  "Mark failed": "Segna come non riuscita",
+  "New chart program": "Nuovo programma a diagramma",
+  "No executions yet.": "Ancora nessuna esecuzione.",
+  Output: "Output",
+  Payload: "Dati",
+  Programs: "Programmi",
+  Protocol: "Protocollo",
+  "Running children": "Esecuzioni figlie in corso",
+  Scripts: "Script",
+  "Started by {0}": "Avviata da {0}",
+  Stopping: "In arresto",
+  'Waiting in the queue "{0}", which runs {1} at a time.':
+    'In attesa nella coda "{0}", che ne esegue {1} alla volta.',
+  "What callers pass to start it, send and hear while it runs, and get back, as JSON Schema.":
+    "Ciò che chi lo chiama passa all’avvio, invia e riceve durante l’esecuzione e ottiene alla fine, come JSON Schema.",
+  "Write it as JSON.": "Scrivilo come JSON.",
+  "Write the value as JSON.": "Scrivi il valore come JSON.",
+  Complete: "Completa",
+  "Couldn't complete the task": "Impossibile completare l’attività",
+  "Each start waits among its assignee's tasks until they complete it with its output. Publishing makes a new version: running tasks keep theirs.":
+    "Ogni avvio attende tra le attività dell’assegnatario finché non lo completa con il suo output. Pubblicare crea una nuova versione: le attività in corso mantengono la loro.",
+  "Instructions for the assignee": "Istruzioni per l’assegnatario",
+  "New task program": "Nuovo programma ad attività",
+  "No tasks wait for you.": "Nessuna attività ti aspetta.",
+  Tasks: "Attività",
+  "What callers pass to start it and what its assignee returns, as JSON Schema.":
+    "Ciò che chi lo chiama passa all’avvio e ciò che l’assegnatario restituisce, come JSON Schema.",
 } satisfies Record<Message, string>;

@@ -11,82 +11,112 @@ import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
 
-import { AgentRepository } from "../agents/AgentRepository.ts";
 import * as Authentication from "../auth/Authentication.ts";
 import { UserRepository } from "./UserRepository.ts";
 
 type Target = { readonly userId: string };
 type RoleChange = Target & { readonly role: Role };
 
+// TODO: Use more JSDocs and more types, etc
 const make = Effect.gen(function* () {
   const authentication = yield* Authentication.make;
-  const agents = yield* AgentRepository;
+  const sql = yield* SqlClient.SqlClient;
   const users = yield* UserRepository;
 
-  const change = <A, E>(userId: string, update: (user: User) => Effect.Effect<A, E>) =>
-    users.withMembershipLock(
-      Effect.gen(function* () {
-        const target = yield* users.get(userId);
-        if (!target) return yield* new NotFound();
-        return yield* update(target);
-      }),
-    );
+  const transaction = <A, E>(effect: Effect.Effect<A, E>) =>
+    sql
+      .withTransaction(Effect.andThen(sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`, effect))
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
 
   const refuse = (reason: Refused["reason"] | null) =>
     reason === null ? Effect.void : Effect.fail(new Refused({ reason }));
 
-  const save = (user: User, upload?: Uint8Array | null) =>
-    Effect.flatMap(DateTime.now, (updatedAt) => users.update({ ...user, updatedAt }, upload));
+  const load = (userId: string) =>
+    users.get(userId).pipe(
+      Effect.filterOrElse(
+        (user) => user !== null,
+        () => Effect.fail(new NotFound()),
+      ),
+    );
 
-  const changeAccess = Effect.fnUntraced(function* (target: User, next: User) {
-    yield* refuse(activeUserRefusal(target));
-    if (target.role === next.role && target.state === next.state) return target;
-    if (target.role === "admin")
-      yield* refuse(lastAdminRefusal(yield* users.list, yield* agents.listSummaries, target.id));
-    const saved = yield* save(next);
-    yield* authentication.revokeAllForUser(target.id);
-    return saved;
+  const requireAnotherAdmin = Effect.fnUntraced(function* (user: User) {
+    yield* refuse(lastAdminRefusal(yield* users.list, user.id));
   });
+
+  /** Stores the user's next value, stamped with the time of the change. */
+  const save = (user: User, upload?: Uint8Array | null) =>
+    Effect.gen(function* () {
+      const saved = { ...user, updatedAt: yield* DateTime.now };
+      yield* users.update(saved, upload);
+      return saved;
+    });
+
+  const endSessions = (user: User) => authentication.revokeAllForUser(user.id);
 
   return {
     ...authentication,
     approve: ({ userId, role }: RoleChange) =>
-      change(userId, (target) =>
-        refuse(pendingRequestRefusal(target)).pipe(
-          Effect.andThen(save({ ...target, role, state: "active" })),
-        ),
+      transaction(
+        Effect.gen(function* () {
+          const target = yield* load(userId);
+          yield* refuse(pendingRequestRefusal(target));
+          return yield* save({ ...target, role, state: "active" });
+        }),
       ),
     decline: ({ userId }: Target) =>
-      change(userId, (target) =>
-        refuse(pendingRequestRefusal(target)).pipe(
-          Effect.andThen(authentication.revokeAllForUser(userId)),
-          Effect.andThen(users.remove(userId)),
-        ),
+      transaction(
+        Effect.gen(function* () {
+          const target = yield* load(userId);
+          yield* refuse(pendingRequestRefusal(target));
+          yield* endSessions(target);
+          yield* users.remove(target.id);
+        }),
       ),
     changeRole: ({ userId, role }: RoleChange) =>
-      change(userId, (target) => changeAccess(target, { ...target, role })),
-    // A project may refuse deactivation. Its check and session revocation commit together.
-    deactivate: (
-      { userId }: Target,
-      onDeactivated: (id: string) => Effect.Effect<void, Refused> = () => Effect.void,
-    ) =>
-      change(userId, (target) =>
-        changeAccess(target, { ...target, state: "deactivated" }).pipe(
-          Effect.tap(() => onDeactivated(userId)),
-        ),
+      transaction(
+        Effect.gen(function* () {
+          const target = yield* load(userId);
+          yield* refuse(activeUserRefusal(target));
+          if (target.role === role) return target;
+          yield* requireAnotherAdmin(target);
+          const changed = yield* save({ ...target, role });
+          yield* endSessions(changed);
+          return changed;
+        }),
+      ),
+    deactivate: ({ userId }: Target) =>
+      transaction(
+        Effect.gen(function* () {
+          const target = yield* load(userId);
+          yield* refuse(activeUserRefusal(target));
+          yield* requireAnotherAdmin(target);
+          const deactivated = yield* save({ ...target, state: "deactivated" });
+          yield* endSessions(deactivated);
+          return deactivated;
+        }),
       ),
     reactivate: ({ userId }: Target) =>
-      change(userId, (target) =>
-        refuse(reactivationRefusal(target)).pipe(
-          Effect.andThen(save({ ...target, state: "active" })),
-        ),
+      transaction(
+        Effect.gen(function* () {
+          const target = yield* load(userId);
+          yield* refuse(reactivationRefusal(target));
+          return yield* save({ ...target, state: "active" });
+        }),
       ),
+    /** Saves the name and avatar, with `upload` as its new image, and reads back where it's served. */
     updateProfile: (
       userId: string,
       profile: Pick<User, "displayName" | "avatar">,
       upload: Uint8Array | null = null,
-    ) => change(userId, (target) => save({ ...target, ...profile }, upload)),
+    ) =>
+      transaction(
+        Effect.gen(function* () {
+          yield* save({ ...(yield* load(userId)), ...profile }, upload);
+          return yield* load(userId);
+        }),
+      ),
   };
 });
 

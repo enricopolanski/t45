@@ -1,10 +1,10 @@
 import { type Message, translate } from "~/i18n/locale";
 import { Refused as AgentRefused } from "@t45/contracts/models/Agent";
 import { Refused as BenchmarkRefused } from "@t45/contracts/models/Benchmark";
-import { Refused as ProgramRefused } from "@t45/contracts/models/Program";
 import { Refused as ChatRefused } from "@t45/contracts/models/Chat";
 import { Refused as AutomationRefused } from "@t45/contracts/models/Automation";
 import { InvalidAvatar } from "@t45/contracts/models/Avatar";
+import { Refused as ProgramRefused } from "@t45/contracts/models/Program";
 import { Refused as SkillRefused } from "@t45/contracts/models/Skill";
 import { Refused as UserRefused } from "@t45/contracts/models/User";
 import { Refused as WorkflowRefused } from "@t45/contracts/models/Workflow";
@@ -20,9 +20,9 @@ const isRefusal = Schema.is(
     AgentRefused,
     BenchmarkRefused,
     ChatRefused,
-    ProgramRefused,
     AutomationRefused,
     InvalidAvatar,
+    ProgramRefused,
     SkillRefused,
     UserRefused,
     WorkflowRefused,

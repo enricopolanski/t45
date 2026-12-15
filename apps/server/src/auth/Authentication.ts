@@ -163,8 +163,7 @@ export const makeActiveActor = Effect.gen(function* () {
       concurrency: "unbounded",
     });
     if (user?.state === "active") return { id, role: user.role, kind: "user" as const };
-    if (agent?.status === "active")
-      return { id, role: agent.role, kind: "agent" as const, capabilities: agent.capabilities };
+    if (agent?.status === "active") return { id, role: agent.role, kind: "agent" as const };
     return null;
   });
 });
@@ -264,6 +263,22 @@ export const make = Effect.gen(function* () {
   const identityTokenValidator = yield* IdentityTokenValidator;
   const sessions = yield* makeSessions;
   const users = yield* UserRepository;
+  const sql = yield* SqlClient.SqlClient;
+
+  const getOrRegisterUser = (identity: ValidatedIdentity, now: DateTime.Utc) =>
+    users.get(identity.subject).pipe(
+      Effect.andThen((maybeUser) =>
+        maybeUser
+          ? Effect.succeed(maybeUser)
+          : users.register({
+              id: identity.subject,
+              email: identity.email,
+              displayName: identity.name?.trim() || identity.email.trim() || identity.subject,
+              createdAt: now,
+            }),
+      ),
+    );
+
   const loginWithIdentityToken = Effect.fnUntraced(function* (
     input: Parameters<IdentityTokenValidator["Service"]["validate"]>[0],
   ) {
@@ -271,26 +286,31 @@ export const make = Effect.gen(function* () {
 
     // Keep admission and issuance atomic with organization membership changes.
     // Token validation above may fetch JWKS, so it stays outside the lock.
-    return yield* users.withMembershipLock(
-      Effect.gen(function* () {
-        const now = yield* DateTime.now;
-        const user =
-          (yield* users.get(identity.subject)) ??
-          (yield* users.register({
-            id: identity.subject,
-            email: identity.email,
-            displayName: identity.name?.trim() || identity.email.trim() || identity.subject,
-            createdAt: now,
-          }));
-        if (user.state === "deactivated")
-          return yield* new UserDeactivatedError({ userId: user.id });
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`;
+          const now = yield* DateTime.now;
+          const user = yield* getOrRegisterUser(identity, now);
 
-        // Refresh the provider's email while keeping the member's chosen profile.
-        if (user.email !== identity.email)
-          yield* users.update({ ...user, email: identity.email, updatedAt: now });
-        return yield* sessions.issue({ userId: user.id });
-      }),
-    );
+          if (user.state === "deactivated") {
+            return yield* new UserDeactivatedError({ userId: user.id });
+          }
+
+          // The external provider (GitHub, Google, Azure Entra, etc) tell us the email of the user.
+          // If the user changed email on those platforms, we also update it here.
+          // But we keep the other information unchanged.
+          if (user.email !== identity.email) {
+            yield* users.update({
+              ...user,
+              email: identity.email,
+              updatedAt: now,
+            });
+          }
+          return yield* sessions.issue({ userId: user.id });
+        }),
+      )
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
   });
 
   return {

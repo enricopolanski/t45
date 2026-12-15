@@ -135,7 +135,7 @@ export function CollectionEditor({
   const t = useTranslation();
   const id = useId();
   const navigate = useNavigate();
-  const directory = useWorkDirectory(true);
+  const directory = useWorkDirectory();
   const { data: collections, refresh } = useApiQuery(collectionListQuery);
   const linkable = collections ?? [];
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -403,7 +403,7 @@ export function CollectionEditor({
             }
             placeholder={t("Add a member")}
             disabled={busy}
-            canPickPrograms
+            canPickAgents
           />
         </section>
       ) : null}

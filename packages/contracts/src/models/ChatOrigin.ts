@@ -8,44 +8,26 @@ import { StringId } from "./primitives.ts";
 /** One of an automation's phases, numbered from 1. */
 export const PhaseNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
-const Run = {
-  automationId: AutomationId,
-  /** A membership restriction at launch stays in force for the whole run. */
-  requiresMembership: Schema.optionalKey(Schema.Boolean),
-};
-
-const ProgramRun = {
-  ...Run,
-  executionId: Schema.optionalKey(StringId),
-  phase: Schema.optionalKey(PhaseNumber),
-  /** Intermediate phases hand off their answer. Only the last one owes a result. */
-  hasNextPhase: Schema.optionalKey(Schema.Boolean),
-};
-
 /** What started an automation's run. */
 export const Trigger = Schema.Union([
-  /** The admin authorizing a schedule or webhook starts its runs. Older runs have no attribution. */
+  /** The automation's schedule or webhook, with nobody starting it. */
   Schema.Struct({
     type: Schema.Literals(["schedule", "webhook"]),
-    startedByActorId: Schema.optionalKey(StringId),
-    ...ProgramRun,
+    automationId: AutomationId,
     /** What the webhook's caller called this run, such as the file it is about; agents wait on runs by it. */
     reference: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("manual"),
-    authorityIds: Schema.optionalKey(Schema.Array(StringId)),
-    ...ProgramRun,
+    automationId: AutomationId,
     /** The admin who ran the automation. */
     startedByActorId: StringId,
   }),
   Schema.Struct({
     type: Schema.Literal("step"),
-    callHandle: Schema.optionalKey(Schema.String),
-    authorityIds: Schema.optionalKey(Schema.Array(StringId)),
     ticketId: StringId,
     stepId: StringId,
-    ...Run,
+    automationId: AutomationId,
     /** The member who ran the automation on the step, or its assignee when entering it did. */
     startedByActorId: StringId,
     /** Whether entering the step started it, rather than a member. */
@@ -56,15 +38,26 @@ export const Trigger = Schema.Union([
   /** Another run's agent started it, and waits for its result. */
   Schema.Struct({
     type: Schema.Literal("agent"),
-    programIds: Schema.optionalKey(Schema.Array(StringId)),
-    ...ProgramRun,
+    automationId: AutomationId,
     parentChatId: ChatId,
+  }),
+  /** A chart program started it as one of its children, and stops it when it leaves the state. */
+  Schema.Struct({
+    type: Schema.Literal("program"),
+    automationId: AutomationId,
+    executionId: Schema.String,
   }),
 ]);
 export type Trigger = typeof Trigger.Type;
 
 /** How an automation's run stands. */
-export const RunStatus = Schema.Literals(["running", "completed", "failed", "stopped"]);
+export const RunStatus = Schema.Literals([
+  "running",
+  "completed",
+  "failed",
+  "stopped",
+  "uncertain",
+]);
 export type RunStatus = typeof RunStatus.Type;
 /** A run's chat keeps no status once its execution ends well. */
 export const runStatusOf = (status: ChatStatus | null): RunStatus =>
@@ -74,7 +67,6 @@ const Conversation = Schema.Struct({
   kind: Schema.Literal("conversation"),
   chatId: ChatId,
   ownerUserId: StringId,
-  programIds: Schema.optionalKey(Schema.Array(StringId)),
   projectId: Schema.NullOr(StringId),
   /** The ticket step the conversation is held on, whose tools its agent gets. */
   stepId: Schema.NullOr(StringId),

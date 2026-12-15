@@ -8,7 +8,7 @@ Pasting 32 KiB or more of text adds that fragment as a text-file attachment so t
 
 ## Attach files
 
-Attach up to 100 files per message. Each image can be up to 10 MiB, with at most 80 MiB of images in one message. Other files can be up to 50 MiB each, subject to the server's upload limit. The agent receives them on its machine. Provider and model limits still apply, including images already in the conversation.
+Attach up to 100 files per message, together up to 50 MiB, subject to the server's upload limit. Each image can be up to 10 MiB. The agent receives them on its machine. Provider and model limits still apply, including images already in the conversation.
 
 Uploads begin when you add an attachment. All uploads must finish before the message can send. Retry or remove a failed upload. Reloading before an upload finishes requires you to attach that file again.
 
@@ -30,7 +30,7 @@ When the composer has text, the arrow keys move the caret as usual. Recall takes
 
 The composer shows **Interrupt** while the agent is working and the draft is empty. Adding text or attachments replaces it with a queue icon. Click it or press `Enter` to queue the message; it starts after the active turn ends. Queued messages are saved on the server, so they survive a restart.
 
-Queued messages appear above the composer, with a thumbnail of any attached image. Cancel one with its row's remove control until the agent takes it up. **Interrupt** stops the agent and drops what it wrote since it last finished: the messages it was working on go back to the queue and run again, with any still queued, when you send the next one. A failed sandbox drops unfinished work the same way.
+Queued messages appear above the composer, with a thumbnail of any attached image. Cancel one with its row's remove control until the agent takes it up. **Interrupt** stops the agent and drops what it wrote since it last finished. The messages it was working on may already have acted, so they never run again by themselves: they show as interrupted, and you send them again or discard them. Messages still queued then start the next turn. A failed or lost sandbox ends its turn the same way.
 
 ## Commands
 

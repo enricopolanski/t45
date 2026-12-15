@@ -12,8 +12,6 @@ import { LoadFailed, mutate, useLoaded } from "./query";
 import { apiQuery } from "./rpc";
 
 export const agentsList = apiQuery("agents.list")(undefined);
-export const programsList = apiQuery("programs.list")(undefined);
-export const automationParticipants = apiQuery("automations.listParticipants")(undefined);
 export const stepAutomationList = apiQuery("automations.listForSteps")(undefined);
 const skillsList = apiQuery("skills.list")(undefined);
 
@@ -48,21 +46,11 @@ export const useAgentForm = (agentId: string | null) =>
 
 export const chatTargets = apiQuery("chats.listTargets")(undefined);
 
-const refreshPrograms = () => appAtomRegistry.refresh(programsList);
-
 export const agentActions = {
   archive: (agentId: string) =>
-    mutate(
-      api("agents.archive", { agentId }),
-      agentsList,
-      translate("Couldn't archive the agent"),
-    ).then(refreshPrograms),
+    mutate(api("agents.archive", { agentId }), agentsList, translate("Couldn't archive the agent")),
   publish: (agentId: string) =>
-    mutate(
-      api("agents.publish", { agentId }),
-      agentsList,
-      translate("Couldn't publish the agent"),
-    ).then(refreshPrograms),
+    mutate(api("agents.publish", { agentId }), agentsList, translate("Couldn't publish the agent")),
   changeRole: (agentId: string, role: Role) =>
     mutate(
       api("agents.changeRole", { agentId, role }),
@@ -77,7 +65,6 @@ export const saveAgent = (agentId: string | null, draft: ApiInput<"agents.create
     : api("agents.update", { agentId, ...draft })
   ).then(() => {
     appAtomRegistry.refresh(agentsList);
-    refreshPrograms();
     if (agentId !== null) appAtomRegistry.refresh(agentForm(agentId));
   });
 

@@ -4,12 +4,13 @@ import { SessionMessage } from "@opencode/schema/session-message";
 import {
   type Message,
   type ExecutionRequest,
+  ExecutionUnknown,
   type ExecutionUpdate,
+  QuestionGone,
   RunnerRpcs,
 } from "@t45/contracts/resources/Runner";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
@@ -25,10 +26,11 @@ import { RunnerService } from "./RunnerService.ts";
 type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
 type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerRpc, Tag>>;
 
+/** An execution outlives the stream following it, until T45 releases it or starts another. */
 interface Execution {
   readonly request: ExecutionRequest;
+  readonly messages: Array<Message>;
   readonly events: Queue.Queue<ExecutionUpdate, Cause.Done>;
-  readonly ended: Deferred.Deferred<void>;
 }
 
 const NOW = 1_790_000_000_000;
@@ -69,7 +71,7 @@ const make = () => {
       location: { directory: "/work" },
     });
     emit(execution, { _tag: "sessions", sessions: [info] });
-    for (const message of execution.request.messages) deliver(execution, message);
+    for (const message of execution.messages) deliver(execution, message);
   };
 
   const fake = {
@@ -81,7 +83,6 @@ const make = () => {
     executions: [] as Array<Payload<"execute">>,
     sends: [] as Array<Payload<"send">>,
     answers: [] as Array<Payload<"answer">>,
-    cancels: [] as Array<Payload<"cancel">>,
     emit: (id: string, event: ExecutionUpdate) => emit(executionOf(id), event),
     /** The agent writes a reply in the root, unfinished while `streaming`. Returns its id. */
     reply: (
@@ -125,12 +126,17 @@ const make = () => {
       emit(execution, { _tag: "finished", outcome, disk });
       Queue.endUnsafe(execution.events);
     },
-    /** Waits until the chat's `execute` call ended: at once when none runs. */
-    ended: (id: string) =>
-      Effect.suspend(() => {
-        const execution = running.get(rootSessionId(id));
-        return execution === undefined ? Effect.void : Deferred.await(execution.ended);
-      }),
+  };
+  /** The execution a call names, while the runner holds it. */
+  const findExecution = (address: Pick<ExecutionRequest, "rootId" | "executionId">) => {
+    const execution = running.get(address.rootId);
+    return execution?.request.executionId === address.executionId ? execution : undefined;
+  };
+  /** Its events stop; a stream following it ends. */
+  const end = (execution: Execution | undefined) => {
+    if (execution === undefined) return;
+    running.delete(execution.request.rootId);
+    Queue.endUnsafe(execution.events);
   };
 
   const handlers = RunnerRpcs.of({
@@ -144,33 +150,41 @@ const make = () => {
           if (fake.refuse !== null) {
             return Stream.die(fake.refuse);
           }
+          end(running.get(request.rootId));
           const execution: Execution = {
             request,
+            messages: [...request.messages],
             events: yield* Queue.unbounded<ExecutionUpdate, Cause.Done>(),
-            ended: yield* Deferred.make<void>(),
           };
           running.set(request.rootId, execution);
           begin(execution);
-          return Stream.fromQueue(execution.events).pipe(
-            Stream.ensuring(
-              Effect.suspend(() => {
-                if (running.get(request.rootId) === execution) running.delete(request.rootId);
-                return Deferred.succeed(execution.ended, undefined);
-              }),
-            ),
-          );
+          return Stream.fromQueue(execution.events);
         }),
       ),
+    attach: (address) => {
+      const execution = findExecution(address);
+      return execution === undefined
+        ? Stream.fail(new ExecutionUnknown())
+        : Stream.fromQueue(execution.events);
+    },
+    release: (address) => Effect.sync(() => end(findExecution(address))),
     send: (payload) =>
       Effect.sync(() => {
         fake.sends.push(payload);
-        const execution = running.get(payload.rootId);
+        const execution = findExecution(payload);
         if (execution === undefined) return;
+        execution.messages.push(payload.message);
         deliver(execution, payload.message);
       }),
-    answer: (payload) => Effect.sync(() => void fake.answers.push(payload)),
-    dismiss: () => Effect.void,
-    cancel: (payload) => Effect.sync(() => void fake.cancels.push(payload)),
+    answer: (payload) =>
+      Effect.suspend(() => {
+        fake.answers.push(payload);
+        return findExecution(payload) === undefined ? Effect.fail(new QuestionGone()) : Effect.void;
+      }),
+    dismiss: (payload) =>
+      Effect.suspend(() =>
+        findExecution(payload) === undefined ? Effect.fail(new QuestionGone()) : Effect.void,
+      ),
   });
 
   return { fake, handlers };

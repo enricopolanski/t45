@@ -17,6 +17,11 @@ interface SqlTraceEntry {
   readonly sql: string;
 }
 
+interface ConnectTraceEntry {
+  readonly startOffsetMs: number;
+  readonly ms: number;
+}
+
 interface PhaseTraceEntry {
   readonly startOffsetMs: number;
   readonly ms: number;
@@ -27,6 +32,7 @@ interface ServerTrace {
   readonly rpc: string;
   readonly totalMs: number;
   readonly authMs?: number;
+  readonly authCached?: boolean;
   readonly payloadBytes?: number;
   readonly sqlCount: number;
   readonly sqlTotalMs: number;
@@ -36,7 +42,7 @@ interface ServerTrace {
   readonly connectTotalMs: number;
   readonly phases: Record<string, PhaseTraceEntry>;
   readonly queries: ReadonlyArray<SqlTraceEntry>;
-  readonly connects: ReadonlyArray<PhaseTraceEntry>;
+  readonly connects: ReadonlyArray<ConnectTraceEntry>;
 }
 
 interface ClientTrace {
@@ -53,6 +59,7 @@ interface MutableRpcTrace {
   readonly rpc: string;
   readonly startedNanos: bigint;
   authMs?: number;
+  authCached?: boolean;
   payloadBytes?: number;
   sqlCount: number;
   sqlTotalMs: number;
@@ -62,7 +69,7 @@ interface MutableRpcTrace {
   connectTotalMs: number;
   readonly phases: Record<string, PhaseTraceEntry>;
   readonly queries: Array<SqlTraceEntry>;
-  readonly connects: Array<PhaseTraceEntry>;
+  readonly connects: Array<ConnectTraceEntry>;
 }
 
 const MAX_TRACES = 200;
@@ -105,8 +112,10 @@ class PerfSpan extends Tracer.NativeSpan {
     const own = activeTraces.get(this);
     if (own !== undefined) {
       const authMs = this._attributes?.get("perf.auth_ms");
+      const authCached = this._attributes?.get("perf.auth_cached");
       const payloadBytes = this._attributes?.get("perf.payload_bytes");
       if (typeof authMs === "number") own.authMs = round1(authMs);
+      if (typeof authCached === "boolean") own.authCached = authCached;
       if (typeof payloadBytes === "number") own.payloadBytes = payloadBytes;
 
       const sortedQueries = [...own.queries]
@@ -119,6 +128,7 @@ class PerfSpan extends Tracer.NativeSpan {
         rpc: own.rpc,
         totalMs: ms,
         ...(own.authMs === undefined ? {} : { authMs: own.authMs }),
+        ...(own.authCached === undefined ? {} : { authCached: own.authCached }),
         ...(own.payloadBytes === undefined ? {} : { payloadBytes: own.payloadBytes }),
         sqlCount: own.sqlCount,
         sqlTotalMs: round1(own.sqlTotalMs),
@@ -203,6 +213,19 @@ export const layer = Layer.mergeAll(
   Layer.succeed(References.TracerEnabled, true),
   Layer.succeed(Statement.SpanPropagationEnabled, true),
 );
+
+/** Annotates the current RPC span (if active) with a numeric or boolean attribute. */
+export const annotate = (key: string, value: number | boolean) =>
+  Effect.serviceOption(Tracer.ParentSpan).pipe(
+    Effect.tap((maybeSpan) =>
+      Effect.sync(() => {
+        if (Option.isSome(maybeSpan) && maybeSpan.value._tag === "Span") {
+          maybeSpan.value.attribute(key, value);
+        }
+      }),
+    ),
+    Effect.asVoid,
+  );
 
 /** Measures the approximate JSON payload size and attaches it to the active RPC span. */
 export const annotatePayloadSize = (value: unknown) =>

@@ -18,17 +18,6 @@ These are follow-ups from the earlier cleanup reviews, with references updated t
 - `apps/runner/src/SandboxManager.ts`: saved ext4 archives keep deleted blocks; check whether guest `fstrim` reduces archive size before changing the save procedure.
 - When deployment size warrants it, decide per-chat storage policy and runner admission based on actual capacity; the VM disk bound does not bound T45's stored messages and attachments, and there is no concurrent-VM admission policy.
 
-## Statechart visualizer
-
-Start with a read-only diagram alongside the existing editors. Use the [document revision examples](statecharts/composable-automations-with-xstate.md) and the [execution boundaries](../internals/execution.md#visualizing-a-statechart) as the reference.
-
-- [ ] Render the same workflow definition used by the runtime, including `defaultChart` for ordered steps. Render chart programs from `ProgramChart`. Reuse the existing React Flow canvas where useful and keep a single source of truth for transitions.
-- [ ] Show initial and final states, nested states, parallel regions, joins and history. Label transitions with the event and guard in evaluation order. Distinguish staying in a state from leaving and re-entering it.
-- [ ] Connect the diagram to the draft. Selecting a state or transition should focus its editor. Reflect valid edits immediately without starting a run or executing entry actions.
-- [ ] Add a live view for tickets and chart programs. Expose authorized state IDs and call relationships through the existing watches. Highlight all active regions, distinguish blocked and completed visits, and keep a running ticket on its pinned version when the draft changes.
-- [ ] Show invoked and spawned children by slot, execution and status. Follow a child across view changes only when the viewer has access. Filter hidden states, edges and results on the server.
-- [ ] Verify in the browser with parallel reviews. Reject one review, return to drafting and resume through history. Check that the diagram shows the correct active reviews after reload, the obsolete invocation stops, the spawned editor survives and a restricted viewer cannot see private work.
-
 ## Workflows and agents
 
 - `apps/server/src/chats/ChatExecutions.ts`, `apps/server/src/tasks/TaskService.ts`, `apps/server/src/workflows/WorkflowService.ts`: `allowQuestions: false` only disables the blocking question tool. Define unattended instructions and completion criteria together: no human will answer, which assumptions are allowed, and how to report a blocker. A step task fails without submission, while a non-step automation currently succeeds on normal execution completion. Keep task policy on the server and supplied capabilities in the runner.

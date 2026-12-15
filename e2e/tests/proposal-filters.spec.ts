@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import { expect, test } from "../fixtures.ts";
 import { expectRpcFailure, rpc } from "../rpc.ts";
 
@@ -111,14 +113,19 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   const initial = await rpc<{ readonly stepId: string }>(page, "workflows.startTicket", {
     projectId,
     title: "Masking Tape",
+    commandId: NodeCrypto.randomUUID(),
   });
   await rpc(page, "workflows.setStepField", {
-    ...initial,
+    stepId: initial.stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "source_records",
     value: sourceKeys,
   });
   const { ticket } = await rpc<{ ticket: { id: string } }>(page, "workflows.getStep", initial);
-  await rpc(page, "workflows.markStepDone", initial);
+  await rpc(page, "workflows.markStepDone", {
+    stepId: initial.stepId,
+    commandId: NodeCrypto.randomUUID(),
+  });
   const { steps } = await rpc<{ steps: ReadonlyArray<{ id: string; stepDefinitionId: string }> }>(
     page,
     "workflows.getTicket",
@@ -129,6 +136,7 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   // Phase 1 proposes two 90 °C tapes with different adhesives.
   await rpc(page, "workflows.proposeStepField", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "competitor_products",
     value: "tape-acrylic-90",
     whyYes: "Exact 38 mm width and 50 m roll.",
@@ -146,11 +154,12 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   await expectRpcFailure(
     page,
     "workflows.proposeStepField",
-    { ...rubberProposal, sourceRecordKeys: ["outside-ticket"] },
+    { ...rubberProposal, commandId: NodeCrypto.randomUUID(), sourceRecordKeys: ["outside-ticket"] },
     "invalid_proposal",
   );
   await rpc(page, "workflows.proposeStepField", {
     ...rubberProposal,
+    commandId: NodeCrypto.randomUUID(),
     sourceRecordKeys: sourceKeys,
   });
 
@@ -192,6 +201,7 @@ test("filters overlapping tape discrepancies via Phase 2 reads and discards only
   // Phase 2 saves overlapping discrepancy questions using the returned proposal ids.
   await rpc(page, "workflows.setProposalFilters", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "competitor_products",
     filters: [
       {

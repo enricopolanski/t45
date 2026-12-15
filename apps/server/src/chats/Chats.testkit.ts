@@ -1,7 +1,9 @@
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
+import * as AutomationRuns from "../automations/AutomationRuns.ts";
 import * as WorkflowRepository from "../workflows/WorkflowRepository.ts";
 import * as NotificationRepository from "../workflows/NotificationRepository.ts";
 import * as UserRepository from "../org/UserRepository.ts";
+import { AgentRunInput } from "@t45/contracts/models/AgentProgram";
 import { AutomationId } from "@t45/contracts/models/Automation";
 import { LAST_RESORT_MODEL } from "@t45/contracts/models/Agent";
 import { API_KEYS } from "@t45/contracts/models/Collection";
@@ -24,6 +26,7 @@ import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient } from "effect/http";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -39,7 +42,6 @@ import * as ServerConfig from "../config.ts";
 import * as CommandLogRepository from "../persistence/CommandLogRepository.ts";
 import * as Postgres from "../persistence/Postgres.ts";
 import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
-import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
 import { ChatService, type Member } from "./ChatService.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
@@ -47,14 +49,17 @@ import * as ProjectRepository from "../workflows/ProjectRepository.ts";
 
 import * as WorkflowService from "../workflows/WorkflowService.ts";
 import * as OwnApi from "../runner/OwnApi.ts";
+import * as Schedules from "../automations/Schedules.ts";
+import * as Authority from "../runtime/Authority.ts";
+import * as ProgramRepository from "../runtime/ProgramRepository.ts";
+import * as Runtime from "../runtime/Runtime.ts";
 import * as ChatDisks from "./ChatDisks.ts";
-import * as Restarts from "./Restarts.ts";
 
 export const testChatId = (n: number) =>
   ChatId.make(`00000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
 
 const seedPresets = Effect.gen(function* () {
-  yield* (yield* CapabilityRepository.CapabilityRepository).saveAll([
+  yield* (yield* CapabilityRepository.CapabilityRepository).saveImported([
     stepOperations,
     stepScripts,
     projectOperations,
@@ -99,10 +104,11 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       CollectionRepository.layer,
       CollectionRecordRepository.layer,
     ).pipe(
+      // Saving an agent publishes its program.
+      Layer.provideMerge(ProgramRepository.layer),
       Layer.provideMerge(Postgres.testLayer),
       Layer.provideMerge(ChatDisks.layerDirectory),
       Layer.provideMerge(BlobStore.layer),
-      Layer.provideMerge(Restarts.layerNode),
       // The fake runner relays no requests, so its own API is never called.
       Layer.provideMerge(OwnApi.layerLoopback),
       Layer.provideMerge(ServerConfig.testLayer("t3-chats-")),
@@ -129,16 +135,55 @@ const seedApiKey = Effect.gen(function* () {
   );
 }).pipe(Effect.orDie);
 
-/** Chats over a fresh database. */
-export const layer = WorkflowService.layer.pipe(
-  Layer.provideMerge(Layer.effectDiscard(seedApiKey)),
-  Layer.provideMerge(CollectionService.layer),
-  Layer.provideMerge(ChatService.layer),
-  Layer.provideMerge(FakeRunner.layer),
-  Layer.provideMerge(layerPersistence),
+/** Chats over a fresh database, with the runtime's dispatcher started once every worker registered. */
+export const layer = Runtime.layerDispatcher.pipe(
+  Layer.provideMerge(
+    WorkflowService.layer.pipe(
+      Layer.provideMerge(Layer.effectDiscard(seedApiKey)),
+      Layer.provideMerge(CollectionService.layer),
+      Layer.provideMerge(Layer.merge(ChatService.layer, AutomationRuns.layer)),
+      Layer.provideMerge(Runtime.layer),
+      Layer.provideMerge(Layer.merge(Authority.layer, Schedules.layerWakeupsNode)),
+      Layer.provideMerge(FakeRunner.layer),
+      Layer.provideMerge(layerPersistence),
+    ),
+  ),
 );
 
 const AT = "2026-10-23T09:00:00.000Z";
+const RUN_STARTER = "run-starter";
+
+const encodeRunInput = Schema.encodeSync(Schema.toCodecJson(AgentRunInput));
+
+/** A run of the agent that an admin's automation started by hand, with `text` first; returns its chat. */
+export const startRun = (agentId: string, run: { readonly title: string; readonly text: string }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // No run acts for its program alone: the automation runs for the admin who started it.
+    yield* sql`INSERT INTO users (id, role, state, email, display_name, created_at, updated_at)
+      VALUES (${RUN_STARTER}, 'admin', 'active', ${`${RUN_STARTER}@example.test`}, ${RUN_STARTER},
+        ${AT}, ${AT}) ON CONFLICT (id) DO NOTHING`;
+    const { executionId } = yield* (yield* Runtime.Runtime).start({
+      programId: agentId,
+      input: encodeRunInput({
+        title: run.title,
+        origin: {
+          kind: "automation",
+          trigger: {
+            type: "manual",
+            automationId: AutomationId.make("fixture"),
+            startedByActorId: RUN_STARTER,
+          },
+        },
+        message: { text: run.text, attachments: [] },
+        uploader: null,
+        resultSchema: null,
+        queue: null,
+      }),
+      starter: { chain: [{ kind: "user", id: RUN_STARTER }], scope: {} },
+    });
+    return ChatId.make(executionId);
+  }).pipe(Effect.orDie);
 
 /** An active member with `role`; returns the user id. */
 export const addUser = (userId: string, role: "admin" | "member" = "member") =>
@@ -159,18 +204,31 @@ export const addAgent = (
   } = {},
 ) =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     const id = `agent-${name.toLowerCase()}`;
-    yield* sql`INSERT INTO agents (id, name, instructions, model, is_conversational,
-        is_published, status, created_at, updated_at)
-      VALUES (${id}, ${name}, 'Be brief.', 'opencode-go/test-model',
-        ${options.chat === false ? 0 : 1}, 1, ${options.status ?? "active"}, ${AT}, ${AT})`;
-    if (options.stepTools === true) {
-      yield* sql`INSERT INTO agent_capabilities (agent_id, capability_id)
-        VALUES (${id}, ${stepOperations.id})`;
-    }
+    const at = DateTime.makeUnsafe(AT);
+    yield* (yield* AgentRepository.AgentRepository).save({
+      id,
+      name,
+      instructions: "Be brief.",
+      model: "opencode-go/test-model",
+      fallbackModel: null,
+      lastResortModel: LAST_RESORT_MODEL,
+      files: {},
+      skills: [],
+      capabilities: options.stepTools === true ? [stepOperations.id] : [],
+      permissions: { network: "provider" },
+      isConversational: options.chat !== false,
+      hasSummarizer: false,
+      isContainerless: false,
+      creatorUserId: null,
+      isPublished: true,
+      status: options.status ?? "active",
+      role: "member",
+      createdAt: at,
+      updatedAt: at,
+    });
     return id;
-  });
+  }).pipe(Effect.orDie);
 
 export const seedChat = (chat: {
   readonly id: ChatId;
@@ -209,13 +267,13 @@ export const seedChat = (chat: {
                     ticketId: ticket.id,
                     stepId: chat.stepId,
                     automationId: AutomationId.make(chat.id),
-                    startedByActorId: "fixture",
+                    startedByActorId: RUN_STARTER,
                     isAutomatic: false,
                   }
                 : {
                     type: "manual",
                     automationId: AutomationId.make("fixture"),
-                    startedByActorId: "fixture",
+                    startedByActorId: RUN_STARTER,
                   },
           },
     );
@@ -265,16 +323,6 @@ export const texts = (event: { readonly messages: ReadonlyArray<ChatMessage> }) 
       ? each.message.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
       : [],
   );
-
-export const deliver = <E>(
-  events: Queue.Dequeue<ChatEvent, E>,
-  input: { readonly chatId: ChatId; readonly inputId: string; readonly text: string },
-  member: Member,
-) =>
-  Effect.gen(function* () {
-    yield* (yield* ChatService).send({ ...input, attachments: [] }, member);
-    return yield* next(events, showing(inputMessageId(input.chatId, input.inputId), "settled"));
-  });
 
 export const failureOf = (error: Refused | NotFound) =>
   error._tag === "ChatRefused" ? error.reason : error._tag;

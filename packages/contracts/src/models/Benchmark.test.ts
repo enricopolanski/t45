@@ -1,7 +1,6 @@
 import { Session } from "@opencode/schema/session";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
-import * as Schema from "effect/Schema";
 
 import {
   type Attempt,
@@ -14,8 +13,8 @@ import {
   getBestColumn,
   getBestSetup,
   getFailurePoint,
-  getFlowResults,
   getOwedAttempts,
+  getStepPaths,
   summarize,
 } from "./Benchmark.ts";
 import {
@@ -25,7 +24,6 @@ import {
   occupiedStep,
 } from "./Workflow.ts";
 import { AutomationId } from "./Automation.ts";
-import { StepFlow } from "./StepFlow.ts";
 
 it("creates the recorded step from its inputs when the ticket has already advanced", () => {
   const at = DateTime.makeUnsafe("2026-10-26T12:00:00.000Z");
@@ -91,17 +89,20 @@ it("creates the recorded step from its inputs when the ticket has already advanc
   assert.equal(occupiedStep(ticket)?.id, "later-review");
 });
 
-it("replays the recorded review visit with completed and blocked regions intact", () => {
+it("replays only the recorded step anew, keeping its siblings and parent as captured", () => {
   const at = DateTime.makeUnsafe("2026-10-26T12:00:00.000Z");
-  const view = (id: string, subSteps: StepDefinition[] = []): StepDefinition => ({
+  const reviewStep = (id: string, subSteps: Array<StepDefinition> = []): StepDefinition => ({
     id,
     name: id,
     instructions: "",
-    inputs: [],
+    fields: [
+      { id: "verdict", label: "Verdict", type: "text", defaultValue: "Pending", isReviewed: true },
+      { id: "articles", label: "Articles", type: "records", collectionId: "article-list" },
+    ],
     providedInputs: [],
-    automationIds: [],
+    inputs: [],
     subSteps,
-    fields: [{ id: "verdict", type: "text", label: "Verdict" }],
+    automationIds: [],
   });
   const version: WorkflowVersion = {
     id: "version",
@@ -109,52 +110,104 @@ it("replays the recorded review visit with completed and blocked regions intact"
     number: 1,
     revision: 0,
     isFrozen: true,
-    steps: [view("review", [view("technical"), view("editorial"), view("legal-check")])],
+    steps: [
+      reviewStep("review", [reviewStep("technical"), reviewStep("legal"), reviewStep("editorial")]),
+      reviewStep("approval"),
+    ],
   };
-  const working = { type: "working", at } as const;
-  const blocked = { type: "blocked", reason: "Waiting for a signature", at } as const;
-  const visit = (id: string, stepDefinitionId: string, parentStepId: string | null = "parent") => ({
-    id,
-    stepDefinitionId,
-    parentStepId,
-    assignee: null,
-    status: { type: "completed", at } as const,
-    values: { verdict: id },
-    programCalls: { followup: `live-${id}` },
-  });
+  const proposal = {
+    id: "proposal",
+    fieldKey: "verdict",
+    value: "Sound",
+    whyYes: "The drawings match the quote.",
+    whyNo: "",
+    author: "reviewer",
+    isDiscarded: false,
+    createdAt: at,
+  };
+  const recordAssociations = { articles: { bolts: ["quote-line-1"] } };
   const ticket: Ticket = {
     id: "ticket",
     projectId: "project",
     workflowVersionId: version.id,
-    title: "Review",
+    title: "Supplier quote",
     description: "",
+    status: { type: "open" },
     creatorUserId: null,
     createdAt: at,
-    status: { type: "done" },
     steps: [
-      visit("parent", "review", null),
-      visit("passed", "technical"),
-      visit("approver", "legal-check"),
-      visit("recorded", "editorial"),
-      visit("revised", "editorial"),
+      {
+        id: "parent",
+        stepDefinitionId: "review",
+        parentStepId: null,
+        status: { type: "completed", at },
+        assignee: null,
+        values: { verdict: "Reviewed" },
+        calculation: { rows: {}, items: { bolts: { unit_price: 4 } } },
+      },
+      // Half filled by a person while the run worked on its neighbour.
+      {
+        id: "sibling",
+        stepDefinitionId: "technical",
+        parentStepId: "parent",
+        status: { type: "working", at },
+        assignee: "reviewer",
+        values: { articles: ["bolts"] },
+        proposals: [proposal, { ...proposal, id: "link", fieldKey: "articles", value: "washers" }],
+        recordAssociations,
+      },
+      {
+        id: "finished",
+        stepDefinitionId: "legal",
+        parentStepId: "parent",
+        status: { type: "completed", at },
+        assignee: null,
+        values: { verdict: "Cleared" },
+      },
+      // What the recorded run left on its own step.
+      {
+        id: "recorded",
+        stepDefinitionId: "editorial",
+        parentStepId: "parent",
+        status: { type: "completed", at },
+        assignee: null,
+        values: { verdict: "Approved", articles: ["bolts"] },
+        proposals: [{ ...proposal, id: "run-proposal" }],
+        recordAssociations,
+      },
+      {
+        id: "later",
+        stepDefinitionId: "approval",
+        parentStepId: null,
+        status: { type: "working", at },
+        assignee: null,
+        values: {},
+      },
     ],
   };
-  const replay = createReplayTicket(ticket, version, "recorded", {
-    execution: "recorded position",
-    stepCount: 4,
-    active: { parent: working, approver: blocked, recorded: working },
-  })!;
+
+  const replay = createReplayTicket(ticket, version, "recorded")!;
+  const [parent, sibling, finished] = ticket.steps;
+  const step = (id: string) => replay.steps.find((each) => each.id === id);
   assert.deepEqual(
-    replay.steps.map((step) => step.id),
-    ["parent", "passed", "approver", "recorded"],
+    replay.steps.map(({ id }) => id),
+    ["parent", "sibling", "finished", "recorded"],
   );
-  assert.deepEqual(replay.steps[1]!.values, ticket.steps[1]!.values);
-  assert.deepEqual(replay.steps[1]!.status, ticket.steps[1]!.status);
-  assert.isTrue(replay.steps.every((step) => step.programCalls === undefined));
-  assert.equal(ticket.steps[1]!.programCalls?.["followup"], "live-passed");
-  assert.deepEqual(replay.steps[2]!.status, blocked);
-  assert.deepEqual(replay.steps[3]!.status, working);
-  assert.deepEqual(replay.steps[3]!.values, {});
+  assert.deepEqual(step("parent"), { ...parent!, status: { type: "working", at } });
+  assert.deepEqual(step("sibling"), sibling);
+  assert.deepEqual(step("finished"), finished);
+  const recorded = step("recorded");
+  assert.equal(recorded?.status.type, "working");
+  assert.deepEqual(recorded?.values, { verdict: "Pending" });
+  assert.isUndefined(recorded?.proposals);
+  assert.isUndefined(recorded?.recordAssociations);
+  // The case holds the records the kept steps link and those their proposals would link.
+  assert.deepEqual(
+    getReplayRecordKeys(replay, version).get("article-list"),
+    new Set(["bolts", "washers"]),
+  );
+  // An attempt rebuilds the replay from the captured one, so a second pass changes nothing.
+  assert.deepEqual(createReplayTicket(replay, version, "recorded"), replay);
 });
 
 const attemptOf = (
@@ -310,7 +363,7 @@ it("takes a benchmark's best setup from its ended candidates run that reached th
   assert.isNull(getBestSetup([runOf("2026-12-01T00:00:00Z", [])]));
 });
 
-it("places a benchmark on the step definition its cases run on, whether drawn from a path or recorded", () => {
+it("places a benchmark on the step definition its cases run on, whether made for a path or recorded", () => {
   const at = DateTime.makeUnsafe("2026-10-26T12:00:00.000Z");
   const recorded = (workflowId: string, definitionId: string) => ({
     state: {
@@ -358,23 +411,25 @@ it("places a benchmark on the step definition its cases run on, whether drawn fr
       },
     },
   });
-  const drawn = (workflowId: string, stepId: string) => ({
-    flowPath: {
+  const madeForPath = (workflowId: string, stepId: string) => ({
+    stepPath: {
       workflowId,
       stepId,
-      nodeIds: ["start"] as const,
-      edgeIds: [],
-      ending: { _tag: "end", nodeId: "end" } as const,
+      automationId: AutomationId.make("automation"),
+      phase: 1,
+      ending: "completed" as const,
     },
   });
   assert.deepEqual(
-    getBenchmarkStep([recorded("workflow", "intake"), drawn("workflow", "intake"), {}]),
+    getBenchmarkStep([recorded("workflow", "intake"), madeForPath("workflow", "intake"), {}]),
     {
       workflowId: "workflow",
       stepId: "intake",
     },
   );
-  assert.isNull(getBenchmarkStep([recorded("workflow", "intake"), drawn("workflow", "review")]));
+  assert.isNull(
+    getBenchmarkStep([recorded("workflow", "intake"), madeForPath("workflow", "review")]),
+  );
   assert.isNull(getBenchmarkStep([{}]));
 });
 
@@ -415,74 +470,42 @@ it("owes every candidate, model and case of a run that has no recorded attempt, 
   );
 });
 
-const decodeFlow = Schema.decodeUnknownSync(StepFlow);
-
-it("counts each attempt at every node and arrow of its case's path, costs only where they were spent", () => {
-  const flow = decodeFlow({
-    nodes: [
-      { _tag: "start", id: "node-start", title: "Start" },
-      { _tag: "box", id: "node-read", title: "Read", automationId: "automation", phase: 2 },
-      { _tag: "decision", id: "node-ready", question: "Ready?" },
-      { _tag: "stop", id: "node-wait", title: "Wait" },
-      { _tag: "end", id: "node-done", title: "Done" },
-    ],
-    edges: [
-      { id: "to-read", from: "node-start", to: "node-read" },
-      { id: "to-ready", from: "node-read", to: "node-ready" },
-      { id: "to-wait", from: "node-ready", to: "node-wait", label: "No" },
-      { id: "to-done", from: "node-ready", to: "node-done", label: "Yes" },
-    ],
+it("ends an automation's run after the phase that completes or blocks the step, or else working after its last, and an agent's phase any of the three ways", () => {
+  const automation = (id: string, title: string, agentIds: ReadonlyArray<string>) => ({
+    id: AutomationId.make(id),
+    title,
+    phases: agentIds.map((agentId) => ({ agentId })),
   });
-  const flowPath = (stepId: string, ending: string) => ({
-    workflowId: "workflow",
-    stepId,
-    nodeIds: ["node-start", "node-read", "node-ready", `node-${ending}`] as const,
-    edgeIds: ["to-read", "to-ready", ending === "wait" ? "to-wait" : "to-done"],
-    ending: {
-      _tag: ending === "wait" ? ("stop" as const) : ("end" as const),
-      nodeId: `node-${ending}`,
-    },
-  });
-  const cases = [
-    { id: "stops", flowPath: flowPath("step", "wait") },
-    { id: "ends", flowPath: flowPath("step", "done") },
-    { id: "elsewhere", flowPath: flowPath("other-step", "done") },
+  const automations = [
+    automation("review", "Review", ["reader", "checker"]),
+    automation("recheck", "Recheck", ["checker"]),
   ];
-  const phase = (number: number, cost: number) => ({
-    phase: number,
-    agentId: "agent",
-    rootSessionId: Session.ID.make(`ses_${number}`),
-    cost,
-    elapsedMs: cost * 1000,
-  });
-  const automationId = AutomationId.make("automation");
-  const attempts = [
-    {
-      ...attemptOf(3, [true]),
-      caseId: "stops",
-      automationId,
-      // Its second phase ran twice; the box it owns costs both runs.
-      phases: [phase(1, 1), phase(2, 2), phase(2, 3)],
-    },
-    // Its second phase never ran, so the box it owns has no cost or time from it.
-    { ...attemptOf(5, [false]), caseId: "ends", automationId, phases: [phase(1, 5)] },
-    { ...attemptOf(9, [false]), caseId: "elsewhere" },
-  ] satisfies ReadonlyArray<Attempt>;
-  const { nodes, edges } = getFlowResults(
-    flow,
-    { workflowId: "workflow", stepId: "step" },
-    cases,
-    attempts,
+  const ways = (paths: ReturnType<typeof getStepPaths>) =>
+    paths.map(({ automationId, phase, ending }) => `${automationId} ${phase} ${ending}`);
+  assert.deepStrictEqual(
+    ways(getStepPaths(automations, { automationId: AutomationId.make("review") })),
+    [
+      "review 1 completed",
+      "review 1 blocked",
+      "review 2 completed",
+      "review 2 blocked",
+      "review 2 working",
+    ],
   );
-  const read = (spot: ReturnType<typeof nodes.get>) =>
-    spot === undefined ? undefined : [spot.attempts.length, spot.passed, spot.medianCost];
-  // The start, decisions and arrows spend nothing of their own; the ending shows the whole attempt.
-  assert.deepStrictEqual(read(nodes.get("node-start")), [2, 1, null]);
-  assert.deepStrictEqual(read(nodes.get("node-read")), [2, 1, 5]);
-  assert.deepStrictEqual(read(nodes.get("node-wait")), [1, 1, 3]);
-  assert.deepStrictEqual(read(nodes.get("node-done")), [1, 0, 5]);
-  assert.deepStrictEqual(read(edges.get("to-wait")), [1, 1, null]);
-  assert.deepStrictEqual(read(edges.get("to-ready")), [2, 1, null]);
+  assert.deepStrictEqual(ways(getStepPaths(automations, { agentId: "checker" })), [
+    "review 2 completed",
+    "review 2 blocked",
+    "review 2 working",
+    "recheck 1 completed",
+    "recheck 1 blocked",
+    "recheck 1 working",
+  ]);
+  assert.deepStrictEqual(getStepPaths(automations, { agentId: "someone else" }), []);
+  // A case's title stays within a title's length, however long the automation's is.
+  const [long] = getStepPaths([automation("long", "A".repeat(200), ["reader"])], {
+    agentId: "reader",
+  });
+  assert.isAtMost(long!.title.length, 200);
 });
 
 it("places a failure in the phase that did not finish, a wrong ending in the last phase, and other checks nowhere", () => {

@@ -531,7 +531,7 @@ export function WorkflowStepEditor({
               <span className="text-xs font-medium text-muted-foreground">{t("Flow")}</span>
               <p className="text-xs text-muted-foreground">
                 {t(
-                  "How work moves through the step: each path from the start to a stop or the end can become a benchmark case.",
+                  "How work moves through the step, for people and agents to read. Automations don't follow it.",
                 )}
               </p>
             </div>

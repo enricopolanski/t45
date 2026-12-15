@@ -65,8 +65,9 @@ const attachmentRoute = HttpRouter.add(
   "GET",
   `${ATTACHMENT_ROUTE_PREFIX}/*`,
   Effect.gen(function* () {
-    const actorId = yield* actor;
-    if (HttpServerResponse.isHttpServerResponse(actorId)) return actorId;
+    const caller = yield* actor;
+    if (HttpServerResponse.isHttpServerResponse(caller)) return caller;
+    const actorId = caller.id;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = HttpServerRequest.toURL(request);
     if (Option.isNone(url)) {
@@ -134,8 +135,8 @@ const attachmentUploadRoute = HttpRouter.add(
   "POST",
   ATTACHMENT_ROUTE_PREFIX,
   Effect.gen(function* () {
-    const actorId = yield* actor;
-    if (HttpServerResponse.isHttpServerResponse(actorId)) return actorId;
+    const uploader = yield* actor;
+    if (HttpServerResponse.isHttpServerResponse(uploader)) return uploader;
     const request = yield* HttpServerRequest.HttpServerRequest;
     const url = HttpServerRequest.toURL(request);
     if (Option.isNone(url)) {
@@ -159,18 +160,20 @@ const attachmentUploadRoute = HttpRouter.add(
     }
 
     const files = yield* AttachmentRepository;
-    return yield* files.upload(upload.value, actorId, request.stream).pipe(
-      Effect.map((attachment) =>
-        HttpServerResponse.jsonUnsafe(
-          { attachmentId: attachment.id } satisfies AttachmentUploadResult,
-          { status: 201 },
+    return yield* files
+      .upload(upload.value, uploader.id, request.stream, uploader.executionId)
+      .pipe(
+        Effect.map((attachment) =>
+          HttpServerResponse.jsonUnsafe(
+            { attachmentId: attachment.id } satisfies AttachmentUploadResult,
+            { status: 201 },
+          ),
         ),
-      ),
-      Effect.catchTags({ AttachmentSizeError: refuse, AttachmentNameError: refuse }),
-      Effect.orElseSucceed(() =>
-        HttpServerResponse.text("The upload was cut short.", { status: 400 }),
-      ),
-    );
+        Effect.catchTags({ AttachmentSizeError: refuse, AttachmentNameError: refuse }),
+        Effect.orElseSucceed(() =>
+          HttpServerResponse.text("The upload was cut short.", { status: 400 }),
+        ),
+      );
   }),
 );
 

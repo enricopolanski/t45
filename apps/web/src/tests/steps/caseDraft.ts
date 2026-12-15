@@ -2,6 +2,7 @@ import type { FieldValues } from "@t45/contracts/models/Field";
 import { FieldValue, type StepView } from "@t45/contracts/resources/Workflows";
 import { Schema } from "effect";
 
+import { randomUUID } from "../../lib/utils";
 import { api, type ApiSuccess } from "../../rpc/api";
 
 /** The case's input records as changed on the page, not yet saved: by record key. */
@@ -108,6 +109,7 @@ export const saveCase = async (
   );
   let { stepId } = await api("workflows.startTicket", {
     projectId: project.id,
+    commandId: randomUUID(),
     title,
     values,
   });
@@ -121,7 +123,12 @@ export const saveCase = async (
       if (candidates === undefined) {
         const value = valueOf(field);
         if (value !== null && isFieldValue(value) && values[field.key] === undefined)
-          await api("workflows.setStepField", { stepId, fieldKey: field.key, value });
+          await api("workflows.setStepField", {
+            stepId,
+            commandId: randomUUID(),
+            fieldKey: field.key,
+            value,
+          });
         continue;
       }
       for (const { recordKey, sourceRecordKeys } of candidates.candidates) {
@@ -130,13 +137,14 @@ export const saveCase = async (
         if (key === undefined || linked.length === 0) continue;
         await api("workflows.setRecordAssociation", {
           stepId,
+          commandId: randomUUID(),
           fieldKey: field.key,
           recordKey: key,
           sourceRecordKeys: linked,
         });
       }
     }
-    await api("workflows.markStepDone", { stepId });
+    await api("workflows.markStepDone", { stepId, commandId: randomUUID() });
     // The step it went on to: it's only named back when it's a calculation the actor may do.
     const next = (await api("workflows.getTicket", { ticketId: step.ticket.id })).steps.find(
       ({ status }) => status.type === "working",

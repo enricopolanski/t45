@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as TasksRouteImport } from './routes/tasks'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
@@ -50,6 +51,11 @@ import { Route as CollectionsCollectionIdRecordsRecordKeyRouteImport } from './r
 import { Route as SettingsProjectsProjectIdEditIndexRouteImport } from './routes/settings_.projects.$projectId.edit.index'
 import { Route as SettingsCollectionsCollectionIdRecordsRecordKeyRouteImport } from './routes/settings_.collections.$collectionId_.records.$recordKey'
 
+const TasksRoute = TasksRouteImport.update({
+  id: '/tasks',
+  path: '/tasks',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -271,6 +277,7 @@ export interface FileRoutesByFullPath {
   '/onboarding': typeof OnboardingRoute
   '/profile': typeof ProfileRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/tasks': typeof TasksRoute
   '/boards/$slug': typeof BoardsSlugRoute
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
@@ -313,6 +320,7 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/profile': typeof ProfileRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/tasks': typeof TasksRoute
   '/boards/$slug': typeof BoardsSlugRoute
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
@@ -356,6 +364,7 @@ export interface FileRoutesById {
   '/onboarding': typeof OnboardingRoute
   '/profile': typeof ProfileRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/tasks': typeof TasksRoute
   '/boards/$slug': typeof BoardsSlugRoute
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
@@ -400,6 +409,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/profile'
     | '/settings'
+    | '/tasks'
     | '/boards/$slug'
     | '/chats/$chatId'
     | '/collections/$collectionId'
@@ -442,6 +452,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/profile'
     | '/settings'
+    | '/tasks'
     | '/boards/$slug'
     | '/chats/$chatId'
     | '/collections/$collectionId'
@@ -484,6 +495,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/profile'
     | '/settings'
+    | '/tasks'
     | '/boards/$slug'
     | '/chats/$chatId'
     | '/collections/$collectionId'
@@ -527,6 +539,7 @@ export interface RootRouteChildren {
   OnboardingRoute: typeof OnboardingRoute
   ProfileRoute: typeof ProfileRoute
   SettingsRoute: typeof SettingsRouteWithChildren
+  TasksRoute: typeof TasksRoute
   BoardsSlugRoute: typeof BoardsSlugRoute
   ChatsChatIdRoute: typeof ChatsChatIdRoute
   CollectionsCollectionIdRoute: typeof CollectionsCollectionIdRoute
@@ -558,6 +571,13 @@ export interface RootRouteChildren {
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/tasks': {
+      id: '/tasks'
+      path: '/tasks'
+      fullPath: '/tasks'
+      preLoaderRoute: typeof TasksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -872,6 +892,7 @@ const rootRouteChildren: RootRouteChildren = {
   OnboardingRoute: OnboardingRoute,
   ProfileRoute: ProfileRoute,
   SettingsRoute: SettingsRouteWithChildren,
+  TasksRoute: TasksRoute,
   BoardsSlugRoute: BoardsSlugRoute,
   ChatsChatIdRoute: ChatsChatIdRoute,
   CollectionsCollectionIdRoute: CollectionsCollectionIdRoute,

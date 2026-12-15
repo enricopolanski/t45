@@ -398,10 +398,6 @@ These abstractions should converge into a single `Program` abstraction, exposing
 
 The existing execution infrastructure can be preserved and extended to support statechart-driven programs. The distinction between scripts, agents, calculators and composite automations becomes a matter of implementation rather than an architectural concern.
 
-### Implementation note: Shem
+### Implementation note: the runtime
 
-[Shem](https://github.com/jdegoes/shem) should be investigated as a potential foundation for T45's execution engine. It already provides typed computational interfaces, actor composition, lifecycle management, durable communication, scheduling, persistence and recovery on top of Effect, and may also provide a viable alternative to XState.
-
-Shem does not replace T45's application abstractions or its authorization model. The integration of the existing runner, the interpretation and visualization of user-defined statecharts, and the consistency of effects with application state remain responsibilities of T45.
-
-Rather than specifying the execution engine further in this document, the next step should be to implement a representative T45 workflow directly using Shem, evaluating its expressiveness, durability, integration with the existing infrastructure and support for evolving program and workflow definitions before committing to an implementation strategy.
+T45 runs charts on XState's pure `transition` function with a small runtime of its own on PostgreSQL. [Shem](https://github.com/jdegoes/shem) was evaluated for it by running the document-revision example, and not adopted: a turn's execution state and the application rows it changes must commit in one PostgreSQL transaction, and no Shem store can join it. On Shem, T45 would still write that PostgreSQL provider, which is most of the runtime, and would take on handlers replayed several times per input, no per-actor ordering, and actors that never end.

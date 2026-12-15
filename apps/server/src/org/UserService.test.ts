@@ -29,6 +29,7 @@ import { AdminOnly } from "../auth/Authorization.ts";
 import * as AuthHttp from "../auth/http.ts";
 import * as PostgresPersistence from "../persistence/Postgres.ts";
 import * as AgentRepository from "../agents/AgentRepository.ts";
+import * as ProgramRepository from "../runtime/ProgramRepository.ts";
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
 import * as UserRepository from "./UserRepository.ts";
 import { UserService } from "./UserService.ts";
@@ -223,6 +224,7 @@ describe("UserService", () => {
         ),
         Layer.provideMerge(UserRepository.layer),
         Layer.provideMerge(AgentRepository.layer),
+        Layer.provideMerge(ProgramRepository.layer),
         Layer.provideMerge(PostgresPersistence.testLayer),
       );
 
@@ -376,6 +378,7 @@ describe("UserService", () => {
       ),
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
+      Layer.provideMerge(ProgramRepository.layer),
       Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
@@ -516,6 +519,7 @@ describe("UserService", () => {
         Layer.provide(identityTokenValidatorLayer),
         Layer.provideMerge(layerUsers),
         Layer.provideMerge(AgentRepository.layer),
+        Layer.provideMerge(ProgramRepository.layer),
         Layer.provideMerge(PostgresPersistence.testLayer),
       );
       return { layer };
@@ -895,6 +899,7 @@ describe("UserService", () => {
       Layer.provide(Layer.succeed(Authentication.IdentityTokenValidator, identityTokenValidator)),
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
+      Layer.provideMerge(ProgramRepository.layer),
       Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
@@ -1076,6 +1081,8 @@ describe("UserService", () => {
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
       Layer.provideMerge(AutomationRepository.layer),
+      // Saving an agent or an automation publishes its program.
+      Layer.provideMerge(ProgramRepository.layer),
       Layer.provideMerge(PostgresPersistence.testLayer),
     );
 

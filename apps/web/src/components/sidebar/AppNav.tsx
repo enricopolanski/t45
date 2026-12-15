@@ -1,6 +1,12 @@
 import { type Message, useTranslation } from "~/i18n/locale";
 import { Link, useLocation } from "@tanstack/react-router";
-import { InboxIcon, KanbanSquareIcon, LibraryBigIcon, MessagesSquareIcon } from "lucide-react";
+import {
+  InboxIcon,
+  KanbanSquareIcon,
+  LibraryBigIcon,
+  ListTodoIcon,
+  MessagesSquareIcon,
+} from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { api, type ApiSuccess } from "../../rpc/api";
@@ -23,6 +29,7 @@ export type NavLink = {
   readonly icon: ReactNode;
   readonly to:
     | "/my-work"
+    | "/tasks"
     | "/chats"
     | "/settings/projects"
     | "/settings/collections"
@@ -39,6 +46,8 @@ export type NavLink = {
 };
 
 const MY_WORK: NavLink = { label: "My work", icon: <InboxIcon />, to: "/my-work" };
+/** What programs ask of the person. */
+const TASKS: NavLink = { label: "Tasks", icon: <ListTodoIcon />, to: "/tasks" };
 /** Only admins chat. */
 const CHAT: NavLink = { label: "Chat", icon: <MessagesSquareIcon />, to: "/chats" };
 
@@ -50,7 +59,7 @@ export function AppNavSidebar() {
       <SidebarChromeHeader />
       <SidebarContent>
         <AppNavGroup label={null}>
-          <NavLinks links={isAdmin ? [MY_WORK, CHAT] : [MY_WORK]} />
+          <NavLinks links={isAdmin ? [MY_WORK, TASKS, CHAT] : [MY_WORK, TASKS]} />
         </AppNavGroup>
         <OpenBoards />
         <PublishedCollections />

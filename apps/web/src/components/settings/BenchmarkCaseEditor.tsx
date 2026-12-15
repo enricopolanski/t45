@@ -307,12 +307,12 @@ function CaseForm({
   const [editingRecord, setEditingRecord] = useState<CollectionRecordView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // A case drawn from a flow path can take a recorded run until it has one.
-  const canBindRun = draft?.flowEnding !== undefined && !draft.isRecorded;
+  // A case made for a step path can take a recorded run until it has one.
+  const canBindRun = draft?.stepEnding !== undefined && !draft.isRecorded;
   const reference = (canBindRun ? savedInput.data : null) ?? draft ?? savedInput.data;
-  // A case drawn from a flow path expects its ending once a run gives it a step.
-  const expectsEnding =
-    draft?.flowEnding !== undefined && selectedRun !== null && savedInput.data?.hasStep === true;
+  // A case made for a step path expects its ending once a run gives it a step.
+  const expectedEnding =
+    selectedRun !== null && savedInput.data?.hasStep === true ? draft?.stepEnding : undefined;
   const editingCollection = reference?.collections.find(
     ({ collection }) => collection.id === editingRecord?.collectionId,
   )?.collection;
@@ -334,7 +334,7 @@ function CaseForm({
   const newOutputSource = isRecordedOnly || stepFields.length > 0 ? "step" : "answer";
   const rows =
     editedRows ??
-    (recordedRows.length > 0 || expectsEnding
+    (recordedRows.length > 0 || expectedEnding !== undefined
       ? recordedRows
       : [newOutput(0, isRecordedOnly ? "step" : "answer")]);
   const isLoadingRun = origin === "history" && selectedRun !== null && savedInput.data === null;
@@ -379,7 +379,7 @@ function CaseForm({
     inputsReady &&
     title.trim() !== "" &&
     (draft !== undefined || description.trim() !== "") &&
-    (outputs.length + outcomes.length > 0 || expectsEnding) &&
+    (outputs.length + outcomes.length > 0 || expectedEnding !== undefined) &&
     handoff !== undefined &&
     outcomes.every((outcome) => outcome !== undefined) &&
     outputs.every(
@@ -506,7 +506,7 @@ function CaseForm({
           )}
           {origin === "adHoc" ? (
             <>
-              {draft?.flowEnding !== undefined && (
+              {draft?.stepEnding !== undefined && (
                 <p className="text-sm text-muted-foreground">
                   {t(
                     "Documents alone give the case no step, so add the outputs to check. A recorded run on the step also checks that it ends as the path does.",
@@ -571,11 +571,10 @@ function CaseForm({
                       ))}
                     </SelectPopup>
                   </Select>
-                  {history.length === 0 && (
-                    <p className="text-sm text-muted-foreground">
-                      {t("This agent has no finished runs.")}
-                    </p>
-                  )}
+                  <p className="text-sm text-muted-foreground">
+                    {history.length === 0 && `${t("This agent has no finished runs.")} `}
+                    {t("Runs on workflow steps you don't see are not listed.")}
+                  </p>
                 </Field>
               )}
               {isLoadingRun && savedInput.error === null && (
@@ -598,12 +597,11 @@ function CaseForm({
                       )}
                     </details>
                   )}
-                  {expectsEnding && (
+                  {expectedEnding !== undefined && (
                     <p>
                       {t(
-                        draft?.flowEnding?._tag === "stop"
-                          ? "Saving also checks that the step is blocked with a comment, as its path stops."
-                          : "Saving also checks that the step completes, as its path ends.",
+                        "Saving also checks that the step ends as its path does: {0}.",
+                        t(STEP_STATE_LABELS[expectedEnding]),
                       )}
                     </p>
                   )}
@@ -1090,7 +1088,7 @@ function OutcomeEditor({
         </Button>
       </div>
     );
-  const statuses = (["working", "blocked", "completed", "left"] as const).map((value) => ({
+  const statuses = (["working", "blocked", "completed"] as const).map((value) => ({
     value,
     label: t(STEP_STATE_LABELS[value]),
   }));

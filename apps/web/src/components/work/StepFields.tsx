@@ -27,7 +27,7 @@ import { type ComponentProps, type ReactNode, useId, useRef, useState } from "re
 import { attachmentUploadUrl, attachmentUrl, decodeUploadResult } from "../../lib/attachmentUrl";
 import { api } from "../../rpc/api";
 import { describeFailure } from "../../lib/failures";
-import { cn } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { makeFileDropHandlers } from "../chat/fileDrop";
 import { RecordShowcase } from "../collections/RecordDisplay";
 import { RecordDialog, RecordLink, RecordPicker, RecordTable } from "../collections/Records";
@@ -87,7 +87,12 @@ export async function uploadFile(file: File) {
 
 /** Uploads a file to the step as the value of its file field `fieldKey`. */
 export async function attachStepFile(stepId: string, file: File, fieldKey: string) {
-  await api("workflows.attachStepFile", { stepId, attachmentId: await uploadFile(file), fieldKey });
+  await api("workflows.attachStepFile", {
+    stepId,
+    commandId: randomUUID(),
+    attachmentId: await uploadFile(file),
+    fieldKey,
+  });
 }
 
 /** A download link for a step's file. */

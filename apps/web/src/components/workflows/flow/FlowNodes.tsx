@@ -15,7 +15,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 
 import type { FlowDraft } from "./flowDraft";
 import { type Point, roundedPath } from "./flowLayout";
-import { type FlowSpotBubble, ResultBubble } from "./FlowResults";
 
 type FlowNodeDraft = FlowDraft["nodes"][number];
 type FlowEdgeDraft = FlowDraft["edges"][number];
@@ -26,10 +25,6 @@ export type FlowNodeData = {
   readonly ownerTitle: string | null;
   readonly hasProblem: boolean;
   readonly isEditable: boolean;
-  /** Whether another path than the node's is highlighted. */
-  readonly isDimmed: boolean;
-  /** What a chosen benchmark run did here. */
-  readonly result: FlowSpotBubble | null;
 };
 export type FlowCanvasNode = Node<FlowNodeData>;
 
@@ -37,11 +32,6 @@ export type FlowEdgeData = {
   readonly edge: FlowEdgeDraft;
   readonly points: ReadonlyArray<Point>;
   readonly labelAt: Point;
-  /** Whether the arrow is on the highlighted path, or off it while one is. */
-  readonly highlight: "on" | "off" | null;
-  /** What a chosen benchmark run did along the arrow, shown beside its label: an unlabelled
-   * arrow leads on from or into a node that shows the same. */
-  readonly result: FlowSpotBubble | null;
   readonly onSelect: () => void;
 };
 export type FlowCanvasEdge = Edge<FlowEdgeData>;
@@ -74,21 +64,17 @@ const ring = (selected: boolean, hasProblem: boolean) =>
 
 function BoxNode({ data, selected }: NodeProps<FlowCanvasNode>) {
   const t = useTranslation();
-  const { node, ownerTitle, hasProblem, isEditable, isDimmed, result } = data;
+  const { node, ownerTitle, hasProblem, isEditable } = data;
   if (node._tag !== "box") return null;
   const outputs = node.outputs ?? [];
   return (
     <div
       className={cn(
-        "group relative w-64 rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-xs transition-[box-shadow,opacity] hover:shadow-sm",
+        "group relative w-64 rounded-xl border border-border bg-card px-3.5 py-2.5 shadow-xs transition-shadow hover:shadow-sm",
         ring(selected, hasProblem),
-        isDimmed && "opacity-35",
       )}
     >
       <Handles isEditable={isEditable} />
-      {result === null ? null : (
-        <ResultBubble bubble={result} className="absolute -top-2.5 right-2" />
-      )}
       <p className="text-sm leading-snug whitespace-pre-line text-foreground">{node.title}</p>
       {ownerTitle !== null || outputs.length > 0 ? (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2">
@@ -121,14 +107,11 @@ export const DECISION_SIZE = { width: 260, height: 150 } as const;
 const { width: W, height: H } = DECISION_SIZE;
 
 function DecisionNode({ data, selected }: NodeProps<FlowCanvasNode>) {
-  const { node, hasProblem, isEditable, isDimmed, result } = data;
+  const { node, hasProblem, isEditable } = data;
   if (node._tag !== "decision") return null;
   return (
     <div
-      className={cn(
-        "group relative flex items-center justify-center transition-opacity",
-        isDimmed && "opacity-35",
-      )}
+      className="group relative flex items-center justify-center"
       style={{ width: W, height: H }}
     >
       <Handles isEditable={isEditable} />
@@ -150,15 +133,12 @@ function DecisionNode({ data, selected }: NodeProps<FlowCanvasNode>) {
       <p className="relative line-clamp-3 max-w-32 text-center text-sm leading-snug font-medium whitespace-pre-line text-warning-foreground">
         {node.question}
       </p>
-      {result === null ? null : (
-        <ResultBubble bubble={result} className="absolute bottom-6 left-1/2 -translate-x-1/2" />
-      )}
     </div>
   );
 }
 
 function PillNode({ data, selected }: NodeProps<FlowCanvasNode>) {
-  const { node, hasProblem, isEditable, isDimmed, result } = data;
+  const { node, hasProblem, isEditable } = data;
   if (node._tag === "box" || node._tag === "decision") return null;
   const tone = {
     start: "border-primary/25 bg-primary/6 text-primary",
@@ -169,16 +149,12 @@ function PillNode({ data, selected }: NodeProps<FlowCanvasNode>) {
   return (
     <div
       className={cn(
-        "group relative flex max-w-64 items-center gap-2 rounded-full border bg-card px-3.5 py-2 shadow-xs transition-opacity",
+        "group relative flex max-w-64 items-center gap-2 rounded-full border bg-card px-3.5 py-2 shadow-xs",
         tone,
         ring(selected, hasProblem),
-        isDimmed && "opacity-35",
       )}
     >
       <Handles isEditable={isEditable} />
-      {result === null ? null : (
-        <ResultBubble bubble={result} className="absolute -top-2.5 right-3" />
-      )}
       <Icon className="size-3.5 shrink-0 opacity-80" aria-hidden />
       <p className="text-sm leading-snug font-medium whitespace-pre-line">{node.title}</p>
     </div>
@@ -199,25 +175,23 @@ const LABEL_LAYER = 1001;
 /** An arrow along its laid-out route; a resume arrow is dotted and names itself on hover. */
 function FlowArrow({ data, selected, markerEnd }: EdgeProps<FlowCanvasEdge>) {
   if (data === undefined || data.points.length === 0) return null;
-  const { edge, points, labelAt, highlight, result, onSelect } = data;
+  const { edge, points, labelAt, onSelect } = data;
   const isResume = edge.isResume === true;
   const path = roundedPath(points);
-  const isOn = selected || highlight === "on";
   return (
     <>
       <path
         d={path}
         fill="none"
         className={cn(
-          "transition-[stroke,opacity]",
-          isOn
+          "transition-[stroke]",
+          selected
             ? "stroke-primary"
             : isResume
               ? "stroke-muted-foreground/60"
               : "stroke-border-strong/80",
-          highlight === "off" && "opacity-30",
         )}
-        strokeWidth={isOn ? 2 : 1.4}
+        strokeWidth={selected ? 2 : 1.4}
         strokeDasharray={isResume ? "3 5" : undefined}
         strokeLinecap="round"
         markerEnd={markerEnd}
@@ -243,8 +217,7 @@ function FlowArrow({ data, selected, markerEnd }: EdgeProps<FlowCanvasEdge>) {
                     aria-label={edge.label}
                     className={cn(
                       "flex items-center rounded-full border bg-background p-1 text-muted-foreground",
-                      isOn ? "border-primary/40 text-primary" : "border-dashed border-border",
-                      highlight === "off" && "opacity-30",
+                      selected ? "border-primary/40 text-primary" : "border-dashed border-border",
                     )}
                   />
                 }
@@ -263,9 +236,10 @@ function FlowArrow({ data, selected, markerEnd }: EdgeProps<FlowCanvasEdge>) {
             type="button"
             onClick={onSelect}
             className={cn(
-              "pointer-events-auto absolute max-w-52 rounded-md border bg-background px-1.5 py-0.5 text-center text-xs leading-tight shadow-xs transition-opacity",
-              isOn ? "border-primary/40 text-foreground" : "border-border text-muted-foreground",
-              highlight === "off" && "opacity-30",
+              "pointer-events-auto absolute max-w-52 rounded-md border bg-background px-1.5 py-0.5 text-center text-xs leading-tight shadow-xs",
+              selected
+                ? "border-primary/40 text-foreground"
+                : "border-border text-muted-foreground",
             )}
             style={{
               transform: `translate(-50%, -50%) translate(${labelAt.x}px, ${labelAt.y}px)`,
@@ -274,7 +248,6 @@ function FlowArrow({ data, selected, markerEnd }: EdgeProps<FlowCanvasEdge>) {
             }}
           >
             {edge.label}
-            {result === null ? null : <ResultBubble bubble={result} className="ms-1.5" />}
           </button>
         </EdgeLabelRenderer>
       ) : null}

@@ -77,17 +77,35 @@ export class AttachmentSizeError extends Schema.TaggedError<AttachmentSizeError>
   }
 }
 
+/**
+ * Who uses a pending upload: its uploader, and when that is an agent, the run that uploaded it.
+ * Two runs of one agent act for different people, so one run never takes the other's files.
+ */
+type Claimant = {
+  readonly actor: string;
+  readonly executionId?: string | undefined;
+};
+
 export class AttachmentRepository extends Context.Service<
   AttachmentRepository,
   {
-    /** Stores the body as a pending upload under a new id, sharing the blob of identical bytes. */
+    /**
+     * Stores the body as a pending upload under a new id, sharing the blob of identical bytes.
+     * `executionId` is the agent run whose token uploads it: only that run may claim it.
+     */
     readonly upload: <E>(
       input: AttachmentUploadInput,
       uploader: string,
       body: Stream.Stream<Uint8Array, E>,
+      executionId?: string,
     ) => Effect.Effect<Attachment, AttachmentSizeError | AttachmentNameError | E>;
     readonly get: (id: AttachmentId) => Effect.Effect<Attachment | null>;
     readonly forIds: (ids: ReadonlyArray<AttachmentId>) => Effect.Effect<ReadonlyArray<Attachment>>;
+    /** The attachments among `ids` that `claimant` uploaded, in the order of `ids`. */
+    readonly forIdsUploadedBy: (
+      ids: ReadonlyArray<AttachmentId>,
+      claimant: Claimant,
+    ) => Effect.Effect<ReadonlyArray<Attachment>>;
     readonly forStep: (stepId: string) => Effect.Effect<ReadonlyArray<Attachment>>;
     readonly bindToChat: (
       chatId: ChatId,
@@ -95,12 +113,14 @@ export class AttachmentRepository extends Context.Service<
       from: string | null,
     ) => Effect.Effect<void, Refused>;
     readonly chatsHolding: (id: AttachmentId) => Effect.Effect<ReadonlyArray<ChatId>>;
-    readonly claimForStep: (input: {
-      readonly id: AttachmentId;
-      readonly actor: string;
-      readonly stepId: string;
-      readonly fieldKey: string | null;
-    }) => Effect.Effect<Attachment | null>;
+    /** Gives a pending upload of `actor`, from the same run when an agent run claims it, to a step. */
+    readonly claimForStep: (
+      input: Claimant & {
+        readonly id: AttachmentId;
+        readonly stepId: string;
+        readonly fieldKey: string | null;
+      },
+    ) => Effect.Effect<Attachment | null>;
     /** Keeps a pending upload as a private file for all versions of the workflow. */
     readonly claimForWorkflow: (
       id: AttachmentId,
@@ -111,13 +131,14 @@ export class AttachmentRepository extends Context.Service<
       id: AttachmentId,
       workflowId: string,
     ) => Effect.Effect<Attachment | null>;
-    /** Gives a pending upload of `actor` to a collection record's file field. */
-    readonly claimForCollection: (input: {
-      readonly id: AttachmentId;
-      readonly actor: string;
-      readonly collectionId: string;
-      readonly fieldKey: string;
-    }) => Effect.Effect<Attachment | null>;
+    /** Gives a pending upload of `actor`, from the same run when an agent run claims it, to a record's file field. */
+    readonly claimForCollection: (
+      input: Claimant & {
+        readonly id: AttachmentId;
+        readonly collectionId: string;
+        readonly fieldKey: string;
+      },
+    ) => Effect.Effect<Attachment | null>;
     readonly detach: (id: AttachmentId) => Effect.Effect<void>;
     readonly release: (chatId: ChatId) => Effect.Effect<void>;
     readonly sweep: Effect.Effect<void>;
@@ -153,17 +174,28 @@ const make = Effect.gen(function* () {
     AND ${notHeldByWorkflow}`;
 
   const columns = sql.literal(COLUMNS);
+  const uploadedBy = (claimant: Claimant) =>
+    sql`uploader_id = ${claimant.actor}
+      AND execution_id IS NOT DISTINCT FROM ${claimant.executionId ?? null}`;
   const select = (where: Statement.Fragment) =>
     sql`SELECT ${columns} FROM attachments WHERE ${where}`.pipe(
       Effect.flatMap(decodeAttachments),
       Effect.orDie,
     );
 
+  /** The attachments `where` finds among `ids`, in the order of `ids`. */
+  const selectInOrder = (ids: ReadonlyArray<AttachmentId>, where: Statement.Fragment) =>
+    ids.length === 0
+      ? Effect.succeed([])
+      : select(where).pipe(
+          Effect.map((found) => ids.flatMap((id) => found.filter((file) => file.id === id))),
+        );
+
   const get: AttachmentRepository["Service"]["get"] = (id) =>
     select(sql`id = ${id}`).pipe(Effect.map(([attachment]) => attachment ?? null));
 
   const upload: AttachmentRepository["Service"]["upload"] = Effect.fnUntraced(
-    function* (input, uploader, body) {
+    function* (input, uploader, body, executionId) {
       const name = displayFileName(input.name);
       if (!name || name === "." || name === "..") return yield* new AttachmentNameError();
       const extension =
@@ -177,8 +209,10 @@ const make = Effect.gen(function* () {
           Effect.fail(new AttachmentSizeError({ expected: input.sizeBytes, received })),
         ),
       );
-      return yield* sql`INSERT INTO attachments (id, name, mime_type, size_bytes, uploader_id, created_at, blob_key)
-      VALUES (${id}, ${name}, ${input.mimeType}, ${input.sizeBytes}, ${uploader}, ${yield* nowIso}, ${blobKey})
+      return yield* sql`INSERT INTO attachments (id, name, mime_type, size_bytes, uploader_id,
+        execution_id, created_at, blob_key)
+      VALUES (${id}, ${name}, ${input.mimeType}, ${input.sizeBytes}, ${uploader},
+        ${executionId ?? null}, ${yield* nowIso}, ${blobKey})
       RETURNING ${columns}`.pipe(
         Effect.flatMap(([row]) => decodeAttachment(row)),
         Effect.orDie,
@@ -218,12 +252,10 @@ const make = Effect.gen(function* () {
 
     upload,
 
-    forIds: (ids) =>
-      ids.length === 0
-        ? Effect.succeed([])
-        : select(inJsonList(sql, "id", ids)).pipe(
-            Effect.map((found) => ids.flatMap((id) => found.filter((file) => file.id === id))),
-          ),
+    forIds: (ids) => selectInOrder(ids, inJsonList(sql, "id", ids)),
+
+    forIdsUploadedBy: (ids, claimant) =>
+      selectInOrder(ids, sql`${inJsonList(sql, "id", ids)} AND ${uploadedBy(claimant)}`),
 
     forStep: (stepId) => select(sql`step_id = ${stepId} ORDER BY created_at, id`),
 
@@ -274,12 +306,11 @@ const make = Effect.gen(function* () {
         Effect.orDie,
       ),
 
+    // A file has one holder, so letting it go never takes it from another.
     claimForStep: (input) =>
       sql`UPDATE attachments SET step_id = ${input.stepId},
           field_key = ${input.fieldKey}
-        WHERE id = ${input.id} AND step_id IS NULL AND uploader_id = ${input.actor}
-          AND NOT EXISTS (SELECT 1 FROM chat_attachments c WHERE c.attachment_id = attachments.id)
-          AND ${notHeldByWorkflow}
+        WHERE id = ${input.id} AND ${unheld} AND ${uploadedBy(input)}
         RETURNING ${columns}`.pipe(
         Effect.flatMap(decodeAttachments),
         Effect.orDie,
@@ -290,7 +321,7 @@ const make = Effect.gen(function* () {
       sql`INSERT INTO workflow_attachments (attachment_id, workflow_id)
         SELECT id, ${workflowId} FROM attachments
         WHERE id = ${id} AND (
-          (uploader_id = ${uploader} AND ${unheld})
+          (${uploadedBy({ actor: uploader })} AND ${unheld})
           OR EXISTS (SELECT 1 FROM workflow_attachments WHERE attachment_id = ${id}
             AND workflow_id = ${workflowId})
         )
@@ -309,7 +340,7 @@ const make = Effect.gen(function* () {
     claimForCollection: (input) =>
       sql`UPDATE attachments SET collection_id = ${input.collectionId},
           field_key = ${input.fieldKey}
-        WHERE id = ${input.id} AND ${unheld} AND uploader_id = ${input.actor}
+        WHERE id = ${input.id} AND ${unheld} AND ${uploadedBy(input)}
         RETURNING ${columns}`.pipe(
         Effect.flatMap(decodeAttachments),
         Effect.orDie,

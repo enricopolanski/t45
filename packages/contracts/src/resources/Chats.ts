@@ -13,6 +13,7 @@ import {
   Input,
   InputId,
   InputPayload,
+  InputState,
   MESSAGE_MAX_INPUT_CHARS,
   Refused,
   Report,
@@ -61,11 +62,16 @@ export const ChatMessage = Schema.Struct({
 });
 export type ChatMessage = typeof ChatMessage.Type;
 
-/** An input T45 saved that the agent hasn't taken up yet; a member can still cancel it. */
+/**
+ * An input not yet in the conversation: queued, which its member can still cancel; sent, on its
+ * way to the agent; or interrupted with the turn that took it, which its member sends again or
+ * discards.
+ */
 export const PendingInput = Schema.Struct({
   inputId: InputId,
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
+  state: InputState.pick(["queued", "sent", "interrupted"]),
   createdAt: Input.fields.createdAt,
 });
 export type PendingInput = typeof PendingInput.Type;
@@ -214,6 +220,10 @@ export const Chats = RpcGroup.make(
     },
     error: ChatErrors,
   }),
+  /**
+   * Withdraws an input no turn holds: a queued one, or one its turn left interrupted. One a turn
+   * took is `already_taken`: stop the turn instead.
+   */
   Rpc.make("cancel", { payload: { chatId: ChatId, inputId: InputId }, error: ChatErrors }),
   Rpc.make("delete", { payload: { chatId: ChatId }, error: ChatErrors }),
   Rpc.make("dismiss", {
@@ -221,6 +231,8 @@ export const Chats = RpcGroup.make(
     error: ChatErrors,
   }),
   Rpc.make("rename", { payload: { chatId: ChatId, title: Title }, error: ChatErrors }),
+  /** Queues an interrupted input again, for the chat's next turn to send. */
+  Rpc.make("resend", { payload: { chatId: ChatId, inputId: InputId }, error: ChatErrors }),
   /**
    * A member's message to the chat's agent. T45 saves it before answering, and the chat's execution
    * delivers it; repeating it with the same `inputId` is a no-op, and with different

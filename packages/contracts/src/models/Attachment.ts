@@ -4,8 +4,12 @@ import { StringId, AttachmentId, NonNegativeInt, TrimmedNonEmptyString } from ".
 
 export const MESSAGE_MAX_ATTACHMENTS = 100;
 export const ATTACHMENT_MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const MESSAGE_MAX_TOTAL_IMAGE_BYTES = 80 * 1024 * 1024;
 export const ATTACHMENT_MAX_FILE_BYTES = 50 * 1024 * 1024;
+/**
+ * A message's or question response's attachments together: a file's own limit, so any file can go
+ * alone, with room left in the runner's request for the agent's setup.
+ */
+export const MESSAGE_MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 export const ATTACHMENT_IMAGE_MIME_TYPES = [
   "image/gif",
   "image/jpeg",
@@ -58,18 +62,11 @@ export const ChatAttachment = Schema.Union([ChatImageAttachment, ChatFileAttachm
 export type ChatAttachment = typeof ChatAttachment.Type;
 
 export function limitRefusal(
-  attachments: ReadonlyArray<Pick<ChatAttachment, "type" | "mimeType" | "sizeBytes">>,
-): "too_many_files" | "images_too_large" | null {
+  attachments: ReadonlyArray<Pick<ChatAttachment, "sizeBytes">>,
+): "too_many_files" | "attachments_too_large" | null {
   if (attachments.length > MESSAGE_MAX_ATTACHMENTS) return "too_many_files";
-  const imageBytes = attachments.reduce(
-    (total, attachment) =>
-      total +
-      (attachment.type === "image" || isAttachmentImageMimeType(attachment.mimeType)
-        ? attachment.sizeBytes
-        : 0),
-    0,
-  );
-  return imageBytes > MESSAGE_MAX_TOTAL_IMAGE_BYTES ? "images_too_large" : null;
+  const bytes = attachments.reduce((total, attachment) => total + attachment.sizeBytes, 0);
+  return bytes > MESSAGE_MAX_ATTACHMENT_BYTES ? "attachments_too_large" : null;
 }
 
 export class Attachment extends Schema.Opaque<Attachment>()(

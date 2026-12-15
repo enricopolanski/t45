@@ -8,7 +8,7 @@ import {
   parseModelReference,
   Refused,
 } from "@t45/contracts/models/Agent";
-import { lastAdminRefusal } from "@t45/contracts/models/User";
+import type { ProviderId } from "@t45/contracts/models/Provider";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { Agents } from "@t45/contracts/resources/Agents";
 import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
@@ -22,7 +22,6 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
-import { UserRepository } from "../org/UserRepository.ts";
 import { CommandLogRepository } from "../persistence/CommandLogRepository.ts";
 import { WorkflowRepository } from "../workflows/WorkflowRepository.ts";
 import { AgentRepository } from "./AgentRepository.ts";
@@ -105,7 +104,6 @@ const decodeAnthropicModels = HttpClientResponse.schemaBodyJson(
 
 export const layer = Agents.middleware(Authorization).toLayer(
   Effect.gen(function* () {
-    const users = yield* UserRepository;
     const agents = yield* AgentRepository;
     const collectionRecords = yield* CollectionRecordRepository;
     const skills = yield* SkillRepository;
@@ -143,15 +141,18 @@ export const layer = Agents.middleware(Authorization).toLayer(
       ),
       Effect.cachedWithTTL("5 minutes"),
     );
+    /** A provider's keys no provider refused, oldest first. */
+    const keysOf = (provider: ProviderId) =>
+      apiKeys(collectionRecords).pipe(
+        Effect.map((keys) => keys.filter((key) => key.provider === provider && !key.isRefused)),
+      );
     /** The models Anthropic offers each of its keys in the API keys collection, by the key's name. */
     const anthropicModels = yield* Cache.make({
       capacity: 16,
       timeToLive: "5 minutes",
       lookup: (name: string) =>
         Effect.gen(function* () {
-          const stored = (yield* apiKeys(collectionRecords)).find(
-            (key) => key.provider === "anthropic" && !key.isRefused && key.name === name,
-          );
+          const stored = (yield* keysOf("anthropic")).find((key) => key.name === name);
           if (stored === undefined) return [];
           const response = yield* httpClient.execute(
             HttpClientRequest.get(ANTHROPIC_MODELS_URL).pipe(
@@ -194,9 +195,8 @@ export const layer = Agents.middleware(Authorization).toLayer(
     );
     /** OpenCode Go's models, and Anthropic's and OpenAI's once the API keys collection has a key for them. */
     const models = Effect.gen(function* () {
-      const keys = (yield* apiKeys(collectionRecords)).filter((key) => !key.isRefused);
-      const anthropicKey = keys.find((key) => key.provider === "anthropic");
-      const hasOpenAiKey = keys.some((key) => key.provider === "openai");
+      const [anthropicKey] = yield* keysOf("anthropic");
+      const hasOpenAiKey = (yield* keysOf("openai")).length > 0;
       const lists = yield* Effect.all(
         [
           openCodeGoModels,
@@ -209,55 +209,49 @@ export const layer = Agents.middleware(Authorization).toLayer(
       );
       return lists.flat();
     }).pipe(Effect.timeout("15 seconds"));
-    /** Only changed models require the provider, so setup edits can survive an outage. */
-    const requireSetup = Effect.fnUntraced(function* (
-      draft: Pick<Agent, "skills" | "capabilities"> &
-        Partial<Pick<Agent, "model" | "fallbackModel" | "lastResortModel">>,
-      before?: Agent,
-    ) {
-      const changed = (["model", "fallbackModel", "lastResortModel"] as const)
-        .map((field) => (draft[field] === before?.[field] ? null : draft[field]))
-        .filter((model) => typeof model === "string");
-      if (changed.length) {
-        const offered = yield* models.pipe(Effect.orElseSucceed(() => []));
-        for (const model of changed) {
+    const requireOfferedModel = (model: string) =>
+      models.pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.flatMap((offered) => {
           const { slug, effort } = parseModelReference(model);
           const entry = offered.find((candidate) => candidate.slug === slug);
-          if (!entry || (effort !== null && !entry.efforts.includes(effort)))
-            return yield* new Refused({ reason: "model_unavailable" });
-        }
-      }
-      for (const id of new Set(draft.skills)) {
-        if (!(yield* skills.get(id))) return yield* new Refused({ reason: "skill_not_found" });
-      }
-      for (const id of new Set(draft.capabilities)) {
-        if (!(yield* capabilities.get(id)))
-          return yield* new Refused({ reason: "capability_not_found" });
+          return entry !== undefined && (effort === null || entry.efforts.includes(effort))
+            ? Effect.void
+            : new Refused({ reason: "model_unavailable" });
+        }),
+      );
+    /** Each of the agent's models its provider offers, but those an update leaves as they were. */
+    const requireOfferedModels = Effect.fnUntraced(function* (
+      draft: Partial<Pick<Agent, "model" | "fallbackModel" | "lastResortModel">>,
+      before?: Agent,
+    ) {
+      for (const field of ["model", "fallbackModel", "lastResortModel"] as const) {
+        const model = draft[field];
+        if (typeof model === "string" && model !== before?.[field])
+          yield* requireOfferedModel(model);
       }
     });
-
-    const changeMembership = (
-      id: string,
-      change: (agent: Agent) => Effect.Effect<Agent, Refused>,
-    ) =>
-      agents
-        .modify(
-          id,
-          Effect.fnUntraced(function* (current) {
-            const next = yield* change(current);
-            if (current === next) return current;
-            if (current.role === "admin" && current.status === "active") {
-              const refusal = lastAdminRefusal(
-                yield* users.list,
-                yield* agents.listSummaries,
-                current.id,
-              );
-              if (refusal !== null) return yield* new Refused({ reason: refusal });
-            }
-            return { ...next, updatedAt: yield* DateTime.now };
-          }),
-        )
-        .pipe(users.withMembershipLock);
+    const requireSkills = (skillIds: ReadonlyArray<string>) =>
+      Effect.forEach(skillIds, (skillId) =>
+        skills
+          .get(skillId)
+          .pipe(
+            Effect.flatMap((skill) =>
+              skill === null ? new Refused({ reason: "skill_not_found" }) : Effect.void,
+            ),
+          ),
+      );
+    const save = (agent: Agent) => agents.save(agent).pipe(Effect.as(agent));
+    const requireCapabilities = (capabilityIds: ReadonlyArray<string>) =>
+      Effect.forEach(capabilityIds, (capabilityId) =>
+        capabilities
+          .get(capabilityId)
+          .pipe(
+            Effect.flatMap((capability) =>
+              capability === null ? new Refused({ reason: "capability_not_found" }) : Effect.void,
+            ),
+          ),
+      );
 
     return Agents.of({
       "agents.list": () =>
@@ -278,24 +272,29 @@ export const layer = Agents.middleware(Authorization).toLayer(
       "agents.get": ({ agentId }) => find(agentId),
       "agents.archive": ({ agentId }) =>
         Effect.gen(function* () {
-          yield* findCustom(agentId);
-          return yield* changeMembership(
-            agentId,
+          const agent = yield* findCustom(agentId);
+          if (agent.status === "archived") return agent;
+          // An agent that a step of some workflow version reaches, through an automation that
+          // isn't archived, stays active. Checked in the archive's own transaction.
+          const archived = yield* agents.modify(
+            agent.id,
             Effect.fnUntraced(function* (current) {
-              if (current.status === "archived") return current;
               for (const automation of yield* automations.listForAgent(current.id)) {
                 if ((yield* workflows.listAttaching(automation.id)).length > 0)
                   return yield* new Refused({ reason: "attached_to_workflow" });
               }
-              return { ...current, status: "archived" as const };
+              return { ...current, status: "archived" as const, updatedAt: yield* DateTime.now };
             }),
           );
+          return archived ?? (yield* new NotFound());
         }),
       "agents.create": (draft) =>
         Effect.gen(function* () {
-          yield* requireSetup(draft);
+          yield* requireOfferedModels(draft);
+          yield* requireSkills(draft.skills);
+          yield* requireCapabilities(draft.capabilities);
           const now = yield* DateTime.now;
-          const agent: Agent = {
+          return yield* save({
             id: yield* random.uuidV4(),
             hasSummarizer: false,
             isContainerless: false,
@@ -308,54 +307,73 @@ export const layer = Agents.middleware(Authorization).toLayer(
             role: "member",
             createdAt: now,
             updatedAt: now,
-          };
-          yield* agents.save(agent);
-          return agent;
+          });
         }),
       "agents.publish": ({ agentId }) =>
-        agents.modify(
-          agentId,
-          Effect.fnUntraced(function* (current) {
-            const { id } = yield* CurrentActor;
-            if (current.creatorUserId !== id) return yield* new NotFound();
-            if (current.isPublished) return current;
-            const now = yield* DateTime.now;
-            yield* commandLog.append({
-              command: "agents.publish",
-              actorId: id,
-              chatId: null,
-              details: { agentId },
-              createdAt: now,
-            });
-            return { ...current, isPublished: true, updatedAt: now };
-          }),
-        ),
+        Effect.gen(function* () {
+          const { id } = yield* CurrentActor;
+          const agent = yield* agents.get(agentId);
+          if (agent === null || agent.creatorUserId !== id) return yield* new NotFound();
+          // The log entry commits with the publication it records.
+          const published = yield* agents
+            .modify(
+              agent.id,
+              Effect.fnUntraced(function* (current) {
+                if (current.isPublished) return current;
+                yield* commandLog.append({
+                  command: "agents.publish",
+                  actorId: id,
+                  details: { agentId: current.id },
+                });
+                return { ...current, isPublished: true, updatedAt: yield* DateTime.now };
+              }),
+            )
+            .pipe(Effect.orDie);
+          return published ?? (yield* new NotFound());
+        }),
       "agents.update": ({ agentId, ...draft }) =>
         Effect.gen(function* () {
           const agent = yield* findCustom(agentId);
           const actor = yield* CurrentActor;
-          const allowed = (current: Agent) =>
-            actor.chatId === undefined ||
-            (actor.id !== agentId && hasOnlyInstructionOrModelChanges(current, draft));
-          const denied = new AccessDenied({
-            message:
-              "An agent changes only another agent's instructions and models, never its own setup.",
-          });
-          if (!allowed(agent)) return yield* denied;
-          // Provider lookups run outside the transaction. Recheck the grant on the locked setup.
-          yield* requireSetup(draft, agent);
-          return yield* agents.modify(
-            agentId,
+          yield* requireOfferedModels(draft, agent);
+          yield* requireSkills(draft.skills);
+          yield* requireCapabilities(draft.capabilities);
+          const updated = yield* agents.modify(
+            agent.id,
             Effect.fnUntraced(function* (current) {
-              if (!allowed(current)) return yield* denied;
+              // An agent tunes other agents' instructions and models; people change the rest.
+              // Checked on the locked row the update writes, so a capability a manager removed
+              // meanwhile isn't granted back.
+              if (
+                actor.chatId !== undefined &&
+                (actor.id === agentId || !hasOnlyInstructionOrModelChanges(current, draft))
+              )
+                return yield* new AccessDenied({
+                  message:
+                    "An agent changes only another agent's instructions and models, never its own setup.",
+                });
+              // The log entry commits with the change it records.
+              yield* commandLog.append({
+                command: "agents.update",
+                actorId: actor.id,
+                details: { agentId: current.id },
+              });
               return { ...current, ...draft, updatedAt: yield* DateTime.now };
             }),
           );
+          return updated ?? (yield* new NotFound());
         }),
       "agents.changeRole": ({ agentId, role }) =>
-        changeMembership(agentId, (current) =>
-          Effect.succeed(current.role === role ? current : { ...current, role }),
-        ),
+        Effect.gen(function* () {
+          const changed = yield* agents.modify(
+            agentId,
+            Effect.fnUntraced(function* (current) {
+              if (current.role === role) return current;
+              return { ...current, role, updatedAt: yield* DateTime.now };
+            }),
+          );
+          return changed ?? (yield* new NotFound());
+        }),
     });
   }),
 );

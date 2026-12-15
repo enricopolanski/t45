@@ -13,7 +13,7 @@ import { Fragment, type ReactNode, useState } from "react";
 import { useLocale, useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
-import { cn } from "../../lib/utils";
+import { cn, randomUUID } from "../../lib/utils";
 import { api } from "../../rpc/api";
 import { listImageUrls } from "../collections/RecordDisplay";
 import { formatRecordValue } from "../collections/Records";
@@ -503,6 +503,7 @@ function ItemForm({
     void run(() =>
       api("workflows.setCalculatedItem", {
         stepId,
+        commandId: randomUUID(),
         recordKey: item.key,
         fieldId,
         values: Object.fromEntries(
@@ -588,6 +589,7 @@ function ItemForm({
                     void run(() =>
                       api("workflows.setCalculatedStepRow", {
                         stepId,
+                        commandId: randomUUID(),
                         rowId,
                         revision,
                         values: { [editorId]: value },
@@ -605,6 +607,7 @@ function ItemForm({
                                 void run(() =>
                                   api("workflows.setCalculatedStepRow", {
                                     stepId,
+                                    commandId: randomUUID(),
                                     rowId,
                                     revision,
                                     values: { [editor.id]: value },
@@ -639,6 +642,7 @@ function ItemForm({
                 void run(() =>
                   api("workflows.excludeCalculatedItem", {
                     stepId,
+                    commandId: randomUUID(),
                     recordKey: item.key,
                     reason: null,
                   }),

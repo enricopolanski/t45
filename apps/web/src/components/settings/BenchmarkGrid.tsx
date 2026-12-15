@@ -50,7 +50,6 @@ export const formatMeasurement = ({ cost, elapsedMs }: Attempt["candidate"]) =>
 export const OUTCOME_LABELS = {
   completed: "Completed",
   working: "Still open",
-  left: stepperStatus.left.label,
   blocked: stepperStatus.blocked.label,
 } as const;
 

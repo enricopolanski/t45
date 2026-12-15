@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import { expect, test } from "../fixtures.ts";
 import { expectRpcFailure, rpc } from "../rpc.ts";
 
@@ -123,10 +125,17 @@ test("recalculates manual inputs and completes the step with the approved versio
   const { stepId } = await rpc<{ stepId: string }>(page, "workflows.startTicket", {
     projectId,
     title: "November request",
+    commandId: NodeCrypto.randomUUID(),
   });
-  await rpc(page, "workflows.setStepField", { stepId, fieldKey: "base_total", value: 100 });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    commandId: NodeCrypto.randomUUID(),
+    fieldKey: "base_total",
+    value: 100,
+  });
   const { nextStepId } = await rpc<{ nextStepId: string }>(page, "workflows.markStepDone", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
   });
   await page.goto(`/my-work/${nextStepId}`);
   const getStep = () =>
@@ -145,6 +154,7 @@ test("recalculates manual inputs and completes the step with the approved versio
     "workflows.approveCalculatedStep",
     {
       stepId: nextStepId,
+      commandId: NodeCrypto.randomUUID(),
       revision: before.revision,
     },
     "calculation_changed",
@@ -152,12 +162,15 @@ test("recalculates manual inputs and completes the step with the approved versio
   await expectRpcFailure(
     page,
     "workflows.markStepDone",
-    { stepId: nextStepId },
+    { stepId: nextStepId, commandId: NodeCrypto.randomUUID() },
     "calculation_changed",
   );
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByText("Approved", { exact: true })).toBeVisible();
-  await rpc(page, "workflows.markStepDone", { stepId: nextStepId });
+  await rpc(page, "workflows.markStepDone", {
+    stepId: nextStepId,
+    commandId: NodeCrypto.randomUUID(),
+  });
   const final = await getStep();
   expect(final.step.status.type).toBe("completed");
   expect(final.step.values.value_out).toBe(80);

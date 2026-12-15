@@ -1,5 +1,3 @@
-import { Execution } from "../models/Program.ts";
-import { WorkflowChart, WorkflowMessage } from "../models/WorkflowDefinition.ts";
 import { Session } from "@opencode/schema/session";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -79,7 +77,10 @@ export const ProjectView = Schema.Struct({
   latest: WorkflowVersion,
   /** Who works on each of the workflow's steps; sub-steps have their step's members. */
   members: Schema.Array(Schema.Struct(Struct.pick(stepMember, ["stepId", "userId"]))),
-  openTickets: Schema.Array(Schema.Struct(Struct.pick(Ticket.fields, ["id", "title", "status"]))),
+  /** Each with the version it runs on, which may be older than the adopted one. */
+  openTickets: Schema.Array(
+    Schema.Struct(Struct.pick(Ticket.fields, ["id", "title", "status", "workflowVersionId"])),
+  ),
   /** Whether the viewer is one of the project's listed admins, who alone cancel its tickets. */
   canCancelTickets: Schema.Boolean,
 });
@@ -147,6 +148,11 @@ export type ProjectBoardView = typeof ProjectBoardView.Type;
 
 const ticket = { ticketId: StringId };
 const step = { stepId: StringId };
+/**
+ * Every command on a ticket names itself, so that a repeated request acts once and answers what
+ * the first did.
+ */
+const command = { commandId: Schema.String };
 const stepDefinition = { ...ticket, stepDefinitionId: StringId };
 const recordAssociation = {
   ...step,
@@ -202,7 +208,7 @@ export class FieldView extends Schema.Opaque<FieldView>()(
     isMarkdown: Schema.optionalKey(Schema.Boolean),
     /** Whether the text is a collection's secret, shown only by its last characters. */
     isSecret: Schema.optionalKey(Schema.Boolean),
-    /** Whether setting this value requires review permission. */
+    /** Whether agents only propose its value, for a member to approve. */
     isReviewed: Schema.optionalKey(Schema.Boolean),
     comparisonFields: Schema.optionalKey(ComparisonFields),
     recordTableColumns: Schema.optionalKey(RecordTableColumns),
@@ -330,11 +336,6 @@ const RecordReviewEntries = Schema.Array(
  */
 export const StepView = Schema.Struct({
   ticket: Schema.Struct(Struct.omit(Ticket.fields, ["steps"])),
-  messages: Schema.Array(TrimmedNonEmptyString),
-  programRuns: Schema.Array(
-    Schema.Struct({ slot: TrimmedNonEmptyString, isSpawned: Schema.Boolean, execution: Execution }),
-  ),
-  canComplete: Schema.Boolean,
   projectName: TrimmedNonEmptyString,
   /**
    * The workflow's steps the ticket entered, for whoever sees a closed ticket whole; else just
@@ -348,7 +349,7 @@ export const StepView = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         ...StepNameView.fields,
-        status: Schema.Literals(["working", "blocked", "completed", "left"]),
+        status: Schema.Literals(["working", "blocked", "completed"]),
         /** Whether one of its automations is running on it now. */
         isAutomationRunning: Schema.Boolean,
       }),
@@ -494,7 +495,6 @@ export const StepSnapshot = Schema.Struct({
     "files",
   ]),
   assignee: Step.fields.assignee,
-  programRuns: Schema.optionalKey(StepView.fields.programRuns),
 });
 export type StepSnapshot = typeof StepSnapshot.Type;
 
@@ -557,7 +557,6 @@ export const Workflows = RpcGroup.make(
       name: TrimmedNonEmptyString,
       /** Applied to the empty draft; omitted, the workflow starts with no steps. */
       edits: Schema.optionalKey(Schema.Array(WorkflowEdit)),
-      chart: Schema.optionalKey(WorkflowChart),
     },
     success: Schema.Struct({ workflowId: StringId }),
     error: WorkflowErrors,
@@ -579,11 +578,7 @@ export const Workflows = RpcGroup.make(
    * `revision` are that newest version as the caller read it.
    */
   Rpc.make("saveWorkflowDraft", {
-    payload: {
-      ...versionRead,
-      edits: Schema.Array(WorkflowEdit),
-      chart: Schema.optionalKey(Schema.NullOr(WorkflowChart)),
-    },
+    payload: { ...versionRead, edits: Schema.Array(WorkflowEdit) },
     error: WorkflowErrors,
   }),
   /** The project adopts no version yet: an admin does that once its people are chosen. */
@@ -598,14 +593,34 @@ export const Workflows = RpcGroup.make(
   }),
   /**
    * New tickets of the project start on this version of its workflow, which is frozen from now on;
-   * tickets already started stay on theirs. Refused with `stale_draft` when the version was saved
-   * after `revision`, and with `step_without_members` until each of its steps has an active member.
+   * tickets already started stay on theirs until `moveOpenTickets`. Refused with `stale_draft`
+   * when the version was saved after `revision`, and with `step_without_members` until each of its
+   * steps has an active member.
    */
   Rpc.make("adoptWorkflowVersion", {
     payload: {
       ...project,
       ...versionRead,
     },
+    error: WorkflowErrors,
+  }),
+  /**
+   * Moves the project's open tickets on an older version of its workflow to the adopted one, each
+   * standing on the steps it stands on. A ticket stays on its version when the adopted one lost a
+   * step it entered, puts a step it entered after its own or gives its step sub-steps it never
+   * entered, or while an event of its waits for someone to retry or discard it.
+   */
+  Rpc.make("moveOpenTickets", {
+    payload: project,
+    success: Schema.Struct({
+      moved: Schema.Array(Schema.Struct(Struct.pick(Ticket.fields, ["id", "title"]))),
+      stayed: Schema.Array(
+        Schema.Struct({
+          ...Struct.pick(Ticket.fields, ["id", "title"]),
+          reason: Schema.Literals(["step_removed", "step_reentered", "sub_steps_added", "parked"]),
+        }),
+      ),
+    }),
     error: WorkflowErrors,
   }),
   /** Omitted fields are left unchanged. */
@@ -617,6 +632,7 @@ export const Workflows = RpcGroup.make(
       slug: Schema.optionalKey(Schema.NullOr(Slug)),
       defaultAssignees: Schema.optionalKey(Project.fields.defaultAssignees),
       stepHistoryAccess: Project.fields.stepHistoryAccess,
+      automationTriggers: Project.fields.automationTriggers,
       /** Refused with `last_admin` when it leaves no active admin. */
       adminUserIds: Schema.optionalKey(Project.fields.adminUserIds),
     },
@@ -680,6 +696,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("startTicket", {
     payload: {
       ...project,
+      ...command,
       title: TrimmedNonEmptyString,
       description: Schema.optionalKey(Schema.String),
       /** The first step's provided inputs by field key; a file's value is an uploaded file's id. */
@@ -694,6 +711,7 @@ export const Workflows = RpcGroup.make(
    */
   Rpc.make("fileSupportRequest", {
     payload: {
+      ...command,
       problem: TrimmedNonEmptyString,
       url: TrimmedNonEmptyString,
       stepId: Schema.optionalKey(StringId),
@@ -704,7 +722,7 @@ export const Workflows = RpcGroup.make(
     error: WorkflowErrors,
   }),
   Rpc.make("cancelTicket", {
-    payload: { ...ticket, reason: Schema.optionalKey(Schema.String) },
+    payload: { ...ticket, ...command, reason: Schema.optionalKey(Schema.String) },
     error: WorkflowErrors,
   }),
   Rpc.make("watchStep", {
@@ -741,6 +759,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("setCalculatedStepRow", {
     payload: {
       ...step,
+      ...command,
       rowId: FieldPathSegment,
       revision: TrimmedNonEmptyString,
       values: CalculationEdits,
@@ -751,6 +770,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("setCalculatedItem", {
     payload: {
       ...step,
+      ...command,
       recordKey: TrimmedNonEmptyString,
       fieldId: FieldPathSegment,
       values: Schema.NullOr(FieldValues),
@@ -761,6 +781,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("excludeCalculatedItem", {
     payload: {
       ...step,
+      ...command,
       recordKey: TrimmedNonEmptyString,
       reason: Schema.NullOr(TrimmedNonEmptyString),
     },
@@ -770,6 +791,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("setCandidateRemoved", {
     payload: {
       ...step,
+      ...command,
       recordKey: TrimmedNonEmptyString,
       sourceRecordKey: TrimmedNonEmptyString,
       isRemoved: Schema.Boolean,
@@ -780,6 +802,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("setCandidateNote", {
     payload: {
       ...step,
+      ...command,
       recordKey: TrimmedNonEmptyString,
       sourceRecordKey: TrimmedNonEmptyString,
       note: Schema.NullOr(TrimmedNonEmptyString),
@@ -787,14 +810,21 @@ export const Workflows = RpcGroup.make(
     error: WorkflowErrors,
   }),
   Rpc.make("approveCalculatedStep", {
-    payload: { ...step, revision: TrimmedNonEmptyString },
+    payload: { ...step, ...command, revision: TrimmedNonEmptyString },
     error: WorkflowErrors,
   }),
   Rpc.make("setRecordAssociation", {
-    payload: { ...recordAssociation, sourceRecordKeys: Schema.UniqueArray(TrimmedNonEmptyString) },
+    payload: {
+      ...recordAssociation,
+      ...command,
+      sourceRecordKeys: Schema.UniqueArray(TrimmedNonEmptyString),
+    },
     error: WorkflowErrors,
   }),
-  Rpc.make("removeAssociatedRecord", { payload: recordAssociation, error: WorkflowErrors }),
+  Rpc.make("removeAssociatedRecord", {
+    payload: { ...recordAssociation, ...command },
+    error: WorkflowErrors,
+  }),
   /**
    * The script files of the step's calculation and of its file export, by the agent that holds
    * them. Only a conversation held on the step reads them.
@@ -847,6 +877,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("setStepField", {
     payload: {
       ...step,
+      ...command,
       fieldKey: TrimmedNonEmptyString,
       value: FieldValue,
       sourceRecordKeys: Proposal.fields.sourceRecordKeys,
@@ -860,6 +891,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("proposeStepField", {
     payload: {
       ...step,
+      ...command,
       fieldKey: TrimmedNonEmptyString,
       value: FieldValue,
       ...Struct.pick(Proposal.fields, [
@@ -874,18 +906,19 @@ export const Workflows = RpcGroup.make(
   }),
   /** A member sets the field to the proposed value, or links its record. */
   Rpc.make("approveProposal", {
-    payload: { ...step, proposalId: StringId },
+    payload: { ...step, ...command, proposalId: StringId },
     error: WorkflowErrors,
   }),
   /** A member turns the proposal down; nobody can propose its value again. */
   Rpc.make("discardProposal", {
-    payload: { ...step, proposalId: StringId },
+    payload: { ...step, ...command, proposalId: StringId },
     error: WorkflowErrors,
   }),
   /** A member approves and/or turns down multiple open proposals on one field atomically. */
   Rpc.make("reviewProposals", {
     payload: {
       ...step,
+      ...command,
       fieldKey: TrimmedNonEmptyString,
       approveIds: Schema.Array(StringId),
       discardIds: Schema.Array(StringId),
@@ -896,6 +929,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("setProposalFilters", {
     payload: {
       ...step,
+      ...command,
       fieldKey: TrimmedNonEmptyString,
       filters: Schema.Array(ProposalFilterInput),
     },
@@ -905,6 +939,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("confirmRecordEntry", {
     payload: {
       ...step,
+      ...command,
       groupFieldId: FieldPathSegment,
       recordKey: TrimmedNonEmptyString,
       rowId: FieldPathSegment,
@@ -913,22 +948,17 @@ export const Workflows = RpcGroup.make(
     },
     error: WorkflowErrors,
   }),
-  Rpc.make("sendEvent", {
-    payload: { ...step, event: WorkflowMessage },
-    success: Schema.Struct({ nextStepId: Schema.NullOr(StringId) }),
-    error: WorkflowErrors,
-  }),
   Rpc.make("markStepDone", {
-    payload: step,
+    payload: { ...step, ...command },
     success: Schema.Struct({ nextStepId: Schema.NullOr(StringId) }),
     error: WorkflowErrors,
   }),
   Rpc.make("runStepAutomation", {
-    payload: { ...step, automationId: AutomationId },
+    payload: { ...step, ...command, automationId: AutomationId },
     error: Schema.Union([WorkflowErrors, ChatRefused]),
   }),
   Rpc.make("stopStepAutomation", {
-    payload: { ...step, automationId: AutomationId },
+    payload: { ...step, ...command, automationId: AutomationId },
     error: WorkflowErrors,
   }),
   /**
@@ -936,15 +966,19 @@ export const Workflows = RpcGroup.make(
    * project do it on any step of an open ticket, without seeing the step.
    */
   Rpc.make("setStepAssignee", {
-    payload: { ...step, assignee: Step.fields.assignee },
+    payload: { ...step, ...command, assignee: Step.fields.assignee },
     error: WorkflowErrors,
   }),
-  Rpc.make("blockStep", { payload: { ...step, reason: Schema.String }, error: WorkflowErrors }),
-  Rpc.make("unblockStep", { payload: step, error: WorkflowErrors }),
+  Rpc.make("blockStep", {
+    payload: { ...step, ...command, reason: Schema.String },
+    error: WorkflowErrors,
+  }),
+  Rpc.make("unblockStep", { payload: { ...step, ...command }, error: WorkflowErrors }),
   /** Posts a comment; one by a person that mentions an automation the project runs on mention starts it. */
   Rpc.make("commentOnStep", {
     payload: {
       ...step,
+      ...command,
       body: TrimmedNonEmptyString,
       /** An agent's comment in German and Italian; it writes the body in English. */
       translations: Comment.fields.translations,
@@ -954,6 +988,7 @@ export const Workflows = RpcGroup.make(
   Rpc.make("attachStepFile", {
     payload: {
       ...step,
+      ...command,
       attachmentId: AttachmentId,
       /** The file field it fills: a step holds files only in its fields and provided inputs. */
       fieldKey: TrimmedNonEmptyString,

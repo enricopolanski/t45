@@ -61,7 +61,7 @@ export const makeSummarizer = Effect.fnUntraced(function* (
   goal: string,
   emit: (event: ExecutionUpdate) => Effect.Effect<void>,
 ) {
-  let ownSession: string | undefined;
+  const sessionIds = new Set<string>();
   const steps = yield* Queue.unbounded<string>();
   /** The agent's settled messages it already read. */
   const settled = new Set<string>();
@@ -87,10 +87,10 @@ export const makeSummarizer = Effect.fnUntraced(function* (
       // No tool at all: it only writes the sentences the runner reads.
       permissions: [{ action: "*", resource: "*", effect: "deny" }],
     });
-    ownSession = sessionID;
+    sessionIds.add(sessionID);
     let intro = `${instructions(goal)}\n\n`;
     while (true) {
-      const batch = yield* Queue.takeAll(steps);
+      const batch = [yield* Queue.take(steps), ...(yield* Queue.clear(steps))];
       yield* client.session.prompt({
         sessionID,
         text: `${intro}The agent's latest steps:\n${batch.map((step) => `- ${step}`).join("\n")}`,
@@ -107,7 +107,7 @@ export const makeSummarizer = Effect.fnUntraced(function* (
 
   return {
     /** Whether the session is one of the summarizer's own. */
-    isOwn: (sessionId: string) => ownSession === sessionId,
+    isOwn: (sessionId: string) => sessionIds.has(sessionId),
     /** Hands it the steps of the agent's messages that settled since it last looked. */
     observe: (messages: ReadonlyArray<SessionMessage.Info>) =>
       Effect.gen(function* () {

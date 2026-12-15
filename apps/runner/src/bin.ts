@@ -10,32 +10,45 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpRouter } from "effect/http";
+import { FetchHttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { RpcSerialization, RpcServer } from "effect/rpc";
 
 import { makeExecutions } from "./ExecutionOrchestrator.ts";
-import { makeRoutes } from "./RunnerRpc.ts";
 import * as SandboxManager from "./SandboxManager.ts";
 import { makeScripts } from "./Scripts.ts";
 
 const handlers = RunnerRpcs.toLayer(
   Effect.gen(function* () {
-    return RunnerRpcs.of({
-      ...(yield* makeScripts),
-      ...(yield* makeExecutions),
-      // Microsandbox VMs reach the server themselves, so this runner relays no requests.
-      respond: () => Effect.void,
-    });
+    // Microsandbox VMs reach the server themselves, so this runner relays no requests.
+    return RunnerRpcs.of({ ...(yield* makeScripts), ...(yield* makeExecutions()).handlers });
   }),
 ).pipe(Layer.provide(SandboxManager.layer));
 
-const routes = makeRoutes(
-  Config.schema(Schema.Redacted(Schema.NonEmptyString), "T45_RUNNER_TOKEN").pipe(
-    Effect.map(Redacted.value),
-  ),
-  "unbounded",
+/** Only T45 calls the runner, with its bearer token. */
+const routes = Layer.unwrap(
+  Effect.gen(function* () {
+    const token = yield* Config.schema(Schema.Redacted(Schema.NonEmptyString), "T45_RUNNER_TOKEN");
+    const rpc = yield* RpcServer.toHttpEffect(RunnerRpcs, {
+      disableTracing: true,
+      disableFatalDefects: true,
+    });
+    return HttpRouter.add(
+      "POST",
+      "/rpc",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (request.headers.authorization !== `Bearer ${Redacted.value(token)}`) {
+          return HttpServerResponse.empty({ status: 401 });
+        }
+        return yield* rpc;
+      }),
+    );
+  }),
 );
 
 const layer = HttpRouter.serve(routes).pipe(
+  // Binary, so a VM disk travels as bytes: JSON's base64 for one of a few hundred MB exhausts the heap.
+  Layer.provide(RpcSerialization.layerSchemaBinary({ maxFrameSize: "unbounded" })),
   Layer.provide(handlers),
   Layer.provide(
     NodeHttpServer.layerConfig(() => NodeHttp.createServer(), {

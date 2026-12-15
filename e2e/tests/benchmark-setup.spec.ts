@@ -1,3 +1,5 @@
+import * as NodeCrypto from "node:crypto";
+
 import { expect, test } from "../fixtures.ts";
 import { rpc } from "../rpc.ts";
 
@@ -38,7 +40,11 @@ test("compares agents on the same cases and deletes the benchmark", async ({ sig
     permissions: { network: "provider" },
     isConversational: false,
   });
-  await rpc(page, "automations.runNow", { id: automation.id });
+  await rpc(page, "programs.start", {
+    programId: automation.id,
+    input: { text: null },
+    commandId: NodeCrypto.randomUUID(),
+  });
 
   // A fresh instance has no provider key. Wait for the run's change feed to report it ended.
   await page.goto("/settings/automations/runs");
@@ -317,34 +323,49 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   const { stepId } = await rpc<{ stepId: string }>(page, "workflows.startTicket", {
     projectId,
     title: "Supplier quote",
+    commandId: NodeCrypto.randomUUID(),
   });
-  await rpc(page, "workflows.setStepField", { stepId, fieldKey: "unit_price", value: 42.5 });
   await rpc(page, "workflows.setStepField", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
+    fieldKey: "unit_price",
+    value: 42.5,
+  });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "articles",
     value: ["sample_bolts", "sample_nuts"],
   });
   await rpc(page, "workflows.setStepField", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "quote_items",
     value: ["first_item"],
   });
   await rpc(page, "workflows.setStepField", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "quote_items.first_item.product_name",
     value: "Steel bolts",
   });
   await rpc(page, "workflows.setStepField", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "quote_items.first_item.specifications",
     value: ["first_specification"],
   });
   await rpc(page, "workflows.setStepField", {
     stepId,
+    commandId: NodeCrypto.randomUUID(),
     fieldKey: "quote_items.first_item.specifications.first_specification.finish",
     value: "Zinc",
   });
-  await rpc(page, "workflows.runStepAutomation", { stepId, automationId: automation.id });
+  await rpc(page, "workflows.runStepAutomation", {
+    stepId,
+    commandId: NodeCrypto.randomUUID(),
+    automationId: automation.id,
+  });
   await page.goto("/settings/automations/runs");
   await expect(page.getByRole("img", { name: "Failed" })).toBeVisible();
 
@@ -405,7 +426,12 @@ test("prefills editable expectations from the recorded run's workflow step", asy
   await expect(page.getByText("Photo · sample_bolts", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/Galvanized bolts/)).toBeVisible();
 
-  await rpc(page, "workflows.setStepField", { stepId, fieldKey: "unit_price", value: 55 });
+  await rpc(page, "workflows.setStepField", {
+    stepId,
+    commandId: NodeCrypto.randomUUID(),
+    fieldKey: "unit_price",
+    value: 55,
+  });
   await page.getByRole("link", { name: "Edit case" }).click();
   await expect(page.getByRole("spinbutton", { name: "Unit price" })).toHaveValue("40");
   await expect(page.getByRole("textbox", { name: "Finish, entry 1" })).toHaveValue("Polished");
@@ -442,7 +468,7 @@ test("prefills editable expectations from the recorded run's workflow step", asy
     historicalRuns: ReadonlyArray<{ chatId: string; agentId: string }>;
   }>(page, "benchmarks.inventory", null);
   const chatId = historicalRuns.find(({ agentId }) => agentId === agent.id)!.chatId;
-  await rpc(page, "workflows.markStepDone", { stepId });
+  await rpc(page, "workflows.markStepDone", { stepId, commandId: NodeCrypto.randomUUID() });
   await rpc(page, "collections.saveRecord", {
     collectionId,
     values: { article_key: "sample_bolts", article_name: "Changed after intake" },

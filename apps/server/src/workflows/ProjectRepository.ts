@@ -1,4 +1,5 @@
-import { Refused, Project, StepHistoryAccess } from "@t45/contracts/models/Workflow";
+import { Refused, Project } from "@t45/contracts/models/Workflow";
+import { StepAutomationTrigger, StepHistoryAccess } from "@t45/contracts/models/Workflow";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -6,7 +7,6 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
-import { inJsonList } from "../persistence/JsonList.ts";
 import * as ReadCache from "../persistence/ReadCache.ts";
 import { SUPPORT_BOARD } from "./SupportBoard.ts";
 
@@ -15,6 +15,9 @@ const Row = Schema.Struct({
   adminUserIds: Schema.fromJsonString(Project.fields.adminUserIds),
   defaultAssignees: Schema.fromJsonString(Project.fields.defaultAssignees),
   stepHistoryAccess: Schema.optionalKey(Schema.fromJsonString(Schema.Array(StepHistoryAccess))),
+  automationTriggers: Schema.optionalKey(
+    Schema.fromJsonString(Schema.Array(StepAutomationTrigger)),
+  ),
   isArchived: Schema.BooleanFromBit,
 });
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(Row));
@@ -22,7 +25,8 @@ const encodeRow = Schema.encodeEffect(Row);
 
 const COLUMNS = `id, workflow_id AS "workflowId", workflow_version_id AS "workflowVersionId", name,
   admin_user_ids AS "adminUserIds", default_assignees AS "defaultAssignees", slug,
-  is_archived AS "isArchived", step_history_access AS "stepHistoryAccess"`;
+  is_archived AS "isArchived", step_history_access AS "stepHistoryAccess",
+  automation_triggers AS "automationTriggers"`;
 
 /** A member of one of the workflow's steps in a project; `stepId` is the step's definition id. */
 interface StepMember {
@@ -35,10 +39,7 @@ const MEMBER_COLUMNS = `project_id AS "projectId", step_id AS "stepId", user_id 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const byId = ReadCache.make<string, Project | null>(sql);
-  const memberSteps = ReadCache.make<
-    string,
-    ReadonlyArray<Pick<StepMember, "projectId" | "stepId">>
-  >(sql);
+  const memberSteps = ReadCache.make<string, ReadonlyArray<string>>(sql);
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM projects WHERE ${where}`.pipe(
       Effect.flatMap(decodeRows),
@@ -49,10 +50,9 @@ const make = Effect.gen(function* () {
   return {
     list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
     get: (id: string) => byId.get(id, read(sql`id = ${id}`).pipe(first)),
-    forTicketStart: (id: string) => read(sql`id = ${id} FOR SHARE`).pipe(first),
-    getByIdOrSlug: (idOrSlug: string, lock = false) =>
+    getByIdOrSlug: (idOrSlug: string) =>
       read(
-        sql`id = ${idOrSlug} OR slug = ${idOrSlug} ORDER BY (id = ${idOrSlug}) DESC LIMIT 1 ${lock ? sql`FOR NO KEY UPDATE` : sql``}`,
+        sql`id = ${idOrSlug} OR slug = ${idOrSlug} ORDER BY (id = ${idOrSlug}) DESC LIMIT 1`,
       ).pipe(first),
     listForWorkflow: (workflowId: string) =>
       read(sql`workflow_id = ${workflowId} ORDER BY LOWER(name), id`),
@@ -60,10 +60,11 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const row = yield* encodeRow(project);
         yield* sql`INSERT INTO projects (id, workflow_id, workflow_version_id, name,
-              admin_user_ids, default_assignees, slug, is_archived, step_history_access)
+              admin_user_ids, default_assignees, slug, is_archived, step_history_access,
+              automation_triggers)
             VALUES (${row.id}, ${row.workflowId}, ${row.workflowVersionId}, ${row.name},
               ${row.adminUserIds}, ${row.defaultAssignees}, ${row.slug}, ${row.isArchived},
-              ${row.stepHistoryAccess ?? "[]"})`;
+              ${row.stepHistoryAccess ?? "[]"}, ${row.automationTriggers ?? "[]"})`;
       }).pipe(byId.writing, Effect.orDie),
     update: (project: Project) =>
       Effect.gen(function* () {
@@ -78,9 +79,28 @@ const make = Effect.gen(function* () {
               workflow_version_id = ${row.workflowVersionId},
               admin_user_ids = ${row.adminUserIds},
               default_assignees = ${row.defaultAssignees}, slug = ${row.slug},
-              is_archived = ${row.isArchived}, step_history_access = ${row.stepHistoryAccess ?? "[]"}
-            WHERE id = ${row.id}`.pipe(Effect.orDie);
+              is_archived = ${row.isArchived}, step_history_access = ${row.stepHistoryAccess ?? "[]"},
+              automation_triggers = ${row.automationTriggers ?? "[]"}
+            WHERE id = ${row.id}`.pipe(
+          // Another project took the slug since the check: its unique index refuses this one.
+          Effect.catchTags({
+            SqlError: (error) =>
+              error.reason._tag === "UniqueViolation"
+                ? Effect.fail(new Refused({ reason: "slug_taken" }))
+                : Effect.die(error),
+          }),
+        );
       }).pipe(byId.writing),
+    /**
+     * Locks the project's row until the transaction ends, so that what a change checks of its
+     * admins, members and assignees holds until it commits. Changes of one ticket's assignee take
+     * it `shared`, so tickets don't wait for one another.
+     */
+    lock: (projectId: string, mode: "exclusive" | "shared") =>
+      (mode === "shared"
+        ? sql`SELECT id FROM projects WHERE id = ${projectId} FOR SHARE`
+        : sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`
+      ).pipe(Effect.asVoid, Effect.orDie),
     members: {
       listForProject: (projectId: string) =>
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
@@ -98,24 +118,30 @@ const make = Effect.gen(function* () {
           Effect.map((rows) => rows.map((row) => row.userId)),
           Effect.orDie,
         ),
-      /** A delegation grants only steps shared by every participant. The primary key
-       * makes each participant count once. Everyone has the support step. */
-      shared: (ids: ReadonlyArray<string>, projectId?: string) =>
+      /** The definition ids of the workflow's steps `userId` is a member of in the project. */
+      /** Everyone is a member of the support board's step, stored or not. */
+      stepIdsOf: (projectId: string, userId: string) =>
         memberSteps.get(
-          JSON.stringify([projectId, ids]),
-          sql<
-            Pick<StepMember, "projectId" | "stepId">
-          >`SELECT project_id AS "projectId", step_id AS "stepId" FROM step_members
-              WHERE ${inJsonList(sql, "user_id", ids)} AND project_id <> ${SUPPORT_BOARD.projectId}
-              ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
-              GROUP BY project_id, step_id HAVING COUNT(*) = ${ids.length}`.pipe(
-            Effect.map((rows) =>
-              ids.length && (projectId === undefined || projectId === SUPPORT_BOARD.projectId)
-                ? [...rows, { projectId: SUPPORT_BOARD.projectId, stepId: SUPPORT_BOARD.stepId }]
-                : rows,
-            ),
+          `${projectId} ${userId}`,
+          sql<{ readonly stepId: string }>`SELECT step_id AS "stepId" FROM step_members
+            WHERE project_id = ${projectId} AND user_id = ${userId}`.pipe(
+            Effect.map((rows) => [
+              ...new Set([
+                ...rows.map((row) => row.stepId),
+                ...(projectId === SUPPORT_BOARD.projectId ? [SUPPORT_BOARD.stepId] : []),
+              ]),
+            ]),
             Effect.orDie,
           ),
+        ),
+      listForUser: (userId: string) =>
+        sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
+            WHERE user_id = ${userId}`.pipe(
+          Effect.map((rows) => [
+            ...rows.filter((row) => row.projectId !== SUPPORT_BOARD.projectId),
+            { projectId: SUPPORT_BOARD.projectId, stepId: SUPPORT_BOARD.stepId, userId },
+          ]),
+          Effect.orDie,
         ),
       /** Adding someone who already is a member changes nothing. */
       add: (member: StepMember) =>

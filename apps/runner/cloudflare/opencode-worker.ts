@@ -4,16 +4,21 @@
  * the Worker answers nothing on its own route. Its tools reach T45 directly when the server is
  * reachable, else through the runner's execution.
  */
+import { ExecutionRequest } from "@t45/contracts/resources/Runner";
 import { DurableObject } from "cloudflare:workers";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 
 import type { Host } from "./opencode-host.ts";
-import { decodeRequest } from "./protocol.ts";
 import { fetchServerDirectly, relayToServer } from "./relay.ts";
 
 interface OpenCodeEnv {
   readonly EXECUTION: DurableObjectNamespace<import("./execution.ts").Execution>;
 }
+
+const decodeRequest = Schema.decodeSync(
+  Schema.fromJsonString(Schema.toCodecJson(ExecutionRequest)),
+);
 
 /** One execution's OpenCode, by the execution's root session id. */
 export class OpenCodeHost extends DurableObject<OpenCodeEnv> {
@@ -27,8 +32,8 @@ export class OpenCodeHost extends DurableObject<OpenCodeEnv> {
     const fetchServer = ((input: RequestInfo | URL, init?: RequestInit) =>
       request.isServerUrlReachable
         ? fetchServerDirectly(new Request(input, init), request.serverUrl, toolToken)
-        : relayToServer(new Request(input, init), (relayed) =>
-            execution.relay(relayed),
+        : relayToServer(new Request(input, init), toolToken, (relayed) =>
+            execution.relay(request.rootId, relayed),
           )) as typeof fetch;
     // OpenCode loads with the first run: compiling it at the Worker's startup costs more CPU than
     // Cloudflare allows a Worker to start with.

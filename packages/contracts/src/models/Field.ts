@@ -56,7 +56,7 @@ const FieldBase = {
   isReviewed: Schema.optionalKey(
     Schema.Boolean.annotate({
       description:
-        "On a step, changing this value requires review permission. Other participants can propose values with reasons for and against. Groups and files cannot require review.",
+        "On a step, agents only propose this field's value, saying why it fits and why not, and a member approves or discards each proposal. Not for groups or files.",
     }),
   ),
 };

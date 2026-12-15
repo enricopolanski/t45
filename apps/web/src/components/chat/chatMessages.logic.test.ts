@@ -4,7 +4,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { assistantMessage, nativeMessage, userMessage } from "../../state/chats.testkit";
 import type { NativeToolPart } from "../../state/chats";
 import {
-  betweenTurns,
   isShownMessage,
   promptHistoryOf,
   subagentSessionId,
@@ -73,18 +72,6 @@ describe("userMessageContent", () => {
       { id: "msg_1", text: "first" },
       { id: "msg_3", text: "second" },
     ]);
-  });
-});
-
-describe("betweenTurns", () => {
-  it("is between turns before the first and after each", () => {
-    const idle = nativeMessage({ id: "msg_2", type: "idle", outcome: "succeeded" });
-    expect(betweenTurns([])).toBe(true);
-    expect(betweenTurns([userMessage("msg_1", "hi"), idle])).toBe(true);
-    expect(betweenTurns([idle, userMessage("msg_4", "go")])).toBe(false);
-    expect(
-      betweenTurns([idle, nativeMessage({ id: "msg_5", type: "synthetic", text: "report" })]),
-    ).toBe(false);
   });
 });
 

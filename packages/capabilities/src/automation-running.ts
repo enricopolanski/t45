@@ -4,7 +4,7 @@ export const automationRunning = Capability.make({
   id: "automation-running",
   name: "Run automations",
   description:
-    "Runs available programs and automations, sends events to their executions and reads their results.",
+    "Starts the automations people let other agents' runs start, each with an input, and waits for each run's result. A run starts one only when everyone it acts for is an organization admin who can use that automation's agent, and never one it runs under.",
   mcpServers: {
     automations: {
       type: "local",

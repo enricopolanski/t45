@@ -16,7 +16,7 @@
     "aws4fetch": "catalog:",
     "effect": "catalog:",
     "jose": "catalog:",
-    "shem": "file:../../vendor/shem-0.0.0-8ed05d6.tgz"
+    "xstate": "5.33.5"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

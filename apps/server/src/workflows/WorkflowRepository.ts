@@ -1,4 +1,3 @@
-import { WorkflowChart } from "@t45/contracts/models/WorkflowDefinition";
 import { Workflow, WorkflowVersion } from "@t45/contracts/models/Workflow";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,7 +19,6 @@ const VersionRow = Schema.Struct({
   ...WorkflowVersion.fields,
   isFrozen: Schema.BooleanFromBit,
   steps: Schema.fromJsonString(WorkflowVersion.fields.steps),
-  chart: Schema.NullOr(Schema.fromJsonString(WorkflowChart)),
 });
 const decodeVersions = Schema.decodeUnknownEffect(Schema.Array(VersionRow));
 const encodeVersion = Schema.encodeEffect(VersionRow);
@@ -28,11 +26,11 @@ const encodeVersion = Schema.encodeEffect(VersionRow);
 const COLUMNS = `id, name, creator_user_id AS "creatorUserId", editor_user_ids AS "editorUserIds",
   is_archived AS "isArchived"`;
 const VERSION_COLUMNS = `id, workflow_id AS "workflowId", number, revision,
-  is_frozen AS "isFrozen", steps, chart`;
+  is_frozen AS "isFrozen", steps`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const versions = ReadCache.make<string, WorkflowVersion | null>(sql);
+  const frozenVersions = new Map<string, WorkflowVersion>();
   const byId = ReadCache.make<string, Workflow | null>(sql);
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM workflows WHERE ${where}`.pipe(
@@ -42,11 +40,6 @@ const make = Effect.gen(function* () {
   const readVersions = (where: Fragment) =>
     sql`SELECT ${sql.literal(VERSION_COLUMNS)} FROM workflow_versions WHERE ${where}`.pipe(
       Effect.flatMap(decodeVersions),
-      Effect.map((rows) =>
-        rows.map(({ chart, ...version }): WorkflowVersion =>
-          chart === null ? version : { ...version, chart },
-        ),
-      ),
       Effect.orDie,
     );
 
@@ -54,9 +47,6 @@ const make = Effect.gen(function* () {
     list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
     get: (id: string) =>
       byId.get(id, read(sql`id = ${id}`).pipe(Effect.map(([workflow]) => workflow ?? null))),
-    /** Serialize draft edits and adoption before either reads the current revision. */
-    lock: (id: string) =>
-      read(sql`id = ${id} FOR NO KEY UPDATE`).pipe(Effect.map(([workflow]) => workflow ?? null)),
     /** The workflows with a version in which a step runs the automation. */
     listAttaching: (automationId: string) =>
       read(
@@ -79,29 +69,44 @@ const make = Effect.gen(function* () {
               editor_user_ids = excluded.editor_user_ids, is_archived = excluded.is_archived`;
       }).pipe(byId.writing, Effect.orDie),
     versions: {
-      get: (id: string) =>
-        versions.get(
-          id,
-          readVersions(sql`id = ${id}`).pipe(Effect.map(([version]) => version ?? null)),
-        ),
-      /** Every workflow is created with its first version. */
-      latest: (workflowId: string) =>
-        readVersions(sql`workflow_id = ${workflowId} ORDER BY number DESC LIMIT 1`).pipe(
-          Effect.map(([version]) => version),
-        ),
+      get: (id: string) => {
+        const cached = frozenVersions.get(id);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return readVersions(sql`id = ${id}`).pipe(
+          Effect.map(([version]) => {
+            if (version?.isFrozen) frozenVersions.set(id, version);
+            return version ?? null;
+          }),
+        );
+      },
+      /** Every version of the workflow, oldest first: never empty for a workflow that exists. */
       listForWorkflow: (workflowId: string) =>
-        readVersions(sql`workflow_id = ${workflowId} ORDER BY number`),
+        readVersions(sql`workflow_id = ${workflowId} ORDER BY number`).pipe(
+          Effect.tap((versions) =>
+            Effect.sync(() => {
+              for (const version of versions) {
+                if (version.isFrozen) frozenVersions.set(version.id, version);
+              }
+            }),
+          ),
+        ),
       /** Inserts the version, or replaces the steps, revision and frozen state of the one with its id. */
       save: (version: WorkflowVersion) =>
         Effect.gen(function* () {
-          const row = yield* encodeVersion({ ...version, chart: version.chart ?? null });
+          frozenVersions.delete(version.id);
+          const row = yield* encodeVersion(version);
           yield* sql`INSERT INTO workflow_versions (id, workflow_id, number, revision, is_frozen,
-                steps, chart)
+                steps)
               VALUES (${row.id}, ${row.workflowId}, ${row.number}, ${row.revision},
-                ${row.isFrozen}, ${row.steps}, ${row.chart})
+                ${row.isFrozen}, ${row.steps})
               ON CONFLICT (id) DO UPDATE SET revision = excluded.revision,
-                is_frozen = excluded.is_frozen, steps = excluded.steps, chart = excluded.chart`;
-        }).pipe(versions.writing, Effect.orDie),
+                is_frozen = excluded.is_frozen, steps = excluded.steps`;
+          yield* sql.afterCommit(
+            Effect.sync(() => {
+              frozenVersions.delete(version.id);
+            }),
+          );
+        }).pipe(Effect.orDie),
     },
   };
 });

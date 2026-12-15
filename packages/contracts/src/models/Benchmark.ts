@@ -2,12 +2,11 @@ import { Session } from "@opencode/schema/session";
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import * as Struct from "effect/Struct";
 
 import { AttachmentId, ChatContextId } from "./Attachment.ts";
 import { AutomationId, Handoff } from "./Automation.ts";
 import { ChatId } from "./Chat.ts";
-import { RunStatus, type Trigger } from "./ChatOrigin.ts";
+import { PhaseNumber, RunStatus, type Trigger } from "./ChatOrigin.ts";
 import {
   defaultValues,
   Field,
@@ -21,13 +20,12 @@ import {
 import { resolveRecordDisplay } from "./Layout.ts";
 import { NonNegativeInt, Title, StringId, TrimmedNonEmptyString } from "./primitives.ts";
 import { Collection, CollectionRecord } from "./Collection.ts";
-import { FlowEnding, FlowPath, type StepFlow } from "./StepFlow.ts";
 import {
+  ancestorSteps,
   findStep,
   ownFields,
   Project,
   Step,
-  stepInputFields,
   stepInTicket,
   Ticket,
   topLevelStep,
@@ -100,7 +98,7 @@ const Check = Schema.Union([
     label: Title,
     ticketId: StringId,
     stepId: StringId,
-    expected: Schema.Literals(["working", "blocked", "completed", "left"]),
+    expected: Schema.Literals(["working", "blocked", "completed"]),
   }),
   /** Passes when the step has a comment, one containing the text when given (case ignored). */
   Schema.TaggedStruct("stepComments", {
@@ -177,14 +175,6 @@ export const PinnedRecords = Schema.Struct({
 });
 export type PinnedRecords = typeof PinnedRecords.Type;
 
-/** A step run starts with this chart configuration. Only active visits can change after launch. */
-export const ReplayPosition = Schema.Struct({
-  execution: Schema.String,
-  stepCount: NonNegativeInt,
-  active: Schema.Record(StringId, Step.fields.status),
-});
-export type ReplayPosition = typeof ReplayPosition.Type;
-
 const State = Schema.Struct({
   collections: Schema.optionalKey(Schema.Array(Collection)),
   records: Schema.optionalKey(Schema.Array(CollectionRecord)),
@@ -201,8 +191,6 @@ const State = Schema.Struct({
       version: WorkflowVersion,
       project: Project,
       ticket: Ticket,
-      /** Cases recorded before charts used the initial configuration of the recorded step. */
-      execution: Schema.optionalKey(Schema.String),
       stepId: StringId,
       automationId: AutomationId,
       members: Schema.optionalKey(
@@ -212,6 +200,10 @@ const State = Schema.Struct({
   ),
 });
 export type State = typeof State.Type;
+
+/** How a step stands once a run on it ends: completed, blocked, or still working for whoever acts next. */
+export const StepEnding = Schema.Literals(["completed", "blocked", "working"]);
+export type StepEnding = typeof StepEnding.Type;
 
 export const BenchmarkCase = Schema.Struct({
   id: StringId,
@@ -248,76 +240,59 @@ export const BenchmarkCase = Schema.Struct({
   capturedPages: Schema.optionalKey(Schema.Struct({ name: Title, har: Schema.String })),
   state: Schema.optionalKey(State),
   checks: Schema.Array(Check),
-  /** The path through a step's flow the case was drawn from, and how the step should end on it. */
-  flowPath: Schema.optionalKey(
+  /**
+   * The way a run ends on a step the case was made for: after a phase of one of the step's
+   * automations, with the step standing as it should then.
+   */
+  stepPath: Schema.optionalKey(
     Schema.Struct({
       workflowId: StringId,
       stepId: StringId,
-      ...FlowPath.fields,
-      ending: FlowEnding,
+      automationId: AutomationId,
+      phase: PhaseNumber,
+      ending: StepEnding,
     }),
   ),
 });
 export type BenchmarkCase = typeof BenchmarkCase.Type;
 
-/** An isolated replay keeps visit history, but no addresses into the source program runtime. */
-export const isolateReplayTicket = (ticket: Ticket): Ticket => ({
-  ...ticket,
-  steps: ticket.steps.map((step) => Struct.omit(step, ["programCalls"])),
-});
-
-/** Enters the recorded step anew in the isolated ticket. IDs remain stable for prompts and checks. */
-export function createReplayTicket(
-  ticket: Ticket,
-  version: WorkflowVersion,
-  stepId: string,
-  position?: ReplayPosition,
-) {
-  const source = stepInTicket(ticket, stepId);
-  if (source === null) return null;
-  const sourceDefinition = findStep(version.steps, source.stepDefinitionId)?.step;
-  if (sourceDefinition === undefined) return null;
-  const root = topLevelStep(ticket, source);
-  const first = ticket.steps.indexOf(root);
+/**
+ * The isolated ticket a replay of the run on `stepId` starts from: that step is entered anew from
+ * its inputs and defaults, as the run's work is what the replay measures, and the steps it sits in
+ * are working again. Every other step stays as captured, with its values, proposals, record links
+ * and calculation, since the run's tools reach only its own step. Later workflow steps are left
+ * out. IDs remain stable for prompts and checks.
+ */
+export function createReplayTicket(ticket: Ticket, version: WorkflowVersion, stepId: string) {
+  const recorded = stepInTicket(ticket, stepId);
+  if (recorded === null) return null;
+  const definition = findStep(version.steps, recorded.stepDefinitionId)?.step;
+  if (definition === undefined) return null;
+  const inputs = definition.providedInputs.map(({ field }) => field);
+  const parentIds = new Set(ancestorSteps(ticket, recorded).map(({ id }) => id));
+  const first = ticket.steps.indexOf(topLevelStep(ticket, recorded));
   const last = ticket.steps.findIndex((step, index) => index > first && step.parentStepId === null);
-  const visits = ticket.steps.slice(0, position?.stepCount ?? (last === -1 ? undefined : last));
-  if (position && position.active[stepId]?.type !== "working") return null;
-  const referencedInputs = stepInputFields(
-    version.steps,
-    { ...ticket, steps: visits },
-    sourceDefinition,
-  );
-  const steps = visits.slice(0, first);
-  for (const step of visits.slice(first)) {
-    // A completed parallel region stays complete. Keep prior visits in a loop as history.
-    const status = position?.active[step.id];
-    if (position && !status) {
-      steps.push(step);
-      continue;
-    }
-    const definition = findStep(version.steps, step.stepDefinitionId)?.step;
-    if (definition === undefined) return null;
-    const inputs = [
-      ...definition.providedInputs.map(({ field }) => field),
-      ...referencedInputs.flatMap(({ source, field }) => (source.id === step.id ? [field] : [])),
-    ];
-    const values = Object.fromEntries(
-      Object.entries(step.values).filter(
-        ([path]) => typeof resolveFieldPath(inputs, path) !== "string",
-      ),
-    );
-    steps.push(
-      Step.make({
-        id: step.id,
-        stepDefinitionId: step.stepDefinitionId,
-        parentStepId: step.parentStepId,
-        assignee: step.assignee,
-        status: status ?? { type: "working", at: step.status.at },
-        values: { ...defaultValues(ownFields(definition)), ...values },
-      }),
-    );
-  }
-  return isolateReplayTicket({ ...ticket, status: { type: "open" }, steps });
+  const steps = ticket.steps.slice(0, last === -1 ? undefined : last).map((step) => {
+    if (parentIds.has(step.id))
+      return { ...step, status: { type: "working" as const, at: step.status.at } };
+    if (step.id !== recorded.id) return step;
+    return Step.make({
+      id: step.id,
+      stepDefinitionId: step.stepDefinitionId,
+      parentStepId: step.parentStepId,
+      assignee: step.assignee,
+      status: { type: "working", at: step.status.at },
+      values: {
+        ...defaultValues(ownFields(definition)),
+        ...Object.fromEntries(
+          Object.entries(step.values).filter(
+            ([path]) => typeof resolveFieldPath(inputs, path) !== "string",
+          ),
+        ),
+      },
+    });
+  });
+  return { ...ticket, status: { type: "open" }, steps } satisfies Ticket;
 }
 
 export function getReplayRecordKeys(ticket: Ticket, version: WorkflowVersion) {
@@ -329,6 +304,9 @@ export function getReplayRecordKeys(ticket: Ticket, version: WorkflowVersion) {
       if (field.type !== "records") continue;
       const keys = keysByCollection.get(field.collectionId) ?? new Set<string>();
       for (const key of recordKeys(step.values[field.id])) keys.add(key);
+      // A kept proposal, open or discarded, shows the record it would link: the case holds it too.
+      for (const { fieldKey, value } of step.proposals ?? [])
+        if (fieldKey === field.id && typeof value === "string") keys.add(value);
       keysByCollection.set(field.collectionId, keys);
     }
   }
@@ -436,7 +414,7 @@ export const Attempt = Schema.Struct({
   /** How the case's workflow step stood when the attempt ended. */
   outcome: Schema.optionalKey(
     Schema.Struct({
-      status: Schema.Literals(["working", "blocked", "completed", "left"]),
+      status: Schema.Literals(["working", "blocked", "completed"]),
       reason: Schema.optionalKey(Schema.String),
     }),
   ),
@@ -455,7 +433,8 @@ export const BenchmarkRun = Schema.Struct({
   taskTitle: Title,
   mode: Mode,
   startedAt: Schema.DateTimeUtcFromString,
-  status: Schema.Literals(["running", "completed", "interrupted"]),
+  /** A run an admin stopped stays stopped; one that couldn't go on, as when the server stopped or T45 failed an attempt, ends interrupted. */
+  status: Schema.Literals(["running", "completed", "interrupted", "stopped"]),
   caseCount: Schema.Number,
   caseIds: Schema.optionalKey(Schema.UniqueArray(StringId)),
   agents: Schema.Array(Schema.Struct({ id: StringId, name: Schema.String })),
@@ -501,28 +480,63 @@ export const getOwedAttempts = (
   );
 };
 
-/** Whether a case drawn from a flow path has nothing to start from yet, as it begins. */
+/** Whether a run can resume: interrupted, or completed with failed attempts. A stopped run stays so. */
+export const isResumable = (run: Pick<BenchmarkRun, "status" | "attempts">) =>
+  run.status === "interrupted" || (run.status === "completed" && !run.attempts.every(isComplete));
+
+/** Whether a case made for a step path has nothing to start from yet, as it begins. */
 export const isAwaitingInputs = (example: BenchmarkCase) =>
-  example.flowPath !== undefined &&
+  example.stepPath !== undefined &&
   example.input.trim() === "" &&
   (example.files?.length ?? 0) === 0 &&
   example.state === undefined &&
   example.handoff === undefined;
 
+/** Each ending as people see the step's status: done, blocked or to do. */
+const ENDING_TEXTS = {
+  completed: "the step is done",
+  blocked: "the step is blocked",
+  working: "the step is still to do",
+} satisfies Record<StepEnding, string>;
+/** How much of an automation's title a step path's case title keeps. */
+const AUTOMATION_TITLE_LENGTH = 150;
+
 /**
- * How the step must end on a case drawn from a flow path, once the case runs on a ticket: blocked
- * with a comment at a stop, completed at the end.
+ * The ways a run of the benchmark's target ends on a step, as the step runs its automations: an
+ * automation's run stops after the phase whose agent completes or blocks the step, or else ends
+ * after its last phase with the step still working; an agent's run of a phase it stands for ends
+ * with the step any of the three ways. Each is a case to be, with its title and expected result.
  */
-export const getFlowEndingOutcomes = (ending: FlowEnding) =>
-  ending._tag === "stop"
-    ? ([
-        { _tag: "stepStatus", expected: "blocked" },
-        {
-          _tag: "stepComments",
-          ...(ending.comment === undefined ? {} : { contains: ending.comment }),
-        },
-      ] as const)
-    : ([{ _tag: "stepStatus", expected: "completed" }] as const);
+export const getStepPaths = (
+  automations: ReadonlyArray<{
+    readonly id: AutomationId;
+    readonly title: string;
+    readonly phases: ReadonlyArray<{ readonly agentId: string }>;
+  }>,
+  target: Pick<BenchmarkTask, "agentId" | "automationId">,
+) =>
+  automations.flatMap(({ id, title, phases }) =>
+    phases.flatMap(({ agentId }, index) => {
+      const phase = index + 1;
+      const isWholeRun = target.automationId !== undefined;
+      if (isWholeRun ? id !== target.automationId : agentId !== target.agentId) return [];
+      const endings: ReadonlyArray<StepEnding> =
+        !isWholeRun || phase === phases.length
+          ? ["completed", "blocked", "working"]
+          : ["completed", "blocked"];
+      const name =
+        title.length <= AUTOMATION_TITLE_LENGTH
+          ? title
+          : `${title.slice(0, AUTOMATION_TITLE_LENGTH - 1).trimEnd()}…`;
+      return endings.map((ending) => ({
+        automationId: id,
+        phase,
+        ending,
+        title: `${name} · phase ${phase}: ${ENDING_TEXTS[ending]}`,
+        description: `After phase ${phase} of ${phases.length} of "${title}", ${ENDING_TEXTS[ending]}.`,
+      }));
+    }),
+  );
 
 export const isReady = (task: BenchmarkTask, example: BenchmarkCase) =>
   !isAwaitingInputs(example) && (example.checks.length > 0 || task.rubric !== undefined);
@@ -715,98 +729,6 @@ export const summarize = (attempts: ReadonlyArray<Attempt>) => {
   };
 };
 
-/** What a run's attempts did at one node or arrow of a step's flow. */
-export interface FlowSpotResult {
-  /** The attempts whose case's path takes the node or arrow. */
-  readonly attempts: ReadonlyArray<Attempt>;
-  readonly passed: number;
-  readonly medianCost: number | null;
-  readonly medianElapsedMs: number | null;
-}
-
-/**
- * What a node or arrow measures of an attempt: a box its automation's phase owns, every run of
- * that phase, and none when it never ran; a box the automation owns whole, and the ending, the
- * whole attempt; any other spot nothing, so the attempt's total isn't repeated along its path.
- */
-const measureAt = (node: StepFlow["nodes"][number] | undefined, attempt: Attempt) => {
-  if (node?._tag === "stop" || node?._tag === "end") return attempt.candidate;
-  if (
-    node?._tag !== "box" ||
-    node.automationId === undefined ||
-    node.automationId !== attempt.automationId
-  )
-    return null;
-  if (node.phase === undefined) return attempt.candidate;
-  const runs = (attempt.phases ?? []).filter(
-    (each) => each.phase === node.phase && each.cost !== undefined && each.elapsedMs !== undefined,
-  );
-  return runs.length === 0
-    ? null
-    : {
-        cost: runs.reduce((sum, { cost = 0 }) => sum + cost, 0),
-        elapsedMs: runs.reduce((sum, { elapsedMs = 0 }) => sum + elapsedMs, 0),
-      };
-};
-
-/**
- * What attempts on cases drawn from the step's flow did at each node and arrow: an attempt counts,
- * passed or not, at every node and arrow of the path its case was drawn from. Like `summarize`,
- * cost and time are medians of finished attempts, of what `measureAt` gives the spot.
- */
-export const getFlowResults = (
-  flow: StepFlow,
-  step: { readonly workflowId: string; readonly stepId: string },
-  cases: ReadonlyArray<Pick<BenchmarkCase, "id" | "flowPath">>,
-  attempts: ReadonlyArray<Attempt>,
-) => {
-  const paths = new Map(
-    cases.flatMap(({ id, flowPath }) =>
-      flowPath?.workflowId === step.workflowId && flowPath.stepId === step.stepId
-        ? [[id, flowPath]]
-        : [],
-    ),
-  );
-
-  const collect = (ids: (path: FlowPath) => ReadonlyArray<string>, isNode: boolean) => {
-    const crossing = new Map<
-      string,
-      Array<{ attempt: Attempt; measure: ReturnType<typeof measureAt> }>
-    >();
-    for (const attempt of attempts) {
-      const path = paths.get(attempt.caseId);
-      if (path === undefined) continue;
-      for (const id of ids(path)) {
-        const node = isNode ? flow.nodes.find((each) => each.id === id) : undefined;
-        crossing.set(id, [
-          ...(crossing.get(id) ?? []),
-          { attempt, measure: measureAt(node, attempt) },
-        ]);
-      }
-    }
-    return new Map(
-      Array.from(crossing, ([id, entries]): [string, FlowSpotResult] => {
-        const finished = entries.flatMap(({ attempt, measure }) =>
-          isComplete(attempt) && measure !== null ? [measure] : [],
-        );
-        return [
-          id,
-          {
-            attempts: entries.map(({ attempt }) => attempt),
-            passed: entries.filter(({ attempt }) => isPassed(attempt)).length,
-            medianCost: median(finished.map(({ cost }) => cost)),
-            medianElapsedMs: median(finished.map(({ elapsedMs }) => elapsedMs)),
-          },
-        ];
-      }),
-    );
-  };
-  return {
-    nodes: collect(({ nodeIds }) => nodeIds, true),
-    edges: collect(({ edgeIds }) => edgeIds, false),
-  };
-};
-
 /**
  * The column that did best: most cases passed, then most checks passed, then the cheapest.
  * Null until two columns have attempts to compare.
@@ -877,9 +799,9 @@ export const getComparedKind = (
 ) => (mode === "candidates" && task.automationId != null ? "automations" : "agents");
 
 /** The workflow step a case runs on, by its definition id. */
-const getCaseStep = (example: Pick<BenchmarkCase, "flowPath" | "state">) => {
-  if (example.flowPath !== undefined)
-    return { workflowId: example.flowPath.workflowId, stepId: example.flowPath.stepId };
+const getCaseStep = (example: Pick<BenchmarkCase, "stepPath" | "state">) => {
+  if (example.stepPath !== undefined)
+    return { workflowId: example.stepPath.workflowId, stepId: example.stepPath.stepId };
   const recorded = example.state?.workflow;
   if (recorded === undefined) return null;
   const step = stepInTicket(recorded.ticket, recorded.stepId);
@@ -888,7 +810,7 @@ const getCaseStep = (example: Pick<BenchmarkCase, "flowPath" | "state">) => {
 
 /** The one step a benchmark's cases run on; null when none runs on a step or they differ. */
 export const getBenchmarkStep = (
-  cases: ReadonlyArray<Pick<BenchmarkCase, "flowPath" | "state">>,
+  cases: ReadonlyArray<Pick<BenchmarkCase, "stepPath" | "state">>,
 ) => {
   const steps = cases.flatMap((example) => getCaseStep(example) ?? []);
   const [first] = steps;

@@ -14,13 +14,7 @@ import { avatarJson, setAvatar } from "./avatars.ts";
 const ID = "organization";
 
 const decodeOrganizations = Schema.decodeUnknownEffect(Schema.Array(Organization));
-const encodeUpdatedAt = Schema.encodeSync(Organization.fields.updatedAt);
-const COLUMNS = `name, ${avatarJson("'/api/organization/avatar'")} AS avatar,
-  created_at AS "createdAt", updated_at AS "updatedAt"`;
-const read = (rows: ReadonlyArray<unknown>) =>
-  decodeOrganizations(rows).pipe(
-    Effect.flatMap(([organization]) => Effect.fromNullishOr(organization)),
-  );
+const encodeOrganization = Schema.encodeEffect(Organization);
 
 export class OrganizationRepository extends Context.Service<
   OrganizationRepository,
@@ -28,9 +22,9 @@ export class OrganizationRepository extends Context.Service<
     readonly get: Effect.Effect<Organization>;
     /** Writes the organization, with `upload` as its new logo. */
     readonly update: (
-      organization: Pick<Organization, "name" | "avatar" | "updatedAt">,
+      organization: Organization,
       upload?: Uint8Array | null,
-    ) => Effect.Effect<Organization>;
+    ) => Effect.Effect<void>;
     /** The organization's logo, a PNG. */
     readonly avatarImage: Effect.Effect<Uint8Array | null>;
   }
@@ -41,15 +35,22 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return OrganizationRepository.of({
-      get: sql`SELECT ${sql.literal(COLUMNS)} FROM organizations WHERE id = ${ID}`.pipe(
-        Effect.flatMap(read),
+      get: sql`
+        SELECT name, ${sql.unsafe(avatarJson("'/api/organization/avatar'"))} AS avatar,
+          created_at AS "createdAt", updated_at AS "updatedAt"
+        FROM organizations WHERE id = ${ID}
+      `.pipe(
+        Effect.flatMap(decodeOrganizations),
+        Effect.flatMap(([organization]) => Effect.fromNullishOr(organization)),
         Effect.orDie,
       ),
-      update: ({ name, avatar, updatedAt }, upload = null) =>
-        sql`UPDATE organizations SET name = ${name},
-          ${setAvatar(sql, avatar, upload)},
-          updated_at = ${encodeUpdatedAt(updatedAt)} WHERE id = ${ID}
-          RETURNING ${sql.literal(COLUMNS)}`.pipe(Effect.flatMap(read), Effect.orDie),
+      update: (organization, upload = null) =>
+        Effect.gen(function* () {
+          const row = yield* encodeOrganization(organization);
+          yield* sql`UPDATE organizations SET name = ${row.name},
+            ${setAvatar(sql, organization.avatar, upload)},
+            updated_at = ${row.updatedAt} WHERE id = ${ID}`;
+        }).pipe(Effect.orDie),
       avatarImage: sql<{ readonly image: Uint8Array | null }>`
         SELECT avatar_image AS image FROM organizations WHERE id = ${ID}
       `.pipe(

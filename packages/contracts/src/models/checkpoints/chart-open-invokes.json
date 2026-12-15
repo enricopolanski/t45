@@ -1,0 +1,377 @@
+{
+  "kind": "chart",
+  "chart": {
+    "initial": "Drafting",
+    "states": {
+      "Drafting": {
+        "initial": "Writing",
+        "states": {
+          "Writing": {
+            "on": {
+              "DOCUMENT_UPDATED": {
+                "actions": [
+                  {
+                    "type": "assign",
+                    "path": ["document"],
+                    "value": {
+                      "read": "event",
+                      "path": ["payload", "document"]
+                    }
+                  },
+                  {
+                    "type": "assign",
+                    "path": ["revision"],
+                    "value": {
+                      "add": {
+                        "value": 1
+                      },
+                      "to": {
+                        "read": "data",
+                        "path": ["revision"]
+                      }
+                    }
+                  }
+                ]
+              },
+              "DRAFT_WRITTEN": {
+                "target": "Ready"
+              }
+            }
+          },
+          "Ready": {},
+          "last": {
+            "type": "history",
+            "history": "deep",
+            "default": "Writing"
+          }
+        },
+        "on": {
+          "SUBMITTED": {
+            "target": "#Reviewing",
+            "guard": {
+              "not": {
+                "equals": [
+                  {
+                    "read": "data",
+                    "path": ["document"]
+                  },
+                  {
+                    "value": ""
+                  }
+                ]
+              }
+            },
+            "actions": [
+              {
+                "type": "emit",
+                "event": "REVIEW_STARTED",
+                "payload": {
+                  "read": "data",
+                  "path": ["revision"]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "Reviewing": {
+        "type": "parallel",
+        "states": {
+          "technical": {
+            "initial": "pending",
+            "states": {
+              "pending": {
+                "on": {
+                  "NUDGE": {
+                    "actions": [
+                      {
+                        "type": "send",
+                        "to": "technical",
+                        "event": "REMINDER"
+                      }
+                    ]
+                  }
+                },
+                "invoke": [
+                  {
+                    "id": "technical",
+                    "program": {
+                      "program": "reviewer"
+                    },
+                    "input": {
+                      "object": {
+                        "aspect": {
+                          "value": "technical"
+                        },
+                        "document": {
+                          "read": "data",
+                          "path": ["document"]
+                        }
+                      }
+                    },
+                    "onDone": [
+                      {
+                        "target": "accepted",
+                        "guard": {
+                          "equals": [
+                            {
+                              "read": "event",
+                              "path": ["output", "accepted"]
+                            },
+                            {
+                              "value": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "target": "#Drafting",
+                        "actions": [
+                          {
+                            "type": "assign",
+                            "path": ["reasons"],
+                            "value": {
+                              "read": "event",
+                              "path": ["output", "reasons"]
+                            }
+                          }
+                        ]
+                      }
+                    ],
+                    "onError": {
+                      "target": "#Drafting",
+                      "actions": [
+                        {
+                          "type": "assign",
+                          "path": ["reasons"],
+                          "value": {
+                            "value": "technical failed"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              "accepted": {
+                "type": "final"
+              }
+            }
+          },
+          "editorial": {
+            "initial": "pending",
+            "states": {
+              "pending": {
+                "on": {
+                  "NUDGE": {
+                    "actions": [
+                      {
+                        "type": "send",
+                        "to": "editorial",
+                        "event": "REMINDER"
+                      }
+                    ]
+                  }
+                },
+                "invoke": [
+                  {
+                    "id": "editorial",
+                    "program": {
+                      "program": "reviewer"
+                    },
+                    "input": {
+                      "object": {
+                        "aspect": {
+                          "value": "editorial"
+                        },
+                        "document": {
+                          "read": "data",
+                          "path": ["document"]
+                        }
+                      }
+                    },
+                    "onDone": [
+                      {
+                        "target": "accepted",
+                        "guard": {
+                          "equals": [
+                            {
+                              "read": "event",
+                              "path": ["output", "accepted"]
+                            },
+                            {
+                              "value": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "target": "#Drafting",
+                        "actions": [
+                          {
+                            "type": "assign",
+                            "path": ["reasons"],
+                            "value": {
+                              "read": "event",
+                              "path": ["output", "reasons"]
+                            }
+                          }
+                        ]
+                      }
+                    ],
+                    "onError": {
+                      "target": "#Drafting",
+                      "actions": [
+                        {
+                          "type": "assign",
+                          "path": ["reasons"],
+                          "value": {
+                            "value": "editorial failed"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              "accepted": {
+                "type": "final"
+              }
+            }
+          }
+        },
+        "onDone": {
+          "target": "Approving"
+        }
+      },
+      "Approving": {
+        "on": {
+          "APPROVED": {
+            "target": "Approved"
+          },
+          "REJECTED": {
+            "target": "#Drafting.last",
+            "actions": [
+              {
+                "type": "assign",
+                "path": ["reasons"],
+                "value": {
+                  "read": "event",
+                  "path": ["payload", "reasons"]
+                }
+              }
+            ]
+          }
+        },
+        "after": {
+          "86400000": {
+            "actions": [
+              {
+                "type": "emit",
+                "event": "APPROVAL_OVERDUE"
+              }
+            ]
+          }
+        }
+      },
+      "Approved": {
+        "type": "final"
+      }
+    },
+    "entry": [
+      {
+        "type": "spawn",
+        "id": "monitor",
+        "program": {
+          "program": "monitor",
+          "version": 1
+        },
+        "onError": {}
+      }
+    ],
+    "data": {
+      "document": "",
+      "revision": 0,
+      "reasons": null
+    },
+    "output": {
+      "object": {
+        "document": {
+          "read": "data",
+          "path": ["document"]
+        },
+        "revision": {
+          "read": "data",
+          "path": ["revision"]
+        }
+      }
+    }
+  },
+  "input": null,
+  "snapshot": {
+    "status": "active",
+    "value": {
+      "Reviewing": {
+        "technical": "pending",
+        "editorial": "pending"
+      }
+    },
+    "historyValue": {
+      "root.Drafting.last": [
+        {
+          "id": "root.Drafting.Ready"
+        }
+      ]
+    },
+    "context": {
+      "data": "{\"input\":null,\"data\":{\"document\":\"v1\",\"revision\":1,\"reasons\":null}}"
+    },
+    "children": {
+      "monitor": {
+        "snapshot": {
+          "status": "active",
+          "input": "null"
+        },
+        "src": "program:monitor@1",
+        "syncSnapshot": false
+      },
+      "technical": {
+        "snapshot": {
+          "status": "active",
+          "input": "{\"aspect\":\"technical\",\"document\":\"v1\"}"
+        },
+        "src": "program:reviewer",
+        "syncSnapshot": false
+      },
+      "editorial": {
+        "snapshot": {
+          "status": "active",
+          "input": "{\"aspect\":\"editorial\",\"document\":\"v1\"}"
+        },
+        "src": "program:reviewer",
+        "syncSnapshot": false
+      }
+    }
+  },
+  "event": {
+    "type": "xstate.done.actor.editorial",
+    "output": {
+      "accepted": false,
+      "reasons": "unclear"
+    }
+  },
+  "next": {
+    "status": "active",
+    "value": {
+      "Drafting": "Writing"
+    },
+    "actions": [
+      {
+        "type": "xstate.stopChild"
+      },
+      {
+        "type": "xstate.stopChild"
+      }
+    ]
+  }
+}

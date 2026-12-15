@@ -8,12 +8,13 @@ import { StepSnapshot } from "@t45/contracts/resources/Workflows";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { makeChanges } from "../persistence/Changes.ts";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import type { Scope } from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
-import { transactionFor } from "../persistence/Transaction.ts";
 
 import { inJsonList } from "../persistence/JsonList.ts";
 
@@ -82,7 +83,20 @@ const IS_OPEN = `(t.status::jsonb ->> 'type') = 'open'`;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const { watch, publishChange } = makeChanges(sql);
+  const watchers = new Set<{
+    readonly ticket: Pick<Ticket, "id" | "projectId">;
+    readonly queue: Queue.Queue<void>;
+  }>();
+  // Each matching view needs at most one pending reread, regardless of the number of writes.
+  const publishChange = (id?: string) =>
+    sql.afterCommit(
+      Effect.sync(() => {
+        for (const { ticket, queue } of watchers) {
+          if (id === undefined || id === ticket.id || id === ticket.projectId)
+            Queue.offerUnsafe(queue, undefined);
+        }
+      }),
+    );
   const read = (where: Fragment) =>
     sql`SELECT ${sql.literal(COLUMNS)} FROM tickets t WHERE ${where}`.pipe(
       Effect.flatMap(decodeRows),
@@ -97,24 +111,70 @@ const make = Effect.gen(function* () {
 
   return {
     publishChange,
-    watch,
-    transaction: transactionFor(sql),
-    get: (id: string) => read(sql`t.id = ${id}`).pipe(first),
-    /** Writers acquire the ticket before reading its views or touching children. */
-    lock: (id: string) => read(sql`t.id = ${id} FOR NO KEY UPDATE OF t`).pipe(first),
-    getExecution: (id: string) =>
-      sql<{ execution: string }>`SELECT execution FROM tickets WHERE id = ${id}`.pipe(
-        Effect.map(([row]) => row!.execution),
-        Effect.orDie,
+    watch: <A, E, R>(
+      ticket: Pick<Ticket, "id" | "projectId">,
+      read: Effect.Effect<A, E, R>,
+      observe?: (notify: () => void) => Effect.Effect<void, never, Scope>,
+      initialRead: Effect.Effect<A, E, R> = read,
+    ) =>
+      Stream.unwrap(
+        Effect.acquireRelease(
+          Queue.dropping<void>(1).pipe(
+            Effect.map((queue) => {
+              const watcher = { ticket, queue };
+              watchers.add(watcher);
+              return watcher;
+            }),
+          ),
+          (watcher) =>
+            Effect.sync(() => {
+              watchers.delete(watcher);
+              Queue.shutdownUnsafe(watcher.queue);
+            }),
+        ).pipe(
+          Effect.tap(
+            ({ queue }) =>
+              observe?.(() => {
+                Queue.offerUnsafe(queue, undefined);
+              }) ?? Effect.void,
+          ),
+          Effect.map(({ queue }) =>
+            Stream.concat(
+              Stream.fromEffect(initialRead),
+              Stream.fromQueue(queue).pipe(Stream.mapEffect(() => read)),
+            ),
+          ),
+        ),
       ),
-    getByStepId: (stepId: string, lock = false) =>
+    transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
+    get: (id: string) => read(sql`t.id = ${id}`).pipe(first),
+    getByStepId: (stepId: string) =>
       sql`SELECT ${sql.literal(COLUMNS)} FROM ticket_steps ts
           JOIN tickets t ON t.id = ts.ticket_id
-        WHERE ts.step_id = ${stepId} ${lock ? sql`FOR NO KEY UPDATE OF t` : sql``}`.pipe(
-        Effect.flatMap(decodeRows),
-        Effect.orDie,
-        first,
-      ),
+        WHERE ts.step_id = ${stepId}`.pipe(Effect.flatMap(decodeRows), Effect.orDie, first),
+    listStepSummaries: (stepIds: ReadonlyArray<string>) =>
+      stepIds.length === 0
+        ? Effect.succeed(
+            [] as ReadonlyArray<{
+              readonly stepId: string;
+              readonly ticketTitle: string;
+              readonly workflowVersionId: string;
+              readonly stepDefinitionId: string | null;
+            }>,
+          )
+        : sql<{
+            readonly stepId: string;
+            readonly ticketTitle: string;
+            readonly workflowVersionId: string;
+            readonly stepDefinitionId: string | null;
+          }>`SELECT ts.step_id AS "stepId",
+              t.title AS "ticketTitle",
+              t.workflow_version_id AS "workflowVersionId",
+              ts.step_definition_id AS "stepDefinitionId"
+            FROM ticket_steps ts
+            JOIN tickets t ON t.id = ts.ticket_id
+            WHERE ${inJsonList(sql, "ts.step_id", stepIds)}`.pipe(Effect.orDie),
     /**
      * Loads tickets holding any of `stepIds` with step values/proposals/calculations stripped in
      * SQL, for access and status checks across large lists without transferring megabytes of JSON.
@@ -148,22 +208,28 @@ const make = Effect.gen(function* () {
             WHERE ts.ticket_id = t.id AND ts.assignee = ${id})
           ORDER BY t.created_at, t.id`,
       ),
-    insert: (ticket: Ticket, execution: string) =>
+    insert: (ticket: Ticket) =>
       Effect.gen(function* () {
         const row = yield* encodeRow(ticket);
         yield* sql`INSERT INTO tickets (id, project_id, workflow_version_id, title, description,
-              status, creator_user_id, steps, created_at, execution)
+              status, creator_user_id, steps, created_at)
             VALUES (${row.id}, ${row.projectId}, ${row.workflowVersionId}, ${row.title},
-              ${row.description}, ${row.status}, ${row.creatorUserId}, ${row.steps}, ${row.createdAt}, ${execution})`;
+              ${row.description}, ${row.status}, ${row.creatorUserId}, ${row.steps}, ${row.createdAt})`;
         yield* publishChange(ticket.id);
       }).pipe(Effect.orDie),
-    update: (ticket: Ticket, execution: string) =>
+    update: (ticket: Ticket) =>
       Effect.gen(function* () {
         const row = yield* encodeRow(ticket);
         yield* sql`UPDATE tickets SET title = ${row.title}, description = ${row.description},
-              status = ${row.status}, steps = ${row.steps}, execution = ${execution}
+              status = ${row.status}, steps = ${row.steps}
             WHERE id = ${row.id}`;
         yield* publishChange(ticket.id);
+      }).pipe(Effect.orDie),
+    /** Puts a ticket on another version of its workflow, as its execution moves there. */
+    moveToVersion: (id: string, workflowVersionId: string) =>
+      Effect.gen(function* () {
+        yield* sql`UPDATE tickets SET workflow_version_id = ${workflowVersionId} WHERE id = ${id}`;
+        yield* publishChange(id);
       }).pipe(Effect.orDie),
     comments: (stepId: string) =>
       sql<Record<string, unknown>>`SELECT id, author_id AS "author", body, translations,
@@ -179,7 +245,8 @@ const make = Effect.gen(function* () {
       ),
     /**
      * How many tickets hold the record's key in a list of their steps' values, on a version with a
-     * records field of its collection. Completed steps keep their own copy of the records.
+     * records field of its collection. Completed steps keep their own copy of the records. The path
+     * is strict: lax mode unwraps each list before the filter sees it, so no list would match.
      */
     countLinking: (collectionId: string, key: string) =>
       sql<{ readonly count: number }>`SELECT COUNT(*)::int AS count FROM tickets t
@@ -191,20 +258,32 @@ const make = Effect.gen(function* () {
           )
           AND jsonb_path_exists(
             t.steps::jsonb,
-            '$[*].values.** ? (@.type() == "array")[*] ? (@ == $key)',
+            'strict $[*].values.** ? (@.type() == "array")[*] ? (@ == $key)',
             jsonb_build_object('key', ${key}::text)
           )`.pipe(
         Effect.map(([row]) => row!.count),
         Effect.orDie,
       ),
+    /**
+     * Saves a comment once under its id: `repeated` when the id holds this same comment already,
+     * as a repeated request posted it, and `taken` when it holds another.
+     */
     insertComment: (ticketId: string, comment: Comment) =>
       Effect.gen(function* () {
         const row = yield* encodeComment(comment);
-        yield* sql`INSERT INTO workflow_comments (id, ticket_id, step_id, author_id, body,
-              translations, created_at)
+        const saved = yield* sql`INSERT INTO workflow_comments (id, ticket_id, step_id, author_id,
+              body, translations, created_at)
             VALUES (${row.id}, ${ticketId}, ${row.stepId}, ${row.author}, ${row.body},
-              ${row.translations ?? null}, ${row.createdAt})`;
+              ${row.translations ?? null}, ${row.createdAt})
+            ON CONFLICT (id) DO NOTHING RETURNING id`;
+        if (saved.length === 0) {
+          const [same] = yield* sql`SELECT 1 FROM workflow_comments WHERE id = ${row.id}
+              AND step_id = ${row.stepId} AND body = ${row.body}
+              AND translations IS NOT DISTINCT FROM ${row.translations ?? null}`;
+          return same === undefined ? ("taken" as const) : ("repeated" as const);
+        }
         yield* publishChange(ticketId);
+        return "posted" as const;
       }).pipe(Effect.orDie),
     resultHistory: {
       // Only the newest snapshot participates in deduplication: A → B → A is three calculations.
@@ -269,22 +348,29 @@ const make = Effect.gen(function* () {
               FROM jsonb_array_elements(${keys}::jsonb) AS elem
             ON CONFLICT DO NOTHING`;
         }).pipe(Effect.orDie),
-      schedule: (ticketId: string) =>
-        sql`INSERT INTO pending_calculations (ticket_id) VALUES (${ticketId})
-          ON CONFLICT (ticket_id) DO UPDATE SET revision = pending_calculations.revision + 1`.pipe(
-          Effect.asVoid,
-          Effect.orDie,
-        ),
-      pending: sql<{ readonly id: string; readonly revision: string }>`
-        SELECT ticket_id AS id, revision::text FROM pending_calculations ORDER BY ticket_id`.pipe(
-        Effect.orDie,
-      ),
-      /** Leave any edits committed during the calculation queued for the next turn. */
-      acknowledge: (ticketId: string, revision: string) =>
-        sql`DELETE FROM pending_calculations WHERE ticket_id = ${ticketId} AND revision = ${revision}`.pipe(
-          Effect.asVoid,
-          Effect.orDie,
-        ),
+      calculationsForRecords: (
+        records: ReadonlyArray<readonly [collectionId: string, key: string]>,
+      ) =>
+        Effect.gen(function* () {
+          const keys = yield* encodeStepResultInputs(records);
+          return yield* sql<{
+            id: string;
+            projectId: string;
+          }>`SELECT DISTINCT inputs.ticket_id AS id, t.project_id AS "projectId"
+            FROM jsonb_array_elements(${keys}::jsonb) AS k JOIN step_result_inputs AS inputs
+              ON inputs.collection_id = (k ->> 0)
+              AND inputs.record_key = (k ->> 1)
+            JOIN tickets t ON t.id = inputs.ticket_id
+            WHERE inputs.step_definition_id <> ''`;
+        }).pipe(Effect.orDie),
+      /** Open tickets of a workflow version whose top steps calculate with the agent's script. */
+      calculationsForAgent: (agentId: string) =>
+        sql<{ id: string; projectId: string }>`SELECT t.id, t.project_id AS "projectId"
+          FROM tickets t JOIN workflow_versions v ON v.id = t.workflow_version_id
+          WHERE ${sql.literal(IS_OPEN)} AND EXISTS (SELECT 1
+            FROM jsonb_array_elements(v.steps::jsonb) AS s
+            JOIN automations a ON a.id = (s -> 'calculator' ->> 'id')
+            WHERE a.agent_id = ${agentId})`.pipe(Effect.orDie),
     },
     completedSteps: {
       has: (stepId: string) =>

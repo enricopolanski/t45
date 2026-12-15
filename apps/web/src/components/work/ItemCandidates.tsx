@@ -5,6 +5,7 @@ import { createContext, type ReactNode, useContext, useState } from "react";
 import { useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
+import { randomUUID } from "../../lib/utils";
 import { api } from "../../rpc/api";
 import { formatRecordValue } from "../collections/Records";
 import { Button } from "../ui/button";
@@ -89,6 +90,7 @@ export function ItemCandidates({
     setError(null);
     api("workflows.setCandidateRemoved", {
       stepId: view.step.id,
+      commandId: randomUUID(),
       recordKey,
       sourceRecordKey: itemKey,
       isRemoved,
@@ -101,6 +103,7 @@ export function ItemCandidates({
     setError(null);
     api("workflows.setCandidateNote", {
       stepId: view.step.id,
+      commandId: randomUUID(),
       recordKey,
       sourceRecordKey: itemKey,
       note: note.trim() || null,

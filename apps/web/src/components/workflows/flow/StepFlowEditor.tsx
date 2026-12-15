@@ -1,14 +1,7 @@
 import "@xyflow/react/dist/base.css";
 
 import { generateId } from "@t45/contracts/models/primitives";
-import {
-  type FlowPath,
-  type FlowProblem,
-  getCoveringPaths,
-  getFlowPathCase,
-  getFlowPaths,
-  getFlowProblems,
-} from "@t45/contracts/models/StepFlow";
+import { type FlowProblem, getFlowProblems } from "@t45/contracts/models/StepFlow";
 import { readMermaidFlow } from "@t45/core/mermaidFlow";
 import {
   Background,
@@ -37,15 +30,7 @@ import {
   UploadIcon,
   XIcon,
 } from "lucide-react";
-import {
-  type ReactNode,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Translate, useTranslation } from "~/i18n/locale";
 import { cn } from "~/lib/utils";
 
@@ -67,16 +52,9 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../../ui/switch";
 import { Textarea } from "../../ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
-import { FlowCasesDialog } from "./FlowCasesDialog";
+import { StepCasesDialog } from "./StepCasesDialog";
 import { decodeFlow, type FlowDraft, type FlowDraftIssue, getFlowDraftIssues } from "./flowDraft";
 import { layoutFlow, type Size } from "./flowLayout";
-import {
-  describeSpot,
-  FlowCaseList,
-  FlowResultsControls,
-  FlowSpotDetails,
-  useFlowResults,
-} from "./FlowResults";
 import {
   DECISION_SIZE,
   edgeTypes,
@@ -197,28 +175,15 @@ function FlowEditor({
   const [isExpanded, setIsExpanded] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [history, setHistory] = useState<ReadonlyArray<FlowDraft>>([]);
-  const [pinnedPath, setPinnedPath] = useState<FlowPath | null>(null);
-  const [hoveredPath, setHoveredPath] = useState<FlowPath | null>(null);
 
-  // Paths multiply with every choice, so they follow typing a moment later.
-  const deferredFlow = useDeferredValue(savedFlow);
-  const decoded = useMemo(
-    () => (deferredFlow === undefined ? null : Option.getOrNull(decodeFlow(deferredFlow))),
-    [deferredFlow],
-  );
-  const draftIssues = useMemo(
-    () => (deferredFlow === undefined ? [] : getFlowDraftIssues(deferredFlow)),
-    [deferredFlow],
-  );
-  const problems = useMemo(
-    () => [...draftIssues, ...(decoded === null ? [] : getFlowProblems(decoded))],
-    [decoded, draftIssues],
-  );
-  const paths = useMemo(() => (decoded === null ? [] : getFlowPaths(decoded)), [decoded]);
-  const covering = useMemo(() => getCoveringPaths(paths), [paths]);
-  const results = useFlowResults(workflowId, stepId, decoded);
-  // A path pointed at or chosen, or else every path that has a case while coverage is shown.
-  const highlighted = hoveredPath ?? pinnedPath ?? results.coverage;
+  const problems = useMemo(() => {
+    if (savedFlow === undefined) return [];
+    const decoded = Option.getOrNull(decodeFlow(savedFlow));
+    return [
+      ...getFlowDraftIssues(savedFlow),
+      ...(decoded === null ? [] : getFlowProblems(decoded)),
+    ];
+  }, [savedFlow]);
   const problemNodeIds = new Set(
     problems.flatMap((problem) => ("nodeId" in problem ? [problem.nodeId] : [])),
   );
@@ -333,11 +298,6 @@ function FlowEditor({
           : null,
       hasProblem: problemNodeIds.has(node.id),
       isEditable,
-      isDimmed: highlighted !== null && !highlighted.nodeIds.includes(node.id),
-      result:
-        results.spots === null
-          ? null
-          : describeSpot(results.spots.nodes.get(node.id), results.metric),
     },
     selected: selection?.kind === "node" && selection.id === node.id,
     draggable: false,
@@ -348,7 +308,6 @@ function FlowEditor({
   }));
   const edges: ReadonlyArray<FlowCanvasEdge> = flow.edges.map((edge) => {
     const route = layout?.edges.get(edge.id);
-    const isOnPath = highlighted?.edgeIds.includes(edge.id) === true;
     return {
       id: edge.id,
       source: edge.from,
@@ -359,21 +318,12 @@ function FlowEditor({
         type: MarkerType.ArrowClosed,
         width: 14,
         height: 14,
-        color: isOnPath
-          ? "var(--primary)"
-          : edge.isResume
-            ? "var(--muted-foreground)"
-            : "var(--border-strong)",
+        color: edge.isResume ? "var(--muted-foreground)" : "var(--border-strong)",
       },
       data: {
         edge,
         points: route?.points ?? [],
         labelAt: route?.label ?? { x: 0, y: 0 },
-        highlight: highlighted === null ? null : isOnPath ? "on" : "off",
-        result:
-          results.spots === null
-            ? null
-            : describeSpot(results.spots.edges.get(edge.id), results.metric),
         onSelect: () => {
           setSelection({ kind: "edge", id: edge.id });
           // The label loses focus as the chart redraws; the canvas keeps the keys.
@@ -403,7 +353,6 @@ function FlowEditor({
   /** Changes the chart's shape, which undo can take back. */
   const reshape = (next: FlowDraft) => {
     setHistory((past) => [...past.slice(-(UNDO_DEPTH - 1)), flow]);
-    setPinnedPath(null);
     update(next);
   };
   const undo = () => {
@@ -411,7 +360,6 @@ function FlowEditor({
     if (previous === undefined) return;
     setHistory(history.slice(0, -1));
     setSelection(null);
-    setPinnedPath(null);
     update(previous);
   };
   const updateNode = (node: FlowNodeDraft) =>
@@ -624,9 +572,6 @@ function FlowEditor({
               </div>
             ) : null}
           </Panel>
-          <Panel position="top-right" className="!m-2.5">
-            <FlowResultsControls results={results} />
-          </Panel>
           <Panel position="bottom-left" className="!m-2.5">
             <div className="flex items-center gap-0.5 rounded-lg border border-border bg-background/90 p-0.5 shadow-xs backdrop-blur">
               <CanvasButton label={t("Back to the start")} onClick={showStart}>
@@ -640,28 +585,18 @@ function FlowEditor({
               </CanvasButton>
             </div>
           </Panel>
-          <Panel position="bottom-right" className="!m-2.5">
-            <div className="flex items-center gap-3 rounded-lg border border-border bg-background/90 px-2.5 py-1 text-xs text-muted-foreground shadow-xs backdrop-blur">
-              <span>{t(paths.length === 1 ? "1 path" : "{0} paths", paths.length)}</span>
-              {paths.length > 0 ? <span>{t("{0} cover every arrow", covering.length)}</span> : null}
-              {problems.length > 0 ? (
-                <span className="flex items-center gap-1 text-warning-foreground">
-                  <CircleAlertIcon className="size-3" />
-                  {t(problems.length === 1 ? "1 problem" : "{0} problems", problems.length)}
-                </span>
-              ) : null}
-            </div>
-          </Panel>
+          {problems.length > 0 ? (
+            <Panel position="bottom-right" className="!m-2.5">
+              <div className="flex items-center gap-1 rounded-lg border border-border bg-background/90 px-2.5 py-1 text-xs text-warning-foreground shadow-xs backdrop-blur">
+                <CircleAlertIcon className="size-3" />
+                {t(problems.length === 1 ? "1 problem" : "{0} problems", problems.length)}
+              </div>
+            </Panel>
+          ) : null}
         </ReactFlow>
       )}
       {selectedNode !== undefined || selectedEdge !== undefined ? (
-        <aside
-          className={cn(
-            "absolute right-2.5 bottom-2.5 flex w-80 flex-col overflow-hidden rounded-xl border border-border bg-background shadow-lg",
-            // Below the results controls, which stay at hand while a node is inspected.
-            results.hasCases ? "top-14" : "top-2.5",
-          )}
-        >
+        <aside className="absolute top-2.5 right-2.5 bottom-2.5 flex w-80 flex-col overflow-hidden rounded-xl border border-border bg-background shadow-lg">
           <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
             <span className="flex-1 text-xs font-medium text-muted-foreground">
               {selectedEdge !== undefined
@@ -694,16 +629,6 @@ function FlowEditor({
             </Button>
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3.5 py-3">
-            {results.spots === null ? null : (
-              <FlowSpotDetails
-                results={results}
-                spot={
-                  selectedNode !== undefined
-                    ? results.spots.nodes.get(selectedNode.id)
-                    : results.spots.edges.get(selectedEdge!.id)
-                }
-              />
-            )}
             {selectedNode !== undefined ? (
               <NodeInspector
                 node={selectedNode}
@@ -759,25 +684,8 @@ function FlowEditor({
           ))}
         </ul>
       ) : null}
-      <FlowCaseList
-        results={results}
-        highlighted={hoveredPath ?? pinnedPath}
-        onHover={setHoveredPath}
-        onPin={(path) => setPinnedPath(path === pinnedPath ? null : path)}
-      />
-      {/* While results are shown, their case list stands for the paths. */}
-      {decoded !== null && paths.length > 0 && results.shown === null ? (
-        <FlowPathList
-          paths={paths}
-          coveringPaths={covering}
-          describe={(path) => getFlowPathCase(decoded, path).title}
-          highlighted={hoveredPath ?? pinnedPath}
-          onHover={setHoveredPath}
-          onPin={(path) => setPinnedPath(path === pinnedPath ? null : path)}
-        />
-      ) : null}
-      {paths.length > 0 && isEditable && savedFlow !== undefined ? (
-        <FlowCasesDialog workflowId={workflowId} stepId={stepId} draft={savedFlow} />
+      {isEditable && automationIds.length > 0 ? (
+        <StepCasesDialog workflowId={workflowId} stepId={stepId} />
       ) : null}
       <MermaidImportDialog
         isOpen={isImporting}
@@ -823,69 +731,6 @@ function CanvasButton({
       </TooltipTrigger>
       <TooltipPopup side="top">{label}</TooltipPopup>
     </Tooltip>
-  );
-}
-
-/**
- * Every path through the flow as a list, those of the set that takes every arrow first: pointing
- * at one highlights it on the chart, choosing one keeps it highlighted.
- */
-function FlowPathList({
-  paths,
-  coveringPaths,
-  describe,
-  highlighted,
-  onHover,
-  onPin,
-}: {
-  readonly paths: ReadonlyArray<FlowPath>;
-  readonly coveringPaths: ReadonlyArray<FlowPath>;
-  readonly describe: (path: FlowPath) => string;
-  readonly highlighted: FlowPath | null;
-  readonly onHover: (path: FlowPath | null) => void;
-  readonly onPin: (path: FlowPath) => void;
-}) {
-  const t = useTranslation();
-  const [isOpen, setIsOpen] = useState(false);
-  const ordered = [...coveringPaths, ...paths.filter((path) => !coveringPaths.includes(path))];
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Button size="xs" variant="ghost" className="w-fit" onClick={() => setIsOpen(!isOpen)}>
-        {isOpen ? t("Hide paths") : t("Show paths")}
-      </Button>
-      {isOpen ? (
-        <ol
-          className="flex max-h-72 flex-col gap-0.5 overflow-y-auto rounded-lg border border-border p-1"
-          onMouseLeave={() => onHover(null)}
-        >
-          {ordered.map((path, index) => (
-            <li key={path.edgeIds.join(" ")}>
-              <button
-                type="button"
-                className={cn(
-                  "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-accent",
-                  path === highlighted && "bg-accent",
-                )}
-                onMouseEnter={() => onHover(path)}
-                onFocus={() => onHover(path)}
-                onBlur={() => onHover(null)}
-                onClick={() => onPin(path)}
-              >
-                <span className="w-5 shrink-0 text-right text-muted-foreground tabular-nums">
-                  {index + 1}
-                </span>
-                <span className="flex-1">{describe(path)}</span>
-                {coveringPaths.includes(path) ? (
-                  <span className="shrink-0 rounded-sm bg-primary/8 px-1.5 py-0.5 text-primary">
-                    {t("Covering")}
-                  </span>
-                ) : null}
-              </button>
-            </li>
-          ))}
-        </ol>
-      ) : null}
-    </div>
   );
 }
 
@@ -937,9 +782,7 @@ function NodeInspector({
             disabled={disabled}
           />
           <p className="text-xs text-muted-foreground">
-            {t(
-              "A case ending here passes when the step is blocked with a comment containing this text.",
-            )}
+            {t("Whoever stops the step here leaves a comment containing this text.")}
           </p>
         </Field>
       ) : null}
@@ -1088,7 +931,7 @@ function EdgeInspector({
         {t("Resumes after a stop")}
       </label>
       <p className="text-xs text-muted-foreground">
-        {t("A resume arrow is a later attempt once someone acted on a stop; paths leave it out.")}
+        {t("A resume arrow is a later attempt once someone acted on a stop.")}
       </p>
     </>
   );

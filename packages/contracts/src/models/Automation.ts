@@ -2,16 +2,14 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { type Agent, canUse } from "./Agent.ts";
 import { makeId, StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
-import { type Actor, hasPermission, type Participant, resolveAuthority } from "./Participant.ts";
-
-import { ValueSchema as ResultSchema } from "./Protocol.ts";
-export { ResultSchema };
-export { checkValue as checkResult } from "./Protocol.ts";
+import type { Role, User } from "./User.ts";
+import { ValueSchema } from "./ValueSchema.ts";
 
 export const AutomationId = makeId("AutomationId");
 export type AutomationId = typeof AutomationId.Type;
@@ -52,7 +50,7 @@ export const Schedule = Schema.Union([
 ]);
 export type Schedule = typeof Schedule.Type;
 
-const StepContext = Schema.Literals(["included", "on_demand"]);
+export const StepContext = Schema.Literals(["included", "on_demand"]);
 export type StepContext = typeof StepContext.Type;
 
 /**
@@ -108,8 +106,8 @@ export const splitHandoff = (input: string) => {
     : { input, handoff: null };
 };
 
-/** What a run whose automation declares a result reads after its input. */
-const resultInstruction = (resultSchema: ResultSchema) =>
+/** What a run that returns a result reads after its input. */
+export const resultInstruction = (resultSchema: ValueSchema) =>
   `When your work is done, call run_return_result once with your result: a JSON value that matches this JSON Schema.\n\n${JSON.stringify(resultSchema, null, 2)}`;
 
 /**
@@ -132,24 +130,25 @@ export class Automation extends Schema.Opaque<Automation>()(
     stepContext: Schema.optionalKey(StepContext),
     /** The agent each run talks to, in a new chat per run. */
     agentId: StringId,
-    /** Require the program's own memberships in addition to those of each phase agent. */
-    requiresMembership: Schema.optionalKey(Schema.Boolean),
     /** What the runs of its first phase are called, once it has next phases; its title when absent. */
     firstPhaseTitle: Schema.optionalKey(Title),
     /** The phases that follow a step run, in order, each once the one before ends well. */
     nextPhases: Schema.optionalKey(Schema.Array(Phase)),
     /** When it runs by itself; absent, it runs only by hand and on steps. */
     schedule: Schema.optionalKey(Schedule),
-    /** The administrator who authorized automatic runs. A schedule without one stays paused. */
-    scheduleAuthority: Schema.optionalKey(StringId),
     /** When its schedule runs it next. */
     nextRunAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
-    /** The secret in its webhook URL, while its schedule is a webhook. */
+    /** The secret in its webhook URL, while its schedule is a webhook; only its sponsor gets it. */
     webhookToken: Schema.optionalKey(Schema.String),
+    /**
+     * Whom its schedule or webhook runs for, while it has one: the admin who set it up or last took
+     * it over. Its runs act for them, and wait while they can't run it.
+     */
+    sponsorUserId: Schema.optionalKey(StringId),
     /** Whether other agents' runs can start it, as only people decide. */
     isStartableByAgents: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
     /** What each run returns with run_return_result; absent, its runs return nothing but a report and answer. */
-    resultSchema: Schema.optionalKey(ResultSchema),
+    resultSchema: Schema.optionalKey(ValueSchema),
     /** The queue its runs wait in; absent, its runs start at once. */
     runQueue: Schema.optionalKey(RunQueue),
     /** Archived for good: it runs no more, by hand or on a step. */
@@ -158,35 +157,6 @@ export class Automation extends Schema.Opaque<Automation>()(
     updatedAt: Schema.DateTimeUtcFromString,
   }),
 ) {}
-
-export const automationParticipantId = (id: AutomationId) => `automation:${id}`;
-
-/** Tightening a grant affects a running phase. Removing its limit only affects new runs. */
-export const automationParticipant = (
-  automation: Pick<Automation, "id" | "requiresMembership">,
-  agent: Pick<Agent, "id" | "role">,
-  restrictedAtStart = false,
-): Participant => {
-  const id = automationParticipantId(automation.id);
-  const own = restrictedAtStart || automation.requiresMembership;
-  return { kind: "program", id, role: own ? "member" : agent.role, grantsOf: own ? id : agent.id };
-};
-
-/** Give the phase its agent's identity within the caller's and program's current grants. */
-export const authorizeAgent = (
-  caller: Actor & { readonly authority: ReadonlyArray<Participant> },
-  agent: Pick<Agent, "id" | "role" | "capabilities" | "isPublished" | "creatorUserId" | "status">,
-  automation?: Pick<Automation, "id" | "requiresMembership">,
-  restrictedAtStart = false,
-) => {
-  if (agent.status !== "active" || !hasPermission(caller, ({ id }) => canUse(agent, id)))
-    return null;
-  return resolveAuthority([
-    ...caller.authority,
-    ...(automation ? [automationParticipant(automation, agent, restrictedAtStart)] : []),
-    { kind: "agent", id: agent.id, role: agent.role, capabilities: agent.capabilities },
-  ]);
-};
 
 /** The automation's phases in order, starting with the one its own agent runs. */
 export const getPhases = (
@@ -206,7 +176,6 @@ export const hasOnlyPromptChanges = (
     Automation,
     | "title"
     | "agentId"
-    | "requiresMembership"
     | "stepContext"
     | "firstPhaseTitle"
     | "nextPhases"
@@ -220,7 +189,6 @@ export const hasOnlyPromptChanges = (
   const withoutPrompts = (automation: typeof saved) => ({
     title: automation.title,
     agentId: automation.agentId,
-    requiresMembership: automation.requiresMembership ?? false,
     stepContext: automation.stepContext,
     firstPhaseTitle: automation.firstPhaseTitle,
     schedule: automation.schedule,
@@ -233,15 +201,11 @@ export const hasOnlyPromptChanges = (
 };
 
 /**
- * What a run started with an input, such as a webhook request's body, reads: the prompt, the input,
- * then how to return its result when the automation asks for one.
+ * What a run off any step reads: the prompt, the input it was started with (such as a webhook
+ * request's body), then how to return its result when it returns one.
  */
-export const runText = (automation: Pick<Automation, "prompt" | "resultSchema">, input: string) =>
-  [
-    automation.prompt,
-    input.trim(),
-    automation.resultSchema === undefined ? "" : resultInstruction(automation.resultSchema),
-  ]
+export const runText = (prompt: string, input: string | null, resultSchema: ValueSchema | null) =>
+  [prompt, input?.trim() ?? "", resultSchema === null ? "" : resultInstruction(resultSchema)]
     .filter((part) => part !== "")
     .join("\n\n");
 
@@ -285,47 +249,115 @@ export const isMissed = (schedule: Schedule, due: DateTime.Utc, now: DateTime.Ut
   schedule.type === "daily" &&
   DateTime.toEpochMillis(now) - DateTime.toEpochMillis(due) > 10 * 60_000;
 
-/** Whether `actor` may run an automation of `agent` now: an admin who can use the agent. */
-export const canRun = (
-  actor: Actor,
-  agent: Pick<Agent, "status" | "creatorUserId" | "isPublished"> | null,
-) =>
-  agent?.status === "active" &&
-  hasPermission(actor, ({ id, role }) => role === "admin" && canUse(agent, id));
+const isSameSchedule = Schema.toEquivalence(Schema.UndefinedOr(Schedule));
 
-/** Agent-startable automations can be delegated, subject to the same grants as a direct run. */
-export const canStartAutomation = (
-  actor: Actor & { readonly automationIds?: ReadonlyArray<AutomationId> },
-  automation: Pick<Automation, "id" | "isStartableByAgents">,
-  agent: Parameters<typeof canRun>[1],
-) =>
-  canRun(actor, agent) &&
-  !actor.automationIds?.includes(automation.id) &&
-  (automation.isStartableByAgents || !actor.authority?.some(({ kind }) => kind === "agent"));
+/**
+ * What saving the schedule `after` over `before` does: an unchanged schedule is kept with its
+ * sponsor, next run and webhook secret, whoever saves it, even to rename the automation; another
+ * one is new, set up by whoever saves it; without one, nothing runs it by itself.
+ */
+export const compareSchedules = (before: Schedule | undefined, after: Schedule | undefined) =>
+  after === undefined ? "none" : isSameSchedule(before, after) ? "kept" : "new";
+
+/**
+ * Why `actor` may not run an automation of `agent` now; null when they may: an admin who can use
+ * the agent while it is active. A missing actor, such as a user no longer found, is no admin.
+ */
+export const findRunRefusal = (
+  actor: { readonly id: string; readonly role: Role } | null,
+  agent: Pick<Agent, "status" | "creatorUserId" | "isPublished"> | null,
+) => {
+  if (agent?.status !== "active") return "agent_archived";
+  if (actor?.role !== "admin") return "not_admin";
+  return canUse(agent, actor.id) ? null : "agent_unavailable";
+};
+export type RunRefusal = NonNullable<ReturnType<typeof findRunRefusal>>;
+
+/** Whether `actor` may run an automation of `agent` now. */
+export const canRun = (
+  actor: Parameters<typeof findRunRefusal>[0],
+  agent: Parameters<typeof findRunRefusal>[1],
+) => findRunRefusal(actor, agent) === null;
+
+const TAKE_OVER = "An admin resumes it by running it under their name in its settings.";
+const PAUSES = {
+  agent_archived:
+    "Its agent is archived. An admin resumes it by choosing another agent in its settings.",
+  no_sponsor: `It runs under no admin's name. ${TAKE_OVER}`,
+  sponsor_inactive: `The admin it runs for is no longer active. ${TAKE_OVER}`,
+  sponsor_not_admin: `The admin it runs for is no longer an admin. ${TAKE_OVER}`,
+  agent_unavailable: `The admin it runs for can't use its agent. ${TAKE_OVER}`,
+};
+
+/**
+ * Why an automation's schedule or webhook waits: its agent is archived, so no one runs it until it
+ * has another; it runs under no admin's name; or the admin it runs for can't run it now.
+ */
+export const PauseReason = Schema.Literals(Struct.keys(PAUSES));
+export type PauseReason = typeof PauseReason.Type;
+
+/**
+ * The admin an automation's schedule or webhook runs for, while their own run of it would be
+ * allowed; otherwise why it is paused. One set up before sponsors were recorded has none.
+ */
+export const checkSponsor = <Sponsor extends Pick<User, "id" | "role" | "state">>(
+  sponsor: Sponsor | null,
+  agent: Pick<Agent, "status" | "creatorUserId" | "isPublished"> | null,
+): Result.Result<Sponsor, PauseReason> => {
+  const refusal = findRunRefusal(sponsor, agent);
+  // Whoever it runs for: taking it over wouldn't resume it, only another agent does.
+  if (refusal === "agent_archived") return Result.fail(refusal);
+  if (sponsor === null) return Result.fail("no_sponsor");
+  if (sponsor.state !== "active") return Result.fail("sponsor_inactive");
+  if (refusal === null) return Result.succeed(sponsor);
+  return Result.fail(refusal === "not_admin" ? "sponsor_not_admin" : refusal);
+};
+
+/** A due run or webhook request of an automation that waits for an admin to resume it. */
+export class Paused extends Schema.TaggedError<Paused>()("AutomationPaused", {
+  reason: PauseReason,
+}) {
+  override get message(): string {
+    return `This automation is paused. ${PAUSES[this.reason]}`;
+  }
+}
+
+/** The automation as `viewerId` sees it: the secret in its webhook URL reaches its sponsor alone. */
+export const hideWebhookToken = (automation: Automation, viewerId: string): Automation => {
+  if (automation.sponsorUserId === viewerId) return automation;
+  const { webhookToken: _, ...rest } = automation;
+  return rest;
+};
 
 const REFUSALS = {
   agent_unavailable:
     "This agent is archived or private to someone else. Choose an active agent you can use.",
   attached_agent_unfit:
     "A workflow step runs this automation, so its agent must work on steps and, while private, belong to you and that workflow's creator.",
+  result_schema_unsupported:
+    "The result schema uses what T45 doesn't apply, so it would check nothing there.",
 };
 
 export class Refused extends Schema.TaggedError<Refused>()("AutomationRefused", {
   reason: Schema.Literals(Struct.keys(REFUSALS)),
+  /** What exactly, when the reason has parts, such as each keyword a schema shouldn't use. */
+  detail: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
-    return REFUSALS[this.reason];
+    return this.detail === undefined
+      ? REFUSALS[this.reason]
+      : `${REFUSALS[this.reason]} ${this.detail}`;
   }
 }
 
-/** A run's result its automation doesn't take: it asks for none, or the result doesn't match its schema. */
+/** A result its run doesn't take: the run asks for none, or the result doesn't match its schema. */
 export class ResultRefused extends Schema.TaggedError<ResultRefused>()("ResultRefused", {
-  /** What doesn't match; absent when the automation asks for no result. */
+  /** What doesn't match; absent when the run asks for no result. */
   mismatch: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
     return this.mismatch === undefined
-      ? "This run's automation asks for no result: end your run without one."
+      ? "This run asks for no result: end your run without one."
       : `Your result doesn't match the JSON Schema your input gave; fix it and call run_return_result again.\n${this.mismatch}`;
   }
 }
