@@ -754,10 +754,11 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
               );
               if (key !== null && refusal?.type === "assistant" && refusal.error !== undefined) {
                 isKeyRefused = true;
+                const { status, message } = refusal.error;
                 yield* refuseKey(
                   collectionRecords,
                   key,
-                  `${refusal.error.status} ${refusal.error.message}`,
+                  status === undefined ? message : `${status} ${message}`,
                 );
               }
               if (saved.inputsTaken) yield* publish(chatId, "inputs");
