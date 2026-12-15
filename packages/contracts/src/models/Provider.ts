@@ -29,12 +29,14 @@ const KEY_REFUSALS = new Set([401, 402, 403, 429]);
  * low, where other 400s are about the request.
  */
 export const isKeyRefusal = (error: {
+  readonly type?: string | undefined;
   readonly status?: number | undefined;
   readonly message?: string | undefined;
 }) =>
-  error.status !== undefined &&
-  (KEY_REFUSALS.has(error.status) ||
-    (error.status === 400 && /credit balance is too low/iu.test(error.message ?? "")));
+  error.type === "provider.quota" ||
+  (error.status !== undefined &&
+    (KEY_REFUSALS.has(error.status) ||
+      (error.status === 400 && /credit balance is too low/iu.test(error.message ?? ""))));
 
 /** A key a run can call a provider with; a key a provider refused stays out until cleared. */
 export interface RunKey {
