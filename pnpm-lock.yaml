@@ -469,6 +469,21 @@ importers:
         specifier: 4.0.6
         version: 4.0.6
 
+  packages/execution-engine:
+    dependencies:
+      '@effect/platform-node':
+        specifier: 4.0.6
+        version: 4.0.6(effect@4.0.6)(redis@6.2.1(@opentelemetry/api@1.9.0))
+      '@xstate/effect':
+        specifier: 1.0.0-beta.5
+        version: 1.0.0-beta.5(@oxlint/plugins@1.79.0)(effect@4.0.6)(xstate@6.0.0-beta.12)
+      effect:
+        specifier: 4.0.6
+        version: 4.0.6
+      xstate:
+        specifier: 6.0.0-beta.12
+        version: 6.0.0-beta.12
+
   scripts:
     dependencies:
       '@effect/platform-node':
@@ -3967,6 +3982,16 @@ packages:
     engines: {node: '>=20.0.0'}
     cpu: [x64]
     os: [win32]
+
+  '@xstate/effect@1.0.0-beta.5':
+    resolution: {integrity: sha512-HyJ/Jn37jKpR230hjgDOj6+GFtd3rOWm0DfctcPaSPukXYJCz+8ohFEnEVJLkJpr8/itWL0Suyvuhuqd46fZMg==}
+    peerDependencies:
+      '@oxlint/plugins': ^1.76.0
+      effect: 4.0.6
+      xstate: ^6.0.0-beta.11
+    peerDependenciesMeta:
+      '@oxlint/plugins':
+        optional: true
 
   '@xyflow/react@13.0.3':
     resolution: {integrity: sha512-deKfJUYe1aAMd2j6g/LL+5YRbqIeebOXNfwHhdu6qk4L+h7XRY9UcBgqVSYT8WyXSX+3k6ZGr/hnfx7hLfgUtA==}
@@ -7582,6 +7607,10 @@ packages:
   xmlhttprequest-ssl@2.1.2:
     resolution: {integrity: sha512-TEU+nJVUUnA4CYJFLvK5X9AOeH4KvDvhIfm0vV1GaQRtchnG0hgK5p8hw/xjv8cunWYCsiPCSDzObPyhEwq3KQ==}
     engines: {node: '>=0.4.0'}
+
+  xstate@6.0.0-beta.12:
+    resolution: {integrity: sha512-ivs4Ke/Fs5bGKrSumv1xkWj9RY83sMehvDYKl6DsperkGuT0o5mqiu9PK4vaKBYThdEeqLWQbTW1zWVJnCwxNg==}
+    hasBin: true
 
   y18n@5.0.8:
     resolution: {integrity: sha512-0pfFzegeDWJHJIAmTLRP2DwHjdF5s7jo9tuztdQxAhINCdvS+3nGINqPd00AphqJR/0LhANUS6/+7SCb98YOfA==}
@@ -11213,6 +11242,13 @@ snapshots:
 
   '@voidzero-dev/vite-plus-win32-x64-msvc@1.0.0':
     optional: true
+
+  '@xstate/effect@1.0.0-beta.5(@oxlint/plugins@1.79.0)(effect@4.0.6)(xstate@6.0.0-beta.12)':
+    dependencies:
+      effect: 4.0.6
+      xstate: 6.0.0-beta.12
+    optionalDependencies:
+      '@oxlint/plugins': 1.79.0
 
   '@xyflow/react@13.0.3(@types/react-dom@19.2.3(@types/react@19.3.0))(@types/react@19.3.0)(immer@11.1.4)(react-dom@19.2.6(react@19.2.6))(react@19.2.6)(use-sync-external-store@1.6.0(react@19.2.6))':
     dependencies:
@@ -15419,6 +15455,8 @@ snapshots:
   xmlchars@2.2.0: {}
 
   xmlhttprequest-ssl@2.1.2: {}
+
+  xstate@6.0.0-beta.12: {}
 
   y18n@5.0.8:
     optional: true
