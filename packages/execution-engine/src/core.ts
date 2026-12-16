@@ -30,6 +30,7 @@ export type State<Id extends string = string> = Schema.Top &
   (abstract new (...args: never[]) => unknown) & {
     readonly definition: { readonly id: Id } & (
       | { readonly type: "atomic" }
+      | { readonly type: "parallel"; readonly states: States; readonly onDone: readonly [] }
       | {
           readonly type: "compound";
           readonly states: States;
@@ -54,29 +55,66 @@ type UniqueIds<TStates extends States> = [DuplicateId<TStates>] extends [never]
   ? unknown
   : { readonly error: `Duplicate state ID: ${DuplicateId<TStates>}` };
 
-type StateAndDescendants<TState extends State> = TState extends {
+export type StateAndDescendants<TState extends State> = TState extends {
   readonly definition: {
-    readonly type: "compound";
     readonly states: infer Children extends States;
   };
 }
   ? TState | StateAndDescendants<Children[number]>
   : TState;
 
-type CompoundOptions<TStates extends States, Finals extends readonly TStates[number][]> = {
-  readonly states: TStates & UniqueIds<TStates>;
-  readonly initial: NoInfer<StateAndDescendants<TStates[number]>>;
-  readonly onDone?: Finals;
+// A parallel state is one snapshot. Its regions each hold their own active state.
+type SnapshotState<TState extends State> = TState extends {
+  readonly definition: {
+    readonly type: "compound";
+    readonly states: infer Children extends States;
+  };
+}
+  ? TState | SnapshotState<Children[number]>
+  : TState;
+
+type RegionFields<Regions extends States> = {
+  readonly [Region in Regions[number] as Region["definition"]["id"]]: Schema.withConstructorDefault<
+    Schema.Union<readonly SnapshotState<Region>[]>
+  >;
 };
 
-function containsState(states: States, target: unknown): boolean {
+type CompletedState<S extends State> = S["definition"] extends {
+  readonly type: "parallel";
+  readonly states: infer Regions extends States;
+}
+  ? S["Type"] & {
+      readonly [R in Regions[number] as R["definition"]["id"]]: R["definition"] extends {
+        readonly onDone: infer Finals extends readonly State[];
+      }
+        ? Finals[number]["Type"]
+        : never;
+    }
+  : S["Type"];
+
+type CompoundOptions<TStates extends States, Finals extends readonly TStates[number][]> = {
+  readonly states: TStates & UniqueIds<TStates>;
+  readonly initial: NoInfer<SnapshotState<TStates[number]>>;
+  readonly onDone?: Finals;
+  readonly parallel?: never;
+};
+
+function containsState(states: States, target: unknown, includeRegions = true): boolean {
   return states.some((state) => {
     const { definition } = state;
     return (
       state === target ||
-      (definition.type === "compound" && containsState(definition.states, target))
+      (definition.type !== "atomic" &&
+        (includeRegions || definition.type === "compound") &&
+        containsState(definition.states, target, includeRegions))
     );
   });
+}
+
+function snapshotStates(state: State): State[] {
+  return state.definition.type === "compound"
+    ? [state, ...state.definition.states.flatMap(snapshotStates)]
+    : [state];
 }
 
 export function State<Self>() {
@@ -95,6 +133,27 @@ export function State<Self>() {
   function defineState<
     const Id extends string,
     const Fields extends Schema.Struct.Fields,
+    const Regions extends States,
+  >(
+    id: Id,
+    fields: Fields,
+    options: {
+      readonly parallel: Regions & UniqueIds<Regions>;
+      readonly states?: never;
+      readonly initial?: never;
+      readonly onDone?: never;
+    },
+  ): ReturnType<typeof taggedClass<Id, Fields & RegionFields<Regions>>> & {
+    readonly definition: {
+      readonly id: Id;
+      readonly type: "parallel";
+      readonly states: Regions;
+      readonly onDone: readonly [];
+    };
+  };
+  function defineState<
+    const Id extends string,
+    const Fields extends Schema.Struct.Fields,
     const TStates extends States,
     const Finals extends readonly NoInfer<TStates[number]>[] = readonly [],
   >(
@@ -106,20 +165,46 @@ export function State<Self>() {
       readonly id: Id;
       readonly type: "compound";
       readonly states: TStates;
-      readonly initial: StateAndDescendants<TStates[number]>;
+      readonly initial: SnapshotState<TStates[number]>;
       readonly onDone: Finals;
     };
   };
   function defineState<const Id extends string, const Fields extends Schema.Struct.Fields>(
     id: Id,
     fields: Fields,
-    options?: {
-      readonly states: States;
-      readonly initial: State;
-      readonly onDone?: readonly State[];
-    },
+    options?:
+      | {
+          readonly states: States;
+          readonly initial: State;
+          readonly onDone?: readonly State[];
+        }
+      | { readonly parallel: States },
   ) {
-    if (options !== undefined && !containsState(options.states, options.initial)) {
+    if (options && "parallel" in options) {
+      const regions = options.parallel;
+      if (
+        !regions.length ||
+        new Set(regions.map((region) => region.definition.id)).size !== regions.length
+      )
+        throw new Error("Parallel regions must have distinct IDs and cannot be empty.");
+      const regionFields = Object.fromEntries(
+        regions.map((region) => {
+          const key = region.definition.id;
+          if (key in fields || key === "_tag")
+            throw new Error(`Region "${key}" conflicts with a state field.`);
+          const initial = resolveInitial(region);
+          const schema = Schema.Union(snapshotStates(region));
+          return [
+            key,
+            schema.pipe(Schema.withConstructorDefault(Effect.sync(() => initial.make({})))),
+          ];
+        }),
+      );
+      return Object.assign(taggedClass(id, { ...fields, ...regionFields }), {
+        definition: { id, type: "parallel", states: regions, onDone: [] } as const,
+      });
+    }
+    if (options !== undefined && !containsState(options.states, options.initial, false)) {
       throw new Error("The initial state must be a descendant.");
     }
 
@@ -198,7 +283,7 @@ export const MessageGroup = {
   },
 };
 
-export type ActorState<Root extends State> = StateAndDescendants<Root>["Type"];
+export type ActorState<Root extends State> = SnapshotState<Root>["Type"];
 
 type MessageName<Messages extends MessageGroup> = Messages["messages"][number]["type"];
 
@@ -373,7 +458,11 @@ type CompletionReducers<T extends Rules> = {
     readonly onDone: {
       readonly [
         R in Extract<CompletionRules<T>, { from: From }> as R["onDone"]["definition"]["id"]
-      ]: Reducer<R["onDone"]["Type"], R["onDone"]["Type"], Destination<R["to"]>["Type"]>;
+      ]: Reducer<
+        CompletedState<R["onDone"]>,
+        CompletedState<R["onDone"]>,
+        Destination<R["to"]>["Type"]
+      >;
     };
   };
 };
@@ -438,11 +527,47 @@ export function stateConstructor(value: unknown): unknown {
 }
 
 function isActorState<Root extends State>(root: Root, value: unknown): value is ActorState<Root> {
-  return containsState([root], stateConstructor(value));
+  return containsState([root], stateConstructor(value), false);
 }
 
 function resolveInitial(state: State): State {
   return state.definition.type === "compound" ? resolveInitial(state.definition.initial) : state;
+}
+
+function startsIn(root: State, source: State): boolean {
+  const initial = resolveInitial(root);
+  return (
+    initial === source ||
+    (initial.definition.type === "parallel" &&
+      initial.definition.states.some((region) => startsIn(region, source)))
+  );
+}
+
+function regionValue(current: unknown, region: State) {
+  return (current as Readonly<Record<string, unknown>>)[region.definition.id];
+}
+
+/** Includes the parallel parent as well as each independently active region value. */
+export function* activeStates(current: unknown): Generator<{ state: State; value: unknown }> {
+  const state = stateConstructor(current) as State;
+  yield { state, value: current };
+  if (state.definition.type === "parallel") {
+    for (const region of state.definition.states) yield* activeStates(regionValue(current, region));
+  }
+}
+
+// A declared parallel final is reached only once every region has reached its own final.
+export function isComplete(state: State, value: unknown): boolean {
+  if (state.definition.type !== "parallel") return true;
+  return state.definition.states.every((region) => {
+    const child = regionValue(value, region);
+    const terminal = stateConstructor(child) as State;
+    return (
+      region.definition.type === "compound" &&
+      region.definition.onDone.includes(terminal) &&
+      isComplete(terminal, child)
+    );
+  });
 }
 
 type Incoming<C extends Contract> = C["incoming"] extends MessageGroup
@@ -459,7 +584,7 @@ type ChartMessages<C extends Contract, Start extends string> = {
 
 type ChartOptions<Root extends State, T extends Rules, Start extends string> = {
   readonly state: Root;
-  readonly initial?: NoInfer<StateAndDescendants<Root>>;
+  readonly initial?: NoInfer<SnapshotState<Root>>;
   readonly transitions: T;
   readonly start?: Start;
 };
@@ -477,10 +602,13 @@ export type Statechart<C extends Contract = Contract> = {
     state: unknown,
     tag: string,
     payload: unknown,
+    source?: State,
   ) =>
     | {
         readonly next: unknown;
+        /** The first selected rule, in region declaration order. */
         readonly rule: TransitionEdge;
+        readonly steps: readonly { readonly rule: TransitionEdge; readonly next: unknown }[];
         readonly emitted: ProgramEvent | undefined;
       }
     | undefined;
@@ -502,22 +630,31 @@ function compileTransitions(
   }
   if (
     start !== undefined &&
-    !options.transitions.some((rule) => rule.tag === start && rule.from === resolveInitial(initial))
+    !options.transitions.some((rule) => rule.tag === start && startsIn(initial, rule.from))
   ) {
     throw new Error("The start event must have a transition from the initial state.");
   }
   for (const member of [initial, ...terminals]) {
-    if (!containsState([state], member)) {
+    if (!containsState([state], member, false)) {
       throw new Error("Initial and terminal states must belong to the state tree.");
     }
   }
 
-  function addLocalFinals(parent: State) {
+  const regions = new Map<State, State | undefined>();
+  function indexState(parent: State, region?: State) {
+    if (regions.has(parent) && regions.get(parent) !== region) {
+      throw new Error(
+        `State "${parent.definition.id}" cannot belong to multiple parallel regions.`,
+      );
+    }
+    regions.set(parent, region);
     if (parent.definition.type === "atomic") return;
     for (const child of parent.definition.onDone) terminals.add(child);
-    parent.definition.states.forEach(addLocalFinals);
+    for (const child of parent.definition.states) {
+      indexState(child, parent.definition.type === "parallel" ? child : region);
+    }
   }
-  addLocalFinals(state);
+  indexState(state);
 
   // Expand invocation outcomes for graph consumers without exposing them as public messages.
   const transitions: TransitionEdge[] = [];
@@ -574,8 +711,12 @@ function compileTransitions(
     if (triggers.onError) addOutcome(triggers.onError);
   }
   for (const { from, to, tag, triggers } of transitions) {
-    if (!containsState([state], from) || !containsState([state], to)) {
+    if (!regions.has(from) || !regions.has(to)) {
       throw new Error(`Transition for "${tag}" must connect states in the actor's tree.`);
+    }
+    const region = regions.get(to);
+    if (region && !containsState([region], from)) {
+      throw new Error(`Transition for "${tag}" must enter the whole parallel state.`);
     }
     if (terminals.has(from) || (triggers && terminals.has(to))) {
       throw new Error("Terminal states cannot start work or have outgoing transitions.");
@@ -596,7 +737,7 @@ function statechart<const C extends Contract>(contract: C) {
     >[] = [],
   >(
     options: ChartOptions<Root, T, Start> &
-      ([Terminal<C>] extends [NoInfer<StateAndDescendants<Root>>] ? unknown : never),
+      ([Terminal<C>] extends [NoInfer<SnapshotState<Root>>] ? unknown : never),
   ) => {
     const messages = (contract.incoming ?? MessageGroup.make()) as Incoming<C>;
     const { initial, transitions, outcomes } = compileTransitions(contract, messages, options);
@@ -636,7 +777,7 @@ function statechart<const C extends Contract>(contract: C) {
         readonly emit?: (state: ActorState<Root>) => EventOf<C["outgoing"]> | undefined;
       } & ProgramBindings<T, CheckedPrograms<Implementations>>,
     ) {
-      const handlers = new Map<string, Reducer<unknown, unknown, ActorState<Root>>>();
+      const handlers = new Map<string, Reducer<unknown, unknown, unknown>>();
       const binding = options.reducers as Record<string, unknown>;
       for (const { tag } of transitions) {
         const lifecycle = outcomes.get(tag);
@@ -651,21 +792,48 @@ function statechart<const C extends Contract>(contract: C) {
               ? handlersForOutcome.onError
               : handlersForOutcome.onDone[lifecycle.terminal];
         }
-        handlers.set(tag, handler as Reducer<unknown, unknown, ActorState<Root>>);
+        handlers.set(tag, handler as Reducer<unknown, unknown, unknown>);
       }
 
-      function reduce(current: unknown, tag: string, payload: unknown) {
-        const source = stateConstructor(current);
-        const allowed = transitions.filter(
-          (rule) => rule.tag === tag && (rule.onDone ?? rule.from) === source,
-        );
+      function reduce(current: unknown, tag: string, payload: unknown, source?: State) {
         const handler = handlers.get(tag);
-        if (!handler || allowed.length === 0) return undefined;
-        const next = handler({ state: current, payload });
-        const target = stateConstructor(next);
-        const rule = allowed.find(({ to }) => to === target);
-        if (!rule) throw new Error(`Message "${tag}" attempted an undeclared transition.`);
-        return { next, rule, emitted: options.emit?.(next) };
+        if (!handler) return undefined;
+        const candidates = transitions.filter((rule) => rule.tag === tag);
+        type Step = { readonly rule: TransitionEdge; readonly next: unknown };
+        type Result = { readonly next: unknown; readonly steps: Step[] };
+
+        const visit = (value: unknown): Result | undefined => {
+          const state = stateConstructor(value) as State;
+          if (state.definition.type === "parallel") {
+            const steps: Step[] = [];
+            const updates: Record<string, unknown> = {};
+            for (const region of state.definition.states) {
+              const result = visit(regionValue(value, region));
+              if (!result) continue;
+              // Leaving the parallel state preempts updates in its other regions.
+              if (!containsState([region], stateConstructor(result.next), false)) return result;
+              updates[region.definition.id] = result.next;
+              steps.push(...result.steps);
+            }
+            if (steps.length)
+              return { next: state.make({ ...(value as object), ...updates }), steps };
+          }
+          if (source && source !== state) return undefined;
+          const allowed = candidates.filter((rule) => (rule.onDone ?? rule.from) === state);
+          if (!allowed.length) return undefined;
+          const next = handler({ state: value, payload });
+          const rule = allowed.find(({ to }) => to === stateConstructor(next));
+          if (!rule) throw new Error(`Message "${tag}" attempted an undeclared transition.`);
+          return { next, steps: [{ rule, next }] };
+        };
+
+        const result = visit(current);
+        if (!result) return undefined;
+        return {
+          ...result,
+          rule: result.steps[0]!.rule,
+          emitted: options.emit?.(result.next as ActorState<Root>),
+        };
       }
 
       return { definition, ...options, reduce };
@@ -691,7 +859,7 @@ export function Actor<Self>() {
     fields: Fields,
     options: {
       readonly state: Root;
-      readonly initial?: NoInfer<StateAndDescendants<Root>>;
+      readonly initial?: NoInfer<SnapshotState<Root>>;
       readonly messages: Messages;
       readonly transitions: T;
     },
@@ -745,17 +913,20 @@ export function createActor<
   options?: { readonly initial?: NoInfer<ActorState<Chart["definition"]["state"]>> },
 ) {
   type Current = ActorState<Chart["definition"]["state"]>;
-  const completions = new Map<unknown, string>();
+  const completions = new Map<State, string>();
   for (const { onDone, tag } of implementation.definition.transitions) {
     if (onDone) completions.set(onDone, tag);
   }
   function settle(state: Current): Current {
-    let tag = completions.get(stateConstructor(state));
-    while (tag !== undefined) {
-      const result = implementation.reduce(state, tag, state);
+    while (completions.size > 0) {
+      const completion = [...activeStates(state)].find(
+        ({ state, value }) => completions.has(state) && isComplete(state, value),
+      );
+      if (!completion) break;
+      const tag = completions.get(completion.state)!;
+      const result = implementation.reduce(state, tag, completion.value, completion.state);
       if (!result) throw new Error(`Missing completion transition for "${tag}".`);
       state = result.next as Current;
-      tag = completions.get(stateConstructor(state));
     }
     return state;
   }

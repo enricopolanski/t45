@@ -214,3 +214,20 @@ Core.Actor()(
 
 // @ts-expect-error A branch needs at least one possible destination.
 Core.transition({ from: Zero, tag: "RESET", to: [] });
+
+class Left extends Core.State<Left>()("left", {}, { states: [Zero, One], initial: Zero }) {}
+class Right extends Core.State<Right>()("right", {}, { states: [Two], initial: Two }) {}
+class Both extends Core.State<Both>()("both", {}, { parallel: [Left, Right] }) {}
+const both = new Both();
+void (both.left satisfies Left | Zero | One);
+void (both.right satisfies Right | Two);
+// @ts-expect-error The other region cannot supply the left state.
+void new Both({ left: new Two() });
+// @ts-expect-error A partial region cannot replace a parallel snapshot.
+void (new Zero() satisfies Core.ActorState<typeof Both>);
+// @ts-expect-error Each region supplies its own initial state.
+Core.State()("invalid", {}, { parallel: [Left, Right], initial: Left });
+// @ts-expect-error A pair of regions must have distinct names.
+Core.State()("invalid", {}, { parallel: [Left, Left] });
+// @ts-expect-error At least one region is required.
+Core.State()("invalid", {}, { parallel: [] });

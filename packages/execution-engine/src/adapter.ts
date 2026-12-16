@@ -15,19 +15,23 @@ import * as Stream from "effect/Stream";
 import { types } from "xstate";
 
 import {
+  activeStates,
   type ActorState,
   createActorHandle,
   initialActorState,
+  isComplete,
   type MessageGroup,
   type ProgramEvent,
   outcomeTag,
   type State,
+  type StateAndDescendants,
   type Statechart,
   stateConstructor,
   type TransitionEdge,
 } from "./core.ts";
 
 type Execution = {
+  readonly state: State;
   readonly program: NonNullable<TransitionEdge["triggers"]>;
   readonly inbox: Queue.Queue<ProgramEvent>;
   readonly input: unknown;
@@ -35,12 +39,12 @@ type Execution = {
 
 type MachineContext = {
   readonly current: { readonly value: unknown };
-  readonly execution: Execution | undefined;
+  readonly executions: ReadonlyMap<State, Execution>;
 };
 
 type Message = ProgramEvent & {
   readonly source?: Execution;
-  readonly scheduledFrom?: State;
+  readonly receiver?: State;
   readonly outcomeTarget?: State;
 };
 
@@ -49,17 +53,24 @@ type Invocation = {
   readonly send: (event: Message) => void;
 };
 
-function invocationInput({
-  context,
-  self,
-}: {
-  context: MachineContext;
-  self: { send: (event: Message & { type: "process" }) => void };
-}): Invocation {
-  if (!context.execution) throw new Error("Missing execution for invoked program.");
-  return {
-    execution: context.execution,
-    send: (event) => self.send({ type: "process", ...event }),
+type Move = {
+  readonly from: State;
+  readonly target: string;
+  readonly reenter: boolean;
+};
+
+function invocationInput(state: State) {
+  return ({
+    context,
+    self,
+  }: {
+    context: MachineContext;
+    self: { send: (event: Message & { type: "process" }) => void };
+  }): Invocation | undefined => {
+    const execution = context.executions.get(state);
+    // A transition may also enter the same state without triggering a program.
+    if (!execution) return undefined;
+    return { execution, send: (event) => self.send({ type: "process", ...event }) };
   };
 }
 
@@ -82,7 +93,7 @@ function scheduledMessages(state: State, transitions: readonly TransitionEdge[])
   for (const [delay, tags] of deadlines) {
     timers[delay] = (_, enqueue) => {
       for (const tag of tags) {
-        enqueue.raise({ type: "process", tag, payload: undefined, scheduledFrom: state });
+        enqueue.raise({ type: "process", tag, payload: undefined, receiver: state });
       }
     };
   }
@@ -93,11 +104,15 @@ type StateNode = {
   readonly id: string;
   readonly meta: { readonly stateId: string };
   readonly initial?: string;
-  readonly type?: "final";
+  readonly always?: (args: { context: MachineContext }) => { target: string };
+  readonly type?: "final" | "parallel";
+  readonly on?: {
+    readonly move: (args: { event: Move }) => { target: string; reenter: boolean } | undefined;
+  };
   readonly onDone?: EventHandler;
   readonly after?: Record<number, EventHandler>;
   readonly states?: Record<string, StateNode>;
-  readonly invoke?: { readonly src: "run"; readonly input: typeof invocationInput };
+  readonly invoke?: { readonly src: "run"; readonly input: ReturnType<typeof invocationInput> };
 };
 
 function compileStates(root: State, transitions: readonly TransitionEdge[]) {
@@ -105,63 +120,97 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
   const destinations = new Set(transitions.filter((rule) => rule.triggers).map((rule) => rule.to));
   let index = 0;
 
-  function compile(state: State, isLocalFinal = false): StateNode {
+  function targetOf(value: unknown) {
+    const target = targets.get(stateConstructor(value));
+    if (!target) throw new Error("The XState adapter received a state outside the actor's tree.");
+    return target;
+  }
+
+  function compile(state: State, isLocalFinal = false, parallelParent?: State): StateNode {
     const id = `state-${index++}`;
     const { definition } = state;
     const meta = { stateId: definition.id };
-    if (isLocalFinal) {
-      if (!targets.has(state)) targets.set(state, `#${id}`);
-      return { id, meta, type: "final" };
-    }
-    const hasProgram = destinations.has(state);
-    const after = scheduledMessages(state, transitions);
-    const isLeaf = definition.type === "atomic" && !hasProgram;
-    const target = isLeaf ? id : `${id}-current`;
+    const target = definition.type === "compound" && !isLocalFinal ? `${id}-current` : id;
     if (!targets.has(state)) targets.set(state, `#${target}`);
-    if (isLeaf) return { id, meta, after };
+    if (isLocalFinal && definition.type !== "parallel") return { id, meta, type: "final" };
 
-    // Different transitions can enter the same domain state with or without a program.
-    const states: Record<string, StateNode> = { current: { id: target, meta, after } };
-    if (hasProgram) {
-      states.running = {
-        id: `${target}-running`,
+    const after = scheduledMessages(state, transitions);
+    const invocation = destinations.has(state)
+      ? { invoke: { src: "run" as const, input: invocationInput(state) } }
+      : {};
+    // The source must be local to the region. A transition from the machine root
+    // would exit every sibling and restart its timers and invocations.
+    const on = {
+      move: ({ event }: { event: Move }) =>
+        event.from === state ? { target: event.target, reenter: event.reenter } : undefined,
+    };
+    if (definition.type === "atomic") return { id, meta, on, after, ...invocation };
+
+    const states: Record<string, StateNode> = {};
+    definition.states.forEach((child, index) => {
+      states[`child${index}`] = compile(
+        child,
+        definition.type === "compound" && definition.onDone.includes(child),
+        definition.type === "parallel" ? state : undefined,
+      );
+    });
+    const onDone: EventHandler = ({ context }, enqueue) => {
+      for (const active of activeStates(context.current.value)) {
+        const rule = transitions.find(
+          (edge) =>
+            edge.onDone === active.state &&
+            (definition.type === "parallel" ? edge.onDone === state : edge.from === state),
+        );
+        if (rule) {
+          enqueue.raise({
+            type: "process",
+            tag: rule.tag,
+            payload: active.value,
+            receiver: active.state,
+          });
+          return;
+        }
+      }
+    };
+    if (definition.type === "parallel") {
+      return {
+        id,
         meta,
+        type: "parallel",
+        on,
+        states,
         after,
-        invoke: { src: "run", input: invocationInput },
+        ...invocation,
+        ...(isLocalFinal && { onDone }),
       };
     }
-    if (definition.type === "compound") {
-      definition.states.forEach((child, index) => {
-        states[`child${index}`] = compile(child, definition.onDone.includes(child));
-      });
-      if (definition.onDone.length > 0) {
-        return {
-          id,
-          meta,
-          initial: "current",
-          states,
-          onDone: ({ context }, enqueue) => {
-            const payload = context.current.value;
-            const terminal = stateConstructor(payload);
-            const rule = transitions.find(
-              (edge) => edge.from === state && edge.onDone === terminal,
-            );
-            if (rule) enqueue.raise({ type: "process", tag: rule.tag, payload });
-          },
-        };
-      }
+    states.current = { id: target, meta, after, ...invocation };
+    if (parallelParent) {
+      // An explicit region value may override its default when entering the parallel state.
+      states.enter = {
+        id: `${id}-enter`,
+        meta,
+        always: ({ context }) => {
+          const parent = [...activeStates(context.current.value)].find(
+            ({ state }) => state === parallelParent,
+          );
+          if (!parent) throw new Error(`Missing parallel parent for "${definition.id}".`);
+          const value = (parent.value as Record<string, unknown>)[definition.id];
+          return { target: targetOf(value) };
+        },
+      };
     }
-    return { id, meta, initial: "current", states };
+    return {
+      id,
+      meta,
+      on,
+      initial: parallelParent ? "enter" : "current",
+      states,
+      ...(definition.onDone.length > 0 && { onDone }),
+    };
   }
 
-  return {
-    tree: compile(root),
-    targetOf(state: unknown, isRunning = false) {
-      const target = targets.get(state);
-      if (!target) throw new Error("The XState adapter received a state outside the actor's tree.");
-      return isRunning ? `${target}-running` : target;
-    },
-  };
+  return { tree: compile(root), targetOf };
 }
 
 type Requirements<Implementation> = Implementation extends (args: never) => infer Result
@@ -258,21 +307,23 @@ function startActor<R, Current = unknown>(
       }
     }
     const { tree, targetOf } = compileStates(definition.state, definition.transitions);
-    const target = (state: unknown, running = false) =>
-      definition.onDone?.some((terminal) => terminal === state)
-        ? "#finished"
-        : targetOf(state, running);
+    const isFinished = (value: unknown) =>
+      definition.onDone?.some(
+        (terminal) => terminal === stateConstructor(value) && isComplete(terminal, value),
+      );
     const programs = chart.programs as
       | Readonly<Record<string, Run<unknown, R> | Statechart>>
       | undefined;
-    const run = createEffectLogic<void, never, Invocation, R>(({ input }) =>
-      runProgram(programs?.[input.execution.program.definition.id], accepts, input),
+    const run = createEffectLogic<void, never, Invocation | undefined, R>(({ input }) =>
+      input
+        ? runProgram(programs?.[input.execution.program.definition.id], accepts, input)
+        : Effect.void,
     );
     const machine = setupEffect({
       schemas: {
         context: types<MachineContext>(),
         meta: types<StateNode["meta"]>(),
-        events: { process: types<Message>() },
+        events: { process: types<Message>(), move: types<Move>() },
         emitted: {
           publish: types<ProgramEvent>(),
           forward: types<{ inbox: Queue.Queue<ProgramEvent>; message: ProgramEvent }>(),
@@ -280,63 +331,73 @@ function startActor<R, Current = unknown>(
       },
       actors: { run },
     }).createMachine({
-      context: { current: { value: initial }, execution: undefined },
+      context: { current: { value: initial }, executions: new Map<State, Execution>() },
       initial: "starting",
       states: {
-        starting: { always: { target: target(stateConstructor(initial)) } },
+        starting: { always: { target: isFinished(initial) ? "#finished" : targetOf(initial) } },
         domain: tree,
         finished: { id: "finished", type: "final" },
       },
       on: {
         process: ({ context, event }, enqueue) => {
-          const { execution } = context;
+          const { source, tag, payload } = event;
           // A queued emission belongs to the execution that produced it, even after a retry.
-          if (event.source && event.source !== execution) return;
-          if (
-            event.scheduledFrom &&
-            event.scheduledFrom !== stateConstructor(context.current.value)
-          )
-            return;
-          if (!event.source && execution?.program.forward?.includes(event.tag)) {
-            if (!forwarded.get(execution.program)?.get(event.tag)?.(event.payload)) {
-              throw new Error(`Invalid forwarded message "${event.tag}".`);
+          if (source && context.executions.get(source.state) !== source) return;
+          for (const execution of context.executions.values()) {
+            if (source || !execution.program.forward?.includes(tag)) continue;
+            if (event.receiver && event.receiver !== execution.state) continue;
+            if (!forwarded.get(execution.program)?.get(tag)?.(payload)) {
+              throw new Error(`Invalid forwarded message "${tag}".`);
             }
-            enqueue.emit({
-              type: "forward",
-              inbox: execution.inbox,
-              message: { tag: event.tag, payload: event.payload },
-            });
+            enqueue.emit({ type: "forward", inbox: execution.inbox, message: { tag, payload } });
           }
-          const result = reduce(context.current.value, event.tag, event.payload);
+          const receiver = event.outcomeTarget ? source?.state : event.receiver;
+          const result = reduce(context.current.value, tag, payload, receiver);
           if (!result) return;
-          const { next, rule, emitted } = result;
-          if (event.outcomeTarget && rule.to !== event.outcomeTarget) {
-            throw new Error(`Unexpected destination for "${event.tag}".`);
+          const { next, steps, emitted } = result;
+          if (event.outcomeTarget && result.rule.to !== event.outcomeTarget) {
+            throw new Error(`Unexpected destination for "${tag}".`);
           }
           if (emitted) enqueue.emit({ type: "publish", ...emitted });
-          // A data update keeps the existing invocation alive.
-          if (rule.from === rule.to && !rule.triggers && !event.outcomeTarget)
-            return { context: { ...context, current: { value: next } } };
-
-          const program = rule.triggers;
-          const inputSchema = program?.definition.input;
-          if (inputSchema && !Schema.is(inputSchema)(next)) {
-            throw new Error(`State "${rule.to.definition.id}" does not satisfy the program input.`);
+          if (isFinished(next)) {
+            return {
+              target: ".finished",
+              context: { current: { value: next }, executions: new Map<State, Execution>() },
+            };
           }
-          return {
-            target: target(rule.to, !!program),
-            reenter: rule.from === rule.to,
-            context: {
-              current: { value: next },
-              execution: program
-                ? {
-                    program,
-                    input: inputSchema ? next : undefined,
-                    inbox: runSync(Queue.unbounded<ProgramEvent>()),
-                  }
-                : undefined,
-            },
-          };
+
+          const executions = new Map(context.executions);
+          for (const { rule, next: destination } of steps) {
+            // A data update keeps the existing invocation alive.
+            if (rule.from === rule.to && !rule.triggers && !event.outcomeTarget) continue;
+            executions.delete(rule.from);
+            const program = rule.triggers;
+            if (program) {
+              const inputSchema = program.definition.input;
+              if (inputSchema && !Schema.is(inputSchema)(destination)) {
+                throw new Error(
+                  `State "${rule.to.definition.id}" does not satisfy the program input.`,
+                );
+              }
+              executions.set(rule.to, {
+                state: rule.to,
+                program,
+                input: inputSchema ? destination : undefined,
+                inbox: runSync(Queue.unbounded<ProgramEvent>()),
+              });
+            }
+            enqueue.raise({
+              type: "move",
+              from: rule.from,
+              target: targetOf(destination),
+              reenter: rule.from === rule.to,
+            });
+          }
+          if (executions.size) {
+            const active = new Set([...activeStates(next)].map(({ state }) => state));
+            for (const state of executions.keys()) if (!active.has(state)) executions.delete(state);
+          }
+          return { context: { current: { value: next }, executions } };
         },
       },
     });
@@ -355,13 +416,16 @@ function startActor<R, Current = unknown>(
         Stream.map((snapshot) => snapshot.context.current.value as Current),
         Stream.changes,
       ),
-      waitForState: <Targets extends readonly State[]>(targets: Targets) =>
-        waitFor(actor, (snapshot) => {
-          const current = stateConstructor(snapshot.context.current.value);
-          return targets.some((target) => target === current);
-        }).pipe(
-          Effect.map((snapshot) => snapshot.context.current.value as Targets[number]["Type"]),
-        ),
+      waitForState: <Targets extends readonly State[]>(targets: Targets) => {
+        function match({ context }: { context: MachineContext }) {
+          for (const { state, value } of activeStates(context.current.value)) {
+            if (targets.includes(state)) return value;
+          }
+        }
+        return waitFor(actor, (snapshot) => match(snapshot) !== undefined).pipe(
+          Effect.map((snapshot) => match(snapshot) as Targets[number]["Type"]),
+        );
+      },
       dispatch,
       finished: waitFor(actor, (snapshot) => snapshot.status === "done").pipe(
         Effect.catch((error) =>
@@ -405,7 +469,7 @@ export function createActor<const Chart extends Statechart>(
     : [options?: ActorOptions<Chart> & { readonly input?: never }]
 ) {
   type Current = ActorState<Chart["definition"]["state"]>;
-  type Member = State & { readonly Type: Current };
+  type Member = StateAndDescendants<Chart["definition"]["state"]>;
   return Effect.gen(function* () {
     const initial = initialActorState(implementation.definition, options?.initial);
     const actor = yield* startActor<Requirements<Chart>, Current>(
