@@ -99,23 +99,33 @@ class Messages extends Core.MessageGroup.make(
   Core.Message.make("RESET"),
 ) {}
 
+const setTransitions = [
+  Core.transition({ from: Zero, to: Zero, tag: "SET" }),
+  Core.transition({ from: Zero, to: One, tag: "SET" }),
+  Core.transition({ from: One, to: Zero, tag: "SET" }),
+  Core.transition({ from: One, to: One, tag: "SET" }),
+] as const;
+
 class CompositeActor extends Core.Actor<CompositeActor>()(
   "CompositeActor",
   {},
   {
     state: Composite,
     messages: Messages,
+    transitions: [
+      ...setTransitions,
+      Core.transition({ from: Zero, to: One, tag: "RESET" }),
+      Core.transition({ from: One, to: One, tag: "RESET" }),
+    ],
   },
 ) {}
 
-const composite = CompositeActor.implement({
-  RESET: () => Effect.sync(() => new One()),
-  SET: ({ payload }) => Effect.sync(() => (payload === 1 ? new One() : new Zero())),
+const reducers = CompositeActor.reducers({
+  RESET: () => new One(),
+  SET: ({ payload }) => (payload === 1 ? new One() : new Zero()),
 });
 
-const actor = Core.createActor(composite);
-
-// Verfy the message contract reaches `send`
+const actor = Core.createActor(CompositeActor.implement({ reducers }));
 
 void actor.send.SET(0);
 void actor.send.RESET();
@@ -127,36 +137,23 @@ void actor.send.RESET(2);
 // @ts-expect-error toggle does not exist
 void actor.send.TOGGLE();
 
-// @ts-expect-error RESET is declared and requires a handler.
-CompositeActor.implement({ SET: composite.handlers.SET });
+// @ts-expect-error RESET is declared and requires a reducer.
+CompositeActor.reducers({ SET: reducers.SET });
 
-CompositeActor.implement({
-  SET: composite.handlers.SET,
+CompositeActor.reducers({
+  ...reducers,
   // @ts-expect-error Two is outside Composite's state tree.
-  RESET: () => Effect.succeed(new Two()),
+  SET: () => new Two(),
+  // @ts-expect-error Zero belongs to the tree but is not a RESET destination.
+  RESET: () => new Zero(),
 });
-import * as Context from "effect/Context";
 
-class ResetConfig extends Context.Service<ResetConfig, { readonly value: 0 | 1 }>()(
-  "@t45/execution-engine/tests/core.test-d/ResetConfig",
-) {}
+CompositeActor.reducers({
+  ...reducers,
+  // @ts-expect-error Reducers must return a state synchronously.
+  RESET: () => Effect.succeed(new One()),
+});
 
-const actorWithConfig = Core.createActor(
-  CompositeActor.implement({
-    SET: composite.handlers.SET,
-    RESET: () => Effect.map(ResetConfig, ({ value }) => (value === 0 ? new Zero() : new One())),
-  }),
-);
-
-const reset = actorWithConfig.send.RESET();
-
-// @ts-expect-error RESET requires ResetConfig.
-// @effect-diagnostics-next-line missingEffectContext:off
-const withoutConfig: Effect.Effect<void, Schema.SchemaError> = reset;
-
-const withConfig: Effect.Effect<void, Schema.SchemaError> = reset.pipe(
-  Effect.provideService(ResetConfig, { value: 0 }),
-);
 class EncodedMessages extends Core.MessageGroup.make(
   Core.Message.make("SET", { payload: Schema.NumberFromString }),
 ) {}
@@ -167,12 +164,13 @@ class EncodedActor extends Core.Actor<EncodedActor>()(
   {
     state: Composite,
     messages: EncodedMessages,
+    transitions: setTransitions,
   },
 ) {}
 
 const encodedActor = Core.createActor(
   EncodedActor.implement({
-    SET: ({ payload }) => Effect.succeed(payload === 1 ? new One() : new Zero()),
+    reducers: { SET: ({ payload }) => (payload === 1 ? new One() : new Zero()) },
   }),
 );
 
@@ -180,3 +178,39 @@ void encodedActor.send.SET("1");
 
 // @ts-expect-error SET takes the encoded string.
 void encodedActor.send.SET(1);
+
+const timedReset = Core.Actor()(
+  "TimedReset",
+  {},
+  {
+    state: Composite,
+    messages: Core.MessageGroup.make(Core.Message.make("RESET")),
+    transitions: [
+      Core.transition({ from: Zero, tag: "RESET", after: "30 seconds", to: [Zero, One] }),
+    ],
+  },
+);
+
+timedReset.reducers({
+  // @ts-expect-error Even a state in the tree must be listed among the possible destinations.
+  RESET: () => new Composite(),
+});
+
+// @ts-expect-error Only the scoped adapter can own deadlines.
+Core.createActor(timedReset.implement({ reducers: { RESET: () => new One() } }));
+
+Core.Actor()(
+  "ScheduledPayload",
+  {},
+  {
+    state: Composite,
+    messages: EncodedMessages,
+    transitions: [
+      // @ts-expect-error The timer cannot supply SET's required payload.
+      Core.transition({ from: Zero, tag: "SET", after: "30 seconds", to: One }),
+    ],
+  },
+);
+
+// @ts-expect-error A branch needs at least one possible destination.
+Core.transition({ from: Zero, tag: "RESET", to: [] });

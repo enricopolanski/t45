@@ -1,4 +1,4 @@
-import type { State, Transition } from "../core.ts";
+import type { State, TransitionEdge } from "../core.ts";
 
 type StateNode = {
   readonly id: string;
@@ -27,7 +27,7 @@ export function toMermaid({
   readonly definition: {
     readonly state: State;
     readonly initial: State;
-    readonly transitions?: readonly Transition[] | undefined;
+    readonly transitions?: readonly TransitionEdge[] | undefined;
   };
 }): string {
   const paths = new Map<State, readonly string[]>();
@@ -54,11 +54,11 @@ export function toMermaid({
   const entry = paths.get(definition.initial);
   if (!entry) throw new Error("The actor's initial state must belong to its state tree.");
 
-  for (const { from, message, to } of definition.transitions ?? []) {
+  for (const { from, to, tag, triggers, after } of definition.transitions ?? []) {
     const sourcePath = paths.get(from);
     const targetPath = paths.get(to);
     if (!sourcePath || !targetPath) {
-      throw new Error(`Transition for "${message}" must connect states in the actor's tree.`);
+      throw new Error(`Transition for "${tag}" must connect states in the actor's tree.`);
     }
 
     const parent = sourcePath
@@ -66,7 +66,10 @@ export function toMermaid({
       .findLast(
         (ancestor, index) => index < targetPath.length - 1 && targetPath[index] === ancestor,
       );
-    const edge = `${sourcePath.at(-1)} --> ${targetPath.at(-1)} : ${escapeLabel(message)}`;
+    const delay = typeof after === "number" ? `${after} ms` : after;
+    const event = delay === undefined ? tag : `${tag} after ${delay}`;
+    const label = triggers ? `${event} / ${triggers.definition.id}` : event;
+    const edge = `${sourcePath.at(-1)} --> ${targetPath.at(-1)} : ${escapeLabel(label)}`;
     const group = edges.get(parent);
     if (group) group.push(edge);
     else edges.set(parent, [edge]);

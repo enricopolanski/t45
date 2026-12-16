@@ -7,7 +7,7 @@ import * as Core from "../core.ts";
 class Deployments extends Context.Service<
   Deployments,
   { readonly deploy: (release: string) => Effect.Effect<string, Error> }
->()("@t45/execution-engine/examples/base/Deployments") {}
+>()("@t45/execution-engine/examples/pure-reducers/Deployments") {}
 
 class DeploymentError extends Data.TaggedError("DeploymentError")<{ readonly message: string }> {}
 
@@ -62,28 +62,28 @@ export class ApprovalActor extends Core.Actor<ApprovalActor>()(
     state: ApprovalState,
     messages: ApprovalMessages,
     transitions: [
-      Core.transition(AwaitingApproval, "APPROVE", Deploying),
-      Core.transition(Deploying, "DEPLOY_SUCCEEDED", Deployed),
-      Core.transition(Deploying, "DEPLOY_FAILED", Failed),
-      Core.transition(AwaitingApproval, "CANCEL", Cancelled),
-      Core.transition(Deploying, "CANCEL", Cancelled),
-      Core.transition(Failed, "CANCEL", Cancelled),
-      Core.transition(AwaitingApproval, "EXPIRE", Expired),
-      Core.transition(Failed, "RETRY", Deploying),
+      Core.transition({ from: AwaitingApproval, to: Deploying, tag: "APPROVE" }),
+      Core.transition({ from: Deploying, to: Deployed, tag: "DEPLOY_SUCCEEDED" }),
+      Core.transition({ from: Deploying, to: Failed, tag: "DEPLOY_FAILED" }),
+      Core.transition({ from: AwaitingApproval, to: Cancelled, tag: "CANCEL" }),
+      Core.transition({ from: Deploying, to: Cancelled, tag: "CANCEL" }),
+      Core.transition({ from: Failed, to: Cancelled, tag: "CANCEL" }),
+      Core.transition({ from: AwaitingApproval, to: Expired, tag: "EXPIRE", after: "30 seconds" }),
+      Core.transition({ from: Failed, to: Deploying, tag: "RETRY" }),
     ],
   },
 ) {}
 
-const approval = ApprovalActor.implement({
-  APPROVE: ({ updateState }) => updateState(({ release }) => new Deploying({ release })),
-  DEPLOY_SUCCEEDED: ({ payload: url, updateState }) =>
-    updateState(({ release }) => new Deployed({ release, url })),
-  DEPLOY_FAILED: ({ payload: reason, updateState }) =>
-    updateState(({ release }) => new Failed({ release, reason })),
-  CANCEL: ({ updateState }) => updateState(({ release }) => new Cancelled({ release })),
-  EXPIRE: ({ updateState }) => updateState(({ release }) => new Expired({ release })),
-  RETRY: ({ updateState }) => updateState(({ release }) => new Deploying({ release })),
+const reducers = ApprovalActor.reducers({
+  APPROVE: ({ state }) => new Deploying({ release: state.release }),
+  DEPLOY_SUCCEEDED: ({ state, payload: url }) => new Deployed({ release: state.release, url }),
+  DEPLOY_FAILED: ({ state, payload: reason }) => new Failed({ release: state.release, reason }),
+  CANCEL: ({ state }) => new Cancelled({ release: state.release }),
+  EXPIRE: ({ state }) => new Expired({ release: state.release }),
+  RETRY: ({ state }) => new Deploying({ release: state.release }),
 });
+
+const approval = ApprovalActor.implement({ reducers });
 
 const approvalProgram = Effect.gen(function* () {
   const release = "v1.2.0";
@@ -98,8 +98,8 @@ const approvalProgram = Effect.gen(function* () {
       onFailure: (error) => actor.send.DEPLOY_FAILED(error.message),
     }),
   );
-  // TODO: getState shouldn't be a sync getter
-  yield* Console.log(actor.getState());
+  const state = yield* actor.getState();
+  yield* Console.log(state);
 });
 
 const succeedingProgram = approvalProgram.pipe(
@@ -117,7 +117,5 @@ const failingProgram = approvalProgram.pipe(
   Effect.scoped,
 );
 
-if (import.meta.main) {
-  await Effect.runPromise(failingProgram);
-  await Effect.runPromise(succeedingProgram);
-}
+await Effect.runPromise(failingProgram);
+await Effect.runPromise(succeedingProgram);

@@ -16,9 +16,15 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => htmlEntities[character] ?? character);
 }
 
-export function toHtml(actor: Actor): string {
+type Page = { readonly path: `/${string}`; readonly label: string; readonly actor: Actor };
+
+export function toHtml(actor: Actor, pages: readonly Page[] = []): string {
   const title = escapeHtml(actor.definition.id);
   const source = escapeHtml(toMermaid(actor));
+  const links = pages.map((page) => {
+    const current = page.actor === actor ? ' aria-current="page"' : "";
+    return `<a href="${escapeHtml(page.path)}"${current}>${escapeHtml(page.label)}</a>`;
+  });
 
   return `<!doctype html>
 <html lang="en">
@@ -41,6 +47,24 @@ export function toHtml(actor: Actor): string {
       max-width: 76rem;
       margin: 0 auto;
       padding: clamp(1.25rem, 5vw, 4rem);
+    }
+
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+
+    nav a {
+      color: #355785;
+      text-underline-offset: 0.25em;
+    }
+
+    nav a[aria-current] {
+      color: #172539;
+      font-weight: 700;
+      text-decoration: none;
     }
 
     h1 {
@@ -74,6 +98,7 @@ export function toHtml(actor: Actor): string {
 </head>
 <body>
   <main>
+    ${links.length ? `<nav aria-label="Examples">${links.join(" ")}</nav>` : ""}
     <h1>${title}</h1>
     <section id="diagram" aria-label="State diagram" aria-busy="true">
       <p id="status" role="status">Rendering diagram…</p>

@@ -3,231 +3,397 @@ import {
   createEffectLogic,
   sendAndAwait,
   setupEffect,
+  snapshots,
   waitFor,
 } from "@xstate/effect";
-import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Semaphore from "effect/Semaphore";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { types } from "xstate";
 
 import {
-  type ActorHandlers,
-  type ActorImplementation,
   type ActorState,
   createActorHandle,
   initialActorState,
   type MessageGroup,
+  type ProgramEvent,
+  type ProgramResult,
   type State,
+  type Statechart,
   stateConstructor,
-  type Transition,
+  type TransitionEdge,
 } from "./core.ts";
+
+type Execution = {
+  readonly program: NonNullable<TransitionEdge["triggers"]>;
+  readonly inbox: Queue.Queue<ProgramEvent>;
+  readonly input: unknown;
+};
+
+type MachineContext = {
+  readonly current: { readonly value: unknown };
+  readonly execution: Execution | undefined;
+};
+
+type Message = ProgramEvent & {
+  readonly source?: Execution;
+  readonly scheduledFrom?: State;
+  readonly outcome?: ProgramResult["outcome"];
+};
+
+type Invocation = {
+  readonly execution: Execution;
+  readonly send: (event: Message) => void;
+};
+
+function invocationInput({
+  context,
+  self,
+}: {
+  context: MachineContext;
+  self: { send: (event: Message & { type: "process" }) => void };
+}): Invocation {
+  if (!context.execution) throw new Error("Missing execution for invoked program.");
+  return {
+    execution: context.execution,
+    send: (event) => self.send({ type: "process", ...event }),
+  };
+}
+
+type TimerHandler = (
+  args: unknown,
+  enqueue: { raise: (event: Message & { type: "process" }) => void },
+) => void;
+
+function scheduledMessages(state: State, transitions: readonly TransitionEdge[]) {
+  // A branching reducer has several edges but must run only once per deadline.
+  const deadlines = new Map<number, Set<string>>();
+  for (const { from, tag, after } of transitions) {
+    if (from !== state || after === undefined) continue;
+    const delay = Duration.toMillis(after);
+    const tags = deadlines.get(delay) ?? new Set<string>();
+    tags.add(tag);
+    deadlines.set(delay, tags);
+  }
+  const timers: Record<number, TimerHandler> = {};
+  for (const [delay, tags] of deadlines) {
+    timers[delay] = (_, enqueue) => {
+      for (const tag of tags) {
+        enqueue.raise({ type: "process", tag, payload: undefined, scheduledFrom: state });
+      }
+    };
+  }
+  return timers;
+}
 
 type StateNode = {
   readonly id: string;
   readonly meta: { readonly stateId: string };
   readonly initial?: string;
+  readonly after?: Record<number, TimerHandler>;
   readonly states?: Record<string, StateNode>;
+  readonly invoke?: { readonly src: "run"; readonly input: typeof invocationInput };
 };
 
-function compileStates(root: State) {
+function compileStates(root: State, transitions: readonly TransitionEdge[]) {
   const targets = new Map<unknown, string>();
+  const destinations = new Set(transitions.filter((rule) => rule.triggers).map((rule) => rule.to));
   let index = 0;
 
   function compile(state: State): StateNode {
     const id = `state-${index++}`;
     const { definition } = state;
     const meta = { stateId: definition.id };
-    const target = definition.type === "compound" ? `${id}-current` : id;
-    if (!targets.has(state)) {
-      targets.set(state, `#${target}`);
-    }
+    const hasProgram = destinations.has(state);
+    const after = scheduledMessages(state, transitions);
+    const isLeaf = definition.type === "atomic" && !hasProgram;
+    const target = isLeaf ? id : `${id}-current`;
+    if (!targets.has(state)) targets.set(state, `#${target}`);
+    if (isLeaf) return { id, meta, after };
 
-    if (definition.type === "atomic") {
-      return { id, meta };
+    // Different transitions can enter the same domain state with or without a program.
+    const states: Record<string, StateNode> = { current: { id: target, meta, after } };
+    if (hasProgram) {
+      states.running = {
+        id: `${target}-running`,
+        meta,
+        after,
+        invoke: { src: "run", input: invocationInput },
+      };
     }
-
-    return {
-      id,
-      meta,
-      initial: "current",
-      states: {
-        // Core can select a compound state instance directly as an outcome.
-        current: { id: target, meta },
-        ...Object.fromEntries(
-          definition.states.map((child, index) => [`child${index}`, compile(child)]),
-        ),
-      },
-    };
+    if (definition.type === "compound") {
+      definition.states.forEach((child, index) => {
+        states[`child${index}`] = compile(child);
+      });
+    }
+    return { id, meta, initial: "current", states };
   }
 
-  const tree = compile(root);
   return {
-    tree,
-    targetOf(stateClass: unknown) {
-      const target = targets.get(stateClass);
-      if (target === undefined) {
-        throw new Error("The XState adapter received a state outside the actor's tree.");
-      }
-      return target;
+    tree: compile(root),
+    targetOf(state: unknown, isRunning = false) {
+      const target = targets.get(state);
+      if (!target) throw new Error("The XState adapter received a state outside the actor's tree.");
+      return isRunning ? `${target}-running` : target;
     },
   };
 }
 
-type Work<StateValue> = {
-  readonly id: symbol;
-  readonly message: string;
-  readonly run: (state: StateValue) => Effect.Effect<StateValue>;
+type Requirements<Implementation> = Implementation extends (args: never) => infer Result
+  ? Effect.Services<Result>
+  : Implementation extends { readonly programs: infer Bindings }
+    ? Requirements<Bindings[keyof Bindings]>
+    : never;
+
+type ProgramArgs = {
+  input: unknown;
+  receive: Effect.Effect<ProgramEvent>;
+  emit: Record<string, (payload: unknown) => Effect.Effect<void>> | undefined;
 };
 
-type MachineContext<StateValue> = {
-  readonly current: { readonly value: StateValue };
-  readonly pending: Work<StateValue> | undefined;
-  readonly completed: symbol | undefined;
-};
+type Run<E, R> = (args: ProgramArgs) => Effect.Effect<unknown, E, R>;
 
-function makeMachine<StateValue>(
-  definition: { readonly state: State; readonly transitions: readonly Transition[] | undefined },
-  initial: StateValue,
-) {
-  const { tree, targetOf } = compileStates(definition.state);
-  const transitions = definition.transitions?.map((rule) => ({
-    ...rule,
-    target: targetOf(rule.to),
-  }));
-  const targetOfState = (state: StateValue) => targetOf(stateConstructor(state));
-
-  function targetAfterMessage(state: StateValue, message: string | undefined, next: StateValue) {
-    const from = stateConstructor(state);
-    const to = stateConstructor(next);
-    if (transitions === undefined || from === to) return targetOf(to);
-
-    const rule = transitions.find(
-      (rule) => rule.from === from && rule.message === message && rule.to === to,
-    );
-    if (rule === undefined)
-      throw new Error("The XState adapter received an undeclared transition.");
-    return rule.target;
-  }
-
-  const handle = createEffectLogic<
-    StateValue,
-    never,
-    { readonly work: Work<StateValue>; readonly state: StateValue }
-  >(({ input }) => input.work.run(input.state));
-
-  return setupEffect({
-    schemas: {
-      context: types<MachineContext<StateValue>>(),
-      meta: types<StateNode["meta"]>(),
-      events: {
-        process: types<{ readonly work: Work<StateValue> }>(),
-        cancel: types<{ readonly id: symbol }>(),
-      },
-    },
-    actors: { handle },
-  }).createMachine({
-    context: { current: { value: initial }, pending: undefined, completed: undefined },
-    initial: "starting",
-    on: {
-      process: ({ context, event }) => ({
-        target: ".processing",
-        context: { ...context, pending: event.work, completed: undefined },
-      }),
-    },
-    states: {
-      starting: { always: ({ context }) => ({ target: targetOfState(context.current.value) }) },
-      domain: tree,
-      processing: {
-        invoke: {
-          src: "handle",
-          input: ({ context }) => {
-            if (context.pending === undefined) {
-              throw new Error("The XState adapter has no message to process.");
-            }
-            return { state: context.current.value, work: context.pending };
-          },
-          onDone: ({ context, event }) => ({
-            target: targetAfterMessage(
-              context.current.value,
-              context.pending?.message,
-              event.output,
-            ),
-            context: {
-              current: { value: event.output },
-              pending: undefined,
-              completed: context.pending?.id,
-            },
-          }),
-        },
-        on: {
-          cancel: ({ context, event }) => {
-            if (context.pending?.id === event.id) {
-              return {
-                target: targetOfState(context.current.value),
-                context: { ...context, pending: undefined },
-              };
-            }
-          },
-        },
-      },
-    },
+function runEffect<E, R>(
+  run: Run<E, R>,
+  args: ProgramArgs,
+): Effect.Effect<ProgramResult, never, R> {
+  return Effect.match(run(args), {
+    onSuccess: (payload) => ({ outcome: "done" as const, payload }),
+    onFailure: (payload) => ({ outcome: "failed" as const, payload }),
   });
 }
 
-export function createActor<
-  const Root extends State,
-  const Messages extends MessageGroup,
-  const Handlers extends ActorHandlers<Messages>,
->(
-  implementation: ActorImplementation<Root, Messages, Handlers>,
-  options?: { readonly initial?: NoInfer<ActorState<Root>> },
+function payloadChecks(group: MessageGroup) {
+  return new Map(group.messages.map(({ type, payload }) => [type, Schema.is(payload)]));
+}
+
+function runProgram<R>(
+  chart: Statechart,
+  accepts: ReturnType<typeof payloadChecks>,
+  { execution, send }: Invocation,
 ) {
-  type Current = ActorState<Root>;
+  const { program, input, inbox } = execution;
+  const { id, outgoing } = program.definition;
+  const implementation = chart.programs?.[id] as Run<unknown, R> | Statechart | undefined;
+  if (!implementation) return Effect.die(`Missing implementation for program "${id}".`);
+  const receive = Queue.take(inbox);
+  const publish = ({ tag, payload }: ProgramEvent) => {
+    // Program emissions may only address the parent's declared messages.
+    const check = accepts.get(tag);
+    if (!check) return;
+    if (!check(payload)) throw new Error(`Invalid program message "${tag}".`);
+    send({ tag, payload, source: execution });
+  };
+  const emit =
+    outgoing &&
+    Object.fromEntries(
+      outgoing.messages.map(({ type }) => [
+        type,
+        (payload: unknown) => Effect.sync(() => publish({ tag: type, payload })),
+      ]),
+    );
 
+  const effect =
+    typeof implementation === "function"
+      ? runEffect(implementation, { input, receive, emit })
+      : runStatechart<R>(implementation, input, receive, publish);
+
+  // Only declared outcomes become events. Interruption and defects are never business failures.
+  return effect.pipe(
+    Effect.map(({ outcome, payload }) => {
+      if (outcome === "done" ? program.onDone : program.onFailure) {
+        send({ tag: `${id}.${outcome}`, payload, source: execution, outcome });
+      }
+    }),
+    Effect.ensuring(Queue.shutdown(inbox)),
+  );
+}
+
+function startActor<R, Current = unknown>(
+  chart: Statechart,
+  initial: unknown,
+  input: unknown,
+  publish?: (event: ProgramEvent) => void,
+) {
   return Effect.gen(function* () {
-    const { definition } = implementation;
-    const initial = initialActorState(definition, options?.initial);
-    const actor = yield* createEffectActor(makeMachine(definition, initial));
-    const semaphore = yield* Semaphore.make(1);
-
-    function update<Error, Requirements>(
-      message: string,
-      apply: (state: Current) => Effect.Effect<Current, Error, Requirements>,
-    ) {
-      return Semaphore.withPermit(
-        semaphore,
-        Effect.gen(function* () {
-          const id = Symbol();
-          const services = yield* Effect.context<Requirements>();
-          const result = yield* Deferred.make<void, Error>();
-          const work: Work<Current> = {
-            id,
-            message,
-            run: (state) =>
-              Effect.suspend(() => apply(state)).pipe(
-                Effect.provideContext(services),
-                Effect.exit,
-                Effect.tap((exit) => Deferred.done(result, Exit.asVoid(exit))),
-                Effect.map((exit) => (Exit.isSuccess(exit) ? exit.value : state)),
-              ),
-          };
-
-          yield* Effect.onInterrupt(
-            sendAndAwait(actor, { type: "process", work }).pipe(
-              Effect.andThen(waitFor(actor, ({ context }) => context.completed === id)),
-              Effect.orDie,
-            ),
-            () => Effect.ignore(sendAndAwait(actor, { type: "cancel", id })),
-          );
-          yield* Deferred.await(result);
-        }),
-      );
+    const { definition, reduce } = chart;
+    const runSync = Effect.runSyncWith(yield* Effect.context());
+    const accepts = payloadChecks(definition.messages);
+    const forwarded = new Map<Execution["program"], ReturnType<typeof payloadChecks>>();
+    for (const { triggers } of definition.transitions) {
+      if (triggers?.forward && triggers.definition.incoming) {
+        forwarded.set(triggers, payloadChecks(triggers.definition.incoming));
+      }
     }
+    const { tree, targetOf } = compileStates(definition.state, definition.transitions);
+    const target = (state: unknown, running = false) =>
+      state === definition.done || state === definition.failed
+        ? "#finished"
+        : targetOf(state, running);
+    const run = createEffectLogic<void, never, Invocation, R>(({ input }) =>
+      runProgram<R>(chart, accepts, input),
+    );
+    const machine = setupEffect({
+      schemas: {
+        context: types<MachineContext>(),
+        meta: types<StateNode["meta"]>(),
+        events: { process: types<Message>() },
+        emitted: {
+          publish: types<ProgramEvent>(),
+          forward: types<{ inbox: Queue.Queue<ProgramEvent>; message: ProgramEvent }>(),
+        },
+      },
+      actors: { run },
+    }).createMachine({
+      context: { current: { value: initial }, execution: undefined },
+      initial: "starting",
+      states: {
+        starting: { always: { target: target(stateConstructor(initial)) } },
+        domain: tree,
+        finished: { id: "finished", type: "final" },
+      },
+      on: {
+        process: ({ context, event }, enqueue) => {
+          const { execution } = context;
+          // A queued emission belongs to the execution that produced it, even after a retry.
+          if (event.source && event.source !== execution) return;
+          if (
+            event.scheduledFrom &&
+            event.scheduledFrom !== stateConstructor(context.current.value)
+          )
+            return;
+          if (!event.source && execution?.program.forward?.includes(event.tag)) {
+            if (!forwarded.get(execution.program)?.get(event.tag)?.(event.payload)) {
+              throw new Error(`Invalid forwarded message "${event.tag}".`);
+            }
+            enqueue.emit({
+              type: "forward",
+              inbox: execution.inbox,
+              message: { tag: event.tag, payload: event.payload },
+            });
+          }
+          const result = reduce(context.current.value, event.tag, event.payload);
+          if (!result) return;
+          const { next, rule, emitted } = result;
+          if (event.outcome && execution) {
+            const expected =
+              event.outcome === "done" ? execution.program.onDone : execution.program.onFailure;
+            if (rule.to !== expected) throw new Error(`Unexpected destination for "${event.tag}".`);
+          }
+          if (emitted) enqueue.emit({ type: "publish", ...emitted });
+          // A data update keeps the existing invocation alive.
+          if (rule.from === rule.to && !rule.triggers && !event.outcome)
+            return { context: { ...context, current: { value: next } } };
 
-    return createActorHandle(implementation, {
-      get: () => actor.getSnapshot().context.current.value,
-      update,
+          const program = rule.triggers;
+          const inputSchema = program?.definition.input;
+          if (inputSchema && !Schema.is(inputSchema)(next)) {
+            throw new Error(`State "${rule.to.definition.id}" does not satisfy the program input.`);
+          }
+          return {
+            target: target(rule.to, !!program),
+            reenter: rule.from === rule.to,
+            context: {
+              current: { value: next },
+              execution: program
+                ? {
+                    program,
+                    input: inputSchema ? next : undefined,
+                    inbox: runSync(Queue.unbounded<ProgramEvent>()),
+                  }
+                : undefined,
+            },
+          };
+        },
+      },
     });
+
+    const actor = yield* createEffectActor(machine);
+    actor.on("forward", ({ inbox, message }) => Queue.offerUnsafe(inbox, message));
+    if (publish) actor.on("publish", ({ tag, payload }) => publish({ tag, payload }));
+    const dispatch = (tag: string, payload: unknown) =>
+      sendAndAwait(actor, { type: "process", tag, payload }).pipe(Effect.orDie, Effect.asVoid);
+    if (definition.start !== undefined && actor.getSnapshot().status === "active") {
+      yield* dispatch(definition.start, input);
+    }
+    return {
+      getState: () => Effect.sync(() => actor.getSnapshot().context.current.value as Current),
+      changes: snapshots(actor).pipe(
+        Stream.map((snapshot) => snapshot.context.current.value as Current),
+        Stream.changes,
+      ),
+      waitForState: <Targets extends readonly State[]>(targets: Targets) =>
+        waitFor(actor, (snapshot) => {
+          const current = stateConstructor(snapshot.context.current.value);
+          return targets.some((target) => target === current);
+        }).pipe(
+          Effect.map((snapshot) => snapshot.context.current.value as Targets[number]["Type"]),
+        ),
+      dispatch,
+      finished: waitFor(actor, (snapshot) => snapshot.status === "done").pipe(Effect.orDie),
+    };
+  });
+}
+
+// A child chart owns its descendants for exactly the lifetime of the invocation.
+function runStatechart<R>(
+  chart: Statechart,
+  input: unknown,
+  receive: Effect.Effect<ProgramEvent>,
+  publish: (event: ProgramEvent) => void,
+): Effect.Effect<ProgramResult, never, R> {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const actor = yield* startActor<R>(
+        chart,
+        initialActorState(chart.definition),
+        input,
+        publish,
+      );
+      const deliver = Effect.flatMap(receive, ({ tag, payload }) => actor.dispatch(tag, payload));
+      yield* Effect.raceFirst(actor.finished, Effect.forever(deliver));
+      return chart.result(yield* actor.getState());
+    }),
+  );
+}
+
+type ActorOptions<Chart extends Statechart> = {
+  readonly initial?: ActorState<Chart["definition"]["state"]>;
+};
+
+export function createActor<const Chart extends Statechart>(
+  implementation: Chart,
+  ...[options]: Chart["definition"] extends { readonly input: infer Input extends Schema.Top }
+    ? [options: ActorOptions<Chart> & { readonly input: Input["Type"] }]
+    : [options?: ActorOptions<Chart> & { readonly input?: never }]
+) {
+  type Current = ActorState<Chart["definition"]["state"]>;
+  type Member = State & { readonly Type: Current };
+  return Effect.gen(function* () {
+    const initial = initialActorState(implementation.definition, options?.initial);
+    const actor = yield* startActor<Requirements<Chart>, Current>(
+      implementation,
+      initial,
+      options?.input,
+    );
+    const handle = createActorHandle(
+      implementation.definition.messages as Chart["definition"]["messages"],
+      actor.getState,
+      actor.dispatch,
+    );
+    return {
+      ...handle,
+      /** Emits the current state on subscription, then each change until the actor stops. */
+      changes: actor.changes,
+      /**
+       * For tests and external integrations. Returns the first matching state, including the current one.
+       * Use transitions and child invocations for workflow decisions so they remain visible in the chart.
+       */
+      waitFor<const Targets extends readonly [Member, ...Member[]]>(...targets: Targets) {
+        return actor.waitForState(targets);
+      },
+    };
   });
 }
