@@ -34,6 +34,7 @@ export type State<Id extends string = string> = Schema.Top &
           readonly type: "compound";
           readonly states: States;
           readonly initial: State;
+          readonly onDone: readonly State[];
         }
     );
   };
@@ -62,9 +63,10 @@ type StateAndDescendants<TState extends State> = TState extends {
   ? TState | StateAndDescendants<Children[number]>
   : TState;
 
-type CompoundOptions<TStates extends States> = {
+type CompoundOptions<TStates extends States, Finals extends readonly TStates[number][]> = {
   readonly states: TStates & UniqueIds<TStates>;
   readonly initial: NoInfer<StateAndDescendants<TStates[number]>>;
+  readonly onDone?: Finals;
 };
 
 function containsState(states: States, target: unknown): boolean {
@@ -94,26 +96,47 @@ export function State<Self>() {
     const Id extends string,
     const Fields extends Schema.Struct.Fields,
     const TStates extends States,
+    const Finals extends readonly NoInfer<TStates[number]>[] = readonly [],
   >(
     id: Id,
     fields: Fields,
-    options: CompoundOptions<TStates>,
+    options: CompoundOptions<TStates, Finals>,
   ): ReturnType<typeof taggedClass<Id, Fields>> & {
-    readonly definition: { readonly id: Id; readonly type: "compound" } & CompoundOptions<TStates>;
+    readonly definition: {
+      readonly id: Id;
+      readonly type: "compound";
+      readonly states: TStates;
+      readonly initial: StateAndDescendants<TStates[number]>;
+      readonly onDone: Finals;
+    };
   };
   function defineState<const Id extends string, const Fields extends Schema.Struct.Fields>(
     id: Id,
     fields: Fields,
-    options?: { readonly states: States; readonly initial: State },
+    options?: {
+      readonly states: States;
+      readonly initial: State;
+      readonly onDone?: readonly State[];
+    },
   ) {
     if (options !== undefined && !containsState(options.states, options.initial)) {
       throw new Error("The initial state must be a descendant.");
     }
 
+    if (options?.onDone?.some((child) => !options.states.includes(child))) {
+      throw new Error("A compound state can only declare its own children as final.");
+    }
+
     const definition =
       options === undefined
         ? ({ id, type: "atomic" } as const)
-        : ({ id, type: "compound", states: options.states, initial: options.initial } as const);
+        : ({
+            id,
+            type: "compound",
+            states: options.states,
+            initial: options.initial,
+            onDone: options.onDone ?? [],
+          } as const);
 
     return Object.assign(taggedClass(id, fields), { definition });
   }
@@ -183,8 +206,8 @@ export type ProgramOptions = {
   readonly input?: Schema.Top;
   readonly incoming?: MessageGroup;
   readonly outgoing?: MessageGroup;
-  readonly output?: Schema.Top;
-  readonly failure?: Schema.Top;
+  readonly onDone?: States;
+  readonly onError?: Schema.Top;
 };
 
 export type Program = {
@@ -197,13 +220,17 @@ export type Program = {
 type Contract = Program["definition"];
 type ProgramField<Field, Default> = Field extends Schema.Top ? Field["Type"] : Default;
 type Input<C extends Contract> = ProgramField<C["input"], void>;
-type Output<C extends Contract> = ProgramField<C["output"], void>;
-type Failure<C extends Contract> = ProgramField<C["failure"], never>;
+type Terminal<C extends Contract> = C extends { onDone: States } ? C["onDone"][number] : never;
+type Output<C extends Contract> = [Terminal<C>] extends [never] ? void : Terminal<C>["Type"];
+type ProgramError<C extends Contract> = ProgramField<C["onError"], never>;
 
 export function Program<Self>() {
   return <const Id extends string, const Options extends ProgramOptions>(
     id: Id,
-    options: Options & Record<Exclude<keyof Options, keyof ProgramOptions>, never>,
+    options: Options &
+      Record<Exclude<keyof Options, keyof ProgramOptions>, never> &
+      (Options extends { onDone: States } ? UniqueIds<Options["onDone"]> : unknown) &
+      (Options extends { onError: State } ? never : unknown),
   ) => {
     const definition = { ...options, id, type: "program" } as const;
 
@@ -217,21 +244,31 @@ export function Program<Self>() {
 }
 
 type Invocation<Member extends State = State> = Program & {
-  readonly onDone?: Member;
-  readonly onFailure?: Member;
+  readonly onDone?: Readonly<Record<string, Member>>;
+  readonly onError?: Member;
   readonly forward?: readonly string[];
 };
+
+type DoneTargets<C extends Contract> = Record<Terminal<C>["definition"]["id"], State>;
 
 export function invoke<
   const P extends Program,
   const Options extends {
-    readonly onDone?: State;
+    readonly onDone?: P["definition"] extends { onDone: States }
+      ? DoneTargets<P["definition"]>
+      : never;
+    readonly onError?: P["definition"] extends { onError: Schema.Top } ? State : never;
     readonly forward?: readonly MessageName<Incoming<P["definition"]>>[];
-    readonly onFailure?: P["definition"]["failure"] extends Schema.Top ? State : never;
   },
 >(
   program: P,
-  options: Options & Record<Exclude<keyof Options, "onDone" | "onFailure" | "forward">, never>,
+  options: Options &
+    Record<Exclude<keyof Options, "onDone" | "onError" | "forward">, never> & {
+      readonly onDone?: Record<
+        Exclude<keyof Options["onDone"], keyof DoneTargets<P["definition"]>>,
+        never
+      >;
+    },
 ) {
   return { definition: program.definition as P["definition"], ...options };
 }
@@ -242,31 +279,48 @@ type ScheduledTag<Messages extends MessageGroup> = Extract<
   { readonly payload: Schema.Void }
 >["type"];
 
+type CompletionTransition<Member extends State> = Member extends State
+  ? {
+      readonly from: Member;
+      readonly onDone: Extract<Member["definition"], { type: "compound" }>["onDone"][number];
+      readonly tag?: never;
+      readonly after?: never;
+    }
+  : never;
+
 /** An `after` message fires once per state entry and remains manually sendable. */
 export type Transition<
   Member extends State = State,
   Tag extends string = string,
   Scheduled extends string = Tag,
 > = {
-  readonly from: Member;
   readonly to: Member | readonly [Member, ...Member[]];
   readonly triggers?: Invocation<Member>;
 } & (
-  | { readonly tag: Tag; readonly after?: never }
-  | { readonly tag: Scheduled; readonly after: Delay }
+  | { readonly from: Member; readonly tag: Tag; readonly after?: never; readonly onDone?: never }
+  | {
+      readonly from: Member;
+      readonly tag: Scheduled;
+      readonly after: Delay;
+      readonly onDone?: never;
+    }
+  | CompletionTransition<Member>
 );
 
 // The runtime and graph each consume one edge per possible destination.
-export type TransitionEdge<Rule extends Transition = Transition> = Omit<
-  Transition,
-  "to" | "after"
-> & {
+export type TransitionEdge<Rule extends Transition = Transition> = {
+  readonly from: State;
   readonly to: State;
+  readonly tag: string;
+  readonly onDone?: State;
+  readonly triggers?: Invocation;
   readonly after?: Extract<Rule, { readonly after: Delay }>["after"];
 };
 
 export function transition<const Rule extends Transition>(
-  rule: Rule & Record<Exclude<keyof Rule, keyof Transition>, never>,
+  rule: Rule &
+    Record<Exclude<keyof Rule, keyof Transition>, never> &
+    (Rule extends { onDone: State } ? CompletionTransition<Rule["from"]> : unknown),
 ): Rule {
   return rule;
 }
@@ -286,35 +340,52 @@ type ReducerFor<Rule extends Transition, Payload> = Reducer<
 
 type Rules = readonly Transition[];
 type TriggeredProgram<T extends Rules> = Extract<T[number], { triggers: Program }>["triggers"];
-type Outcome = "done" | "failed";
-export type ProgramResult = { readonly outcome: Outcome; readonly payload: unknown };
-type OutcomeRule<T extends Rules, Id extends string, Key extends "onDone" | "onFailure"> = Extract<
+type OutcomeRule<T extends Rules, Id extends string, Key extends "onDone" | "onError"> = Extract<
   T[number],
-  { triggers: { definition: { id: Id } } & Record<Key, State> }
+  { triggers: { definition: { id: Id } } & Required<Pick<Invocation, Key>> }
 >;
 
 type OutcomeReducers<T extends Rules, C extends Contract> = {
   readonly [
-    Key in "onDone" | "onFailure" as OutcomeRule<T, C["id"], Key> extends never
-      ? never
-      : Key extends "onDone"
-        ? "done"
-        : "failed"
-  ]: Reducer<
-    Destination<OutcomeRule<T, C["id"], Key>["to"]>["Type"],
-    Key extends "onDone" ? Output<C> : Failure<C>,
-    OutcomeRule<T, C["id"], Key>["triggers"][Key]["Type"]
-  >;
+    Key in "onDone" | "onError" as OutcomeRule<T, C["id"], Key> extends never ? never : Key
+  ]: Key extends "onDone"
+    ? {
+        readonly [S in Terminal<C> as S["definition"]["id"]]: Reducer<
+          Destination<OutcomeRule<T, C["id"], "onDone">["to"]>["Type"],
+          S["Type"],
+          OutcomeRule<T, C["id"], "onDone">["triggers"]["onDone"][S["definition"]["id"]]["Type"]
+        >;
+      }
+    : Reducer<
+        Destination<OutcomeRule<T, C["id"], "onError">["to"]>["Type"],
+        ProgramError<C>,
+        OutcomeRule<T, C["id"], "onError">["triggers"]["onError"]["Type"]
+      >;
 };
 
-type ReducersFor<Messages extends MessageGroup, T extends Rules> = {
+export function outcomeTag(id: string, terminal?: string) {
+  return terminal === undefined ? `${id}.onError` : `${id}.onDone.${terminal}`;
+}
+
+type CompletionRules<T extends Rules> = Extract<T[number], { onDone: State }>;
+type CompletionReducers<T extends Rules> = {
+  readonly [From in CompletionRules<T>["from"] as From["definition"]["id"]]: {
+    readonly onDone: {
+      readonly [
+        R in Extract<CompletionRules<T>, { from: From }> as R["onDone"]["definition"]["id"]
+      ]: Reducer<R["onDone"]["Type"], R["onDone"]["Type"], Destination<R["to"]>["Type"]>;
+    };
+  };
+};
+
+type ReducersFor<Messages extends MessageGroup, T extends Rules> = CompletionReducers<T> & {
   readonly [M in Messages["messages"][number] as M["type"]]: ReducerFor<
     Extract<T[number], { tag: M["type"] }>,
     M["payload"]["Type"]
   >;
 } & {
   readonly [
-    P in TriggeredProgram<T> as P extends { onDone: State } | { onFailure: State }
+    P in TriggeredProgram<T> as P extends { onDone: unknown } | { onError: State }
       ? P["definition"]["id"]
       : never
   ]: OutcomeReducers<T, P["definition"]>;
@@ -340,7 +411,7 @@ type ProgramEffect<C extends Contract> = (args: {
         ) => Effect.Effect<void>;
       }
     : undefined;
-}) => Effect.Effect<Output<C>, Failure<C>, unknown>;
+}) => Effect.Effect<Output<C>, ProgramError<C>, unknown>;
 
 type ProgramOutput<Run> = Run extends (args: never) => infer Result
   ? Effect.Success<Result>
@@ -386,26 +457,12 @@ type ChartMessages<C extends Contract, Start extends string> = {
   )[];
 };
 
-type ChartOptions<
-  Root extends State,
-  T extends Rules,
-  Start extends string,
-  Done extends State,
-  Failed extends State,
-> = {
+type ChartOptions<Root extends State, T extends Rules, Start extends string> = {
   readonly state: Root;
   readonly initial?: NoInfer<StateAndDescendants<Root>>;
   readonly transitions: T;
   readonly start?: Start;
-  readonly done?: Done;
-  readonly failed?: Failed;
 };
-
-type ResultMapper<Key extends string, Terminal extends State, Field> = [Terminal] extends [never]
-  ? { readonly [K in Key]?: never }
-  : Field extends Schema.Top
-    ? { readonly [K in Key]: (state: Terminal["Type"]) => Field["Type"] }
-    : { readonly [K in Key]?: never };
 
 export type Statechart<C extends Contract = Contract> = {
   readonly definition: C & {
@@ -414,8 +471,6 @@ export type Statechart<C extends Contract = Contract> = {
     readonly transitions: readonly TransitionEdge[];
     readonly messages: MessageGroup;
     readonly start?: string;
-    readonly done?: State;
-    readonly failed?: State;
   };
   readonly programs?: Readonly<Record<string, unknown>>;
   readonly reduce: (
@@ -429,15 +484,15 @@ export type Statechart<C extends Contract = Contract> = {
         readonly emitted: ProgramEvent | undefined;
       }
     | undefined;
-  readonly result: (state: unknown) => ProgramResult;
 };
 
 function compileTransitions(
   contract: Contract,
   messages: MessageGroup,
-  options: ChartOptions<State, Rules, string, State, State>,
+  options: ChartOptions<State, Rules, string>,
 ) {
-  const { state, start, done, failed } = options;
+  const { state, start } = options;
+  const terminals = new Set<State>(contract.onDone);
   const initial = options.initial ?? state;
 
   const tags = new Set<string>(messages.messages.map(({ type }) => type));
@@ -451,21 +506,41 @@ function compileTransitions(
   ) {
     throw new Error("The start event must have a transition from the initial state.");
   }
-  for (const member of [initial, done, failed]) {
-    if (member && !containsState([state], member)) {
+  for (const member of [initial, ...terminals]) {
+    if (!containsState([state], member)) {
       throw new Error("Initial and terminal states must belong to the state tree.");
     }
   }
-  if (failed && (!contract.failure || done === failed)) {
-    throw new Error("A failure state needs a failure schema and must be distinct from success.");
+
+  function addLocalFinals(parent: State) {
+    if (parent.definition.type === "atomic") return;
+    for (const child of parent.definition.onDone) terminals.add(child);
+    parent.definition.states.forEach(addLocalFinals);
   }
+  addLocalFinals(state);
 
   // Expand invocation outcomes for graph consumers without exposing them as public messages.
   const transitions: TransitionEdge[] = [];
-  const outcomes = new Map<string, { id: string; outcome: Outcome }>();
+  const outcomes = new Map<string, { id: string; terminal: string | undefined }>();
+  function registerOutcome(id: string, terminal?: string) {
+    const name = outcomeTag(id, terminal);
+    if (tags.has(name) || tags.has(id)) throw new Error(`Ambiguous outcome "${name}".`);
+    outcomes.set(name, { id, terminal });
+    return name;
+  }
+
   for (const rule of options.transitions) {
-    const { to, tag, triggers } = rule;
-    if (!tags.has(tag)) throw new Error(`Transition uses an undeclared message "${tag}".`);
+    const { from, to, triggers, onDone } = rule;
+    let tag: string;
+    if (onDone) {
+      if (from.definition.type !== "compound" || !from.definition.onDone.includes(onDone)) {
+        throw new Error("Completion transitions require a declared final child.");
+      }
+      tag = registerOutcome(from.definition.id, onDone.definition.id);
+    } else {
+      tag = rule.tag;
+      if (!tags.has(tag)) throw new Error(`Transition uses an undeclared message "${tag}".`);
+    }
     if (rule.after !== undefined) {
       const delay = Duration.toMillis(rule.after);
       if (!Number.isFinite(delay) || delay < 0)
@@ -475,7 +550,7 @@ function compileTransitions(
         throw new Error(`Scheduled message "${tag}" cannot require a payload.`);
     }
     const destinations = typeof to === "function" ? [to] : to;
-    for (const target of destinations) transitions.push({ ...rule, to: target });
+    for (const target of destinations) transitions.push({ ...rule, tag, to: target });
     if (!triggers) continue;
     const { id } = triggers.definition;
     for (const name of triggers.forward ?? []) {
@@ -483,10 +558,8 @@ function compileTransitions(
         throw new Error(`Cannot forward an undeclared message "${name}".`);
       }
     }
-    function addOutcome(outcome: Outcome, target: State) {
-      const name = `${id}.${outcome}`;
-      if (tags.has(name) || tags.has(id)) throw new Error(`Ambiguous program outcome "${name}".`);
-      outcomes.set(name, { id, outcome });
+    function addOutcome(target: State, terminal?: string) {
+      const name = registerOutcome(id, terminal);
       for (const from of destinations) {
         if (
           !transitions.some((edge) => edge.from === from && edge.to === target && edge.tag === name)
@@ -495,14 +568,16 @@ function compileTransitions(
         }
       }
     }
-    if (triggers.onDone) addOutcome("done", triggers.onDone);
-    if (triggers.onFailure) addOutcome("failed", triggers.onFailure);
+    for (const [terminal, target] of Object.entries(triggers.onDone ?? {})) {
+      addOutcome(target, terminal);
+    }
+    if (triggers.onError) addOutcome(triggers.onError);
   }
   for (const { from, to, tag, triggers } of transitions) {
     if (!containsState([state], from) || !containsState([state], to)) {
       throw new Error(`Transition for "${tag}" must connect states in the actor's tree.`);
     }
-    if (from === done || from === failed || (triggers && (to === done || to === failed))) {
+    if (terminals.has(from) || (triggers && terminals.has(to))) {
       throw new Error("Terminal states cannot start work or have outgoing transitions.");
     }
   }
@@ -514,21 +589,17 @@ function statechart<const C extends Contract>(contract: C) {
   return <
     const Root extends State,
     const Start extends string = never,
-    const Done extends NoInfer<StateAndDescendants<Root>> = never,
-    const Failed extends (C["failure"] extends Schema.Top
-      ? NoInfer<StateAndDescendants<Root>>
-      : never) = never,
     const T extends readonly Transition<
       NoInfer<StateAndDescendants<Root>>,
       NoInfer<MessageName<Incoming<C>> | Start>,
       NoInfer<ScheduledTag<Incoming<C>>>
     >[] = [],
   >(
-    options: ChartOptions<Root, T, Start, Done, Failed>,
+    options: ChartOptions<Root, T, Start> &
+      ([Terminal<C>] extends [NoInfer<StateAndDescendants<Root>>] ? unknown : never),
   ) => {
     const messages = (contract.incoming ?? MessageGroup.make()) as Incoming<C>;
     const { initial, transitions, outcomes } = compileTransitions(contract, messages, options);
-    const { done, failed } = options;
     const definition = {
       ...contract,
       ...options,
@@ -563,23 +634,31 @@ function statechart<const C extends Contract>(contract: C) {
       options: {
         readonly reducers: Reducers;
         readonly emit?: (state: ActorState<Root>) => EventOf<C["outgoing"]> | undefined;
-      } & ResultMapper<"output", Done, C["output"]> &
-        ResultMapper<"failure", Failed, C["failure"]> &
-        ProgramBindings<T, CheckedPrograms<Implementations>>,
+      } & ProgramBindings<T, CheckedPrograms<Implementations>>,
     ) {
       const handlers = new Map<string, Reducer<unknown, unknown, ActorState<Root>>>();
       const binding = options.reducers as Record<string, unknown>;
       for (const { tag } of transitions) {
         const lifecycle = outcomes.get(tag);
-        const handler = lifecycle
-          ? (binding[lifecycle.id] as Record<Outcome, unknown>)[lifecycle.outcome]
-          : binding[tag];
+        let handler = binding[tag];
+        if (lifecycle) {
+          const handlersForOutcome = binding[lifecycle.id] as {
+            onDone: Record<string, unknown>;
+            onError: unknown;
+          };
+          handler =
+            lifecycle.terminal === undefined
+              ? handlersForOutcome.onError
+              : handlersForOutcome.onDone[lifecycle.terminal];
+        }
         handlers.set(tag, handler as Reducer<unknown, unknown, ActorState<Root>>);
       }
 
       function reduce(current: unknown, tag: string, payload: unknown) {
         const source = stateConstructor(current);
-        const allowed = transitions.filter((rule) => rule.tag === tag && rule.from === source);
+        const allowed = transitions.filter(
+          (rule) => rule.tag === tag && (rule.onDone ?? rule.from) === source,
+        );
         const handler = handlers.get(tag);
         if (!handler || allowed.length === 0) return undefined;
         const next = handler({ state: current, payload });
@@ -589,17 +668,7 @@ function statechart<const C extends Contract>(contract: C) {
         return { next, rule, emitted: options.emit?.(next) };
       }
 
-      function result(state: unknown): ProgramResult {
-        if (failed && stateConstructor(state) === failed && options.failure) {
-          return { outcome: "failed", payload: options.failure(state as Failed["Type"]) };
-        }
-        if (done && stateConstructor(state) === done) {
-          return { outcome: "done", payload: options.output?.(state as Done["Type"]) };
-        }
-        throw new Error("Only a terminal state can produce a program result.");
-      }
-
-      return { definition, ...options, reduce, result };
+      return { definition, ...options, reduce };
     }
 
     return { definition, reducers, programs, implement };
@@ -676,16 +745,29 @@ export function createActor<
   options?: { readonly initial?: NoInfer<ActorState<Chart["definition"]["state"]>> },
 ) {
   type Current = ActorState<Chart["definition"]["state"]>;
+  const completions = new Map<unknown, string>();
+  for (const { onDone, tag } of implementation.definition.transitions) {
+    if (onDone) completions.set(onDone, tag);
+  }
+  function settle(state: Current): Current {
+    let tag = completions.get(stateConstructor(state));
+    while (tag !== undefined) {
+      const result = implementation.reduce(state, tag, state);
+      if (!result) throw new Error(`Missing completion transition for "${tag}".`);
+      state = result.next as Current;
+      tag = completions.get(stateConstructor(state));
+    }
+    return state;
+  }
   const current = Ref.makeUnsafe<Current>(
-    initialActorState(implementation.definition, options?.initial),
+    settle(initialActorState(implementation.definition, options?.initial)),
   );
   return createActorHandle(
     implementation.definition.messages as Chart["definition"]["messages"],
     () => Ref.get(current),
     (tag, payload) =>
-      Ref.update(
-        current,
-        (state) => (implementation.reduce(state, tag, payload)?.next as Current) ?? state,
+      Ref.update(current, (state) =>
+        settle((implementation.reduce(state, tag, payload)?.next as Current) ?? state),
       ),
   );
 }

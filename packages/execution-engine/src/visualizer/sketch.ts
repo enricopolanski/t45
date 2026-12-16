@@ -27,6 +27,7 @@ export function toMermaid({
   readonly definition: {
     readonly state: State;
     readonly initial: State;
+    readonly onDone?: readonly State[];
     readonly transitions?: readonly TransitionEdge[] | undefined;
   };
 }): string {
@@ -81,6 +82,7 @@ export function toMermaid({
     const { id, state, children } = node;
     const { definition: stateDefinition } = state;
     lines.push(`${indent}state "${escapeLabel(stateDefinition.id)}" as ${id}`);
+    if (definition.onDone?.includes(state)) lines.push(`${indent}${id} --> [*]`);
     if (stateDefinition.type === "atomic") return;
 
     const path = entryPath ?? findPath(node, stateDefinition.initial)?.slice(1);
@@ -92,6 +94,8 @@ export function toMermaid({
     for (const child of children) {
       const childEntry = child.id === initial && descendants.length > 0 ? descendants : undefined;
       renderState(child, childIndent, childEntry);
+      if (stateDefinition.onDone.includes(child.state))
+        lines.push(`${childIndent}${child.id} --> [*]`);
     }
     for (const edge of edges.get(id) ?? []) lines.push(childIndent + edge);
     lines.push(`${indent}}`);

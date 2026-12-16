@@ -16,12 +16,15 @@ class Events extends Core.MessageGroup.make(
   Core.Message.make("FINDING", { payload: Schema.String }),
 ) {}
 
+class Report extends Core.State<Report>()("Report", { text: Schema.String }) {}
+class NoFindings extends Core.State<NoFindings>()("NoFindings", {}) {}
+
 class Research extends Core.Program<Research>()("Research", {
   input: Schema.Struct({ topic: Schema.String }),
   incoming: Commands,
   outgoing: Events,
-  output: Schema.String,
-  failure: Schema.Literal("Unavailable"),
+  onDone: [Report, NoFindings],
+  onError: Schema.Literal("Unavailable"),
 }) {}
 
 class Cleanup extends Core.Program<Cleanup>()("Cleanup", {}) {}
@@ -41,8 +44,20 @@ void (definition.id satisfies "Research");
 void (definition.incoming.messages[0].type satisfies "REFINE");
 void (definition.outgoing.messages[0].type satisfies "FINDING");
 void (definition.input.Type satisfies { readonly topic: string });
-void (definition.output.Type satisfies string);
-void (definition.failure.Type satisfies "Unavailable");
+void (definition.onDone satisfies readonly [typeof Report, typeof NoFindings]);
+void (definition.onError.Type satisfies "Unavailable");
+
+Core.invoke(Research, { onDone: { Report: Idle, NoFindings: Running }, onError: Idle });
+// @ts-expect-error Every possible terminal state must have a destination.
+Core.invoke(Research, { onDone: { Report: Idle } });
+// @ts-expect-error Only the declared terminal states can be mapped.
+Core.invoke(Research, { onDone: { Report: Idle, NoFindings: Idle, Other: Idle } });
+// @ts-expect-error Cleanup declares no error channel.
+Core.invoke(Cleanup, { onError: Idle });
+// @ts-expect-error Terminal states must have unique IDs.
+Core.Program()("Duplicate", { onDone: [Report, Report] });
+// @ts-expect-error Errors are separate from terminal states.
+Core.Program()("InvalidError", { onError: Report });
 
 // @ts-expect-error Misspelled optional fields must not silently drop a program.
 Core.transition({ from: Idle, to: Running, tag: "START", trigger: Research });
@@ -50,8 +65,8 @@ Core.transition({ from: Idle, to: Running, tag: "START", trigger: Research });
 Core.transition({ from: Idle, to: Running, tag: "START", triggers: Idle });
 // @ts-expect-error A program name alone does not carry its contract.
 Core.transition({ from: Idle, to: Running, tag: "START", triggers: "Research" });
-// @ts-expect-error A program with no output has no output schema.
-void clean.triggers.definition.output;
+// @ts-expect-error Cleanup declares no terminal states.
+void clean.triggers.definition.onDone;
 // @ts-expect-error Unknown options must be rejected even alongside valid options.
 Core.Program()("Typo", { input: Schema.String, ouput: Schema.String });
 // @ts-expect-error Incoming messages require a message group.
@@ -65,6 +80,9 @@ class Workflow extends Core.State<Workflow>()(
     initial: Idle,
   },
 ) {}
+
+// @ts-expect-error The implementing chart must contain the declared terminal states.
+Research.statechart({ state: Workflow, transitions: [] });
 
 class Messages extends Core.MessageGroup.make(
   Core.Message.make("START"),
@@ -93,10 +111,11 @@ WorkflowActor.implement({ reducers });
 // @ts-expect-error Cleanup alone leaves Research unimplemented.
 WorkflowActor.implement({ reducers, programs: { Cleanup: () => Effect.void } });
 // @ts-expect-error Both programs are required when defining them separately too.
-WorkflowActor.programs({ Research: () => Effect.succeed("report") });
+WorkflowActor.programs({ Research: () => Effect.succeed(new NoFindings()) });
 
 const programs = WorkflowActor.programs({
-  Research: ({ input, emit }) => Effect.as(emit.FINDING(input.topic), "report"),
+  Research: ({ input, emit }) =>
+    Effect.as(emit.FINDING(input.topic), new Report({ text: "report" })),
   Cleanup: () => Effect.void,
 });
 const workflow = WorkflowActor.implement({ reducers, programs });
@@ -110,8 +129,8 @@ WorkflowActor.programs({
 
 WorkflowActor.programs({
   ...programs,
-  // @ts-expect-error Research requires a string result.
-  Research: () => Effect.succeed(1),
+  // @ts-expect-error Research must produce a declared terminal state.
+  Research: () => Effect.succeed(new Idle()),
 });
 WorkflowActor.programs({
   ...programs,
@@ -167,3 +186,27 @@ void actor.waitFor();
 class Unrelated extends Core.State<Unrelated>()("Unrelated", {}) {}
 // @ts-expect-error Every requested state must belong to this actor.
 void actor.waitFor(Idle, Unrelated);
+
+class Phase extends Core.State<Phase>()(
+  "Phase",
+  {},
+  { states: [Idle, Running], initial: Idle, onDone: [Running] },
+) {}
+
+Core.transition({ from: Phase, onDone: Running, to: Report });
+// @ts-expect-error Only the declared final children can complete Phase.
+Core.transition({ from: Phase, onDone: Idle, to: Report });
+// @ts-expect-error Atomic states have no final children.
+Core.transition({ from: Idle, onDone: Running, to: Report });
+// @ts-expect-error Message and completion triggers are mutually exclusive.
+Core.transition({ from: Phase, tag: "START", onDone: Running, to: Report });
+Core.State()(
+  "InvalidPhase",
+  {},
+  {
+    states: [Idle, Running],
+    initial: Idle,
+    // @ts-expect-error A final state must belong to this compound state.
+    onDone: [Report],
+  },
+);

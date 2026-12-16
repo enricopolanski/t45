@@ -6,6 +6,7 @@ import {
   snapshots,
   waitFor,
 } from "@xstate/effect";
+import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -19,7 +20,7 @@ import {
   initialActorState,
   type MessageGroup,
   type ProgramEvent,
-  type ProgramResult,
+  outcomeTag,
   type State,
   type Statechart,
   stateConstructor,
@@ -40,7 +41,7 @@ type MachineContext = {
 type Message = ProgramEvent & {
   readonly source?: Execution;
   readonly scheduledFrom?: State;
-  readonly outcome?: ProgramResult["outcome"];
+  readonly outcomeTarget?: State;
 };
 
 type Invocation = {
@@ -62,8 +63,8 @@ function invocationInput({
   };
 }
 
-type TimerHandler = (
-  args: unknown,
+type EventHandler = (
+  args: { context: MachineContext },
   enqueue: { raise: (event: Message & { type: "process" }) => void },
 ) => void;
 
@@ -77,7 +78,7 @@ function scheduledMessages(state: State, transitions: readonly TransitionEdge[])
     tags.add(tag);
     deadlines.set(delay, tags);
   }
-  const timers: Record<number, TimerHandler> = {};
+  const timers: Record<number, EventHandler> = {};
   for (const [delay, tags] of deadlines) {
     timers[delay] = (_, enqueue) => {
       for (const tag of tags) {
@@ -92,7 +93,9 @@ type StateNode = {
   readonly id: string;
   readonly meta: { readonly stateId: string };
   readonly initial?: string;
-  readonly after?: Record<number, TimerHandler>;
+  readonly type?: "final";
+  readonly onDone?: EventHandler;
+  readonly after?: Record<number, EventHandler>;
   readonly states?: Record<string, StateNode>;
   readonly invoke?: { readonly src: "run"; readonly input: typeof invocationInput };
 };
@@ -102,10 +105,14 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
   const destinations = new Set(transitions.filter((rule) => rule.triggers).map((rule) => rule.to));
   let index = 0;
 
-  function compile(state: State): StateNode {
+  function compile(state: State, isLocalFinal = false): StateNode {
     const id = `state-${index++}`;
     const { definition } = state;
     const meta = { stateId: definition.id };
+    if (isLocalFinal) {
+      if (!targets.has(state)) targets.set(state, `#${id}`);
+      return { id, meta, type: "final" };
+    }
     const hasProgram = destinations.has(state);
     const after = scheduledMessages(state, transitions);
     const isLeaf = definition.type === "atomic" && !hasProgram;
@@ -125,8 +132,24 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
     }
     if (definition.type === "compound") {
       definition.states.forEach((child, index) => {
-        states[`child${index}`] = compile(child);
+        states[`child${index}`] = compile(child, definition.onDone.includes(child));
       });
+      if (definition.onDone.length > 0) {
+        return {
+          id,
+          meta,
+          initial: "current",
+          states,
+          onDone: ({ context }, enqueue) => {
+            const payload = context.current.value;
+            const terminal = stateConstructor(payload);
+            const rule = transitions.find(
+              (edge) => edge.from === state && edge.onDone === terminal,
+            );
+            if (rule) enqueue.raise({ type: "process", tag: rule.tag, payload });
+          },
+        };
+      }
     }
     return { id, meta, initial: "current", states };
   }
@@ -155,28 +178,17 @@ type ProgramArgs = {
 
 type Run<E, R> = (args: ProgramArgs) => Effect.Effect<unknown, E, R>;
 
-function runEffect<E, R>(
-  run: Run<E, R>,
-  args: ProgramArgs,
-): Effect.Effect<ProgramResult, never, R> {
-  return Effect.match(run(args), {
-    onSuccess: (payload) => ({ outcome: "done" as const, payload }),
-    onFailure: (payload) => ({ outcome: "failed" as const, payload }),
-  });
-}
-
 function payloadChecks(group: MessageGroup) {
   return new Map(group.messages.map(({ type, payload }) => [type, Schema.is(payload)]));
 }
 
-function runProgram<R>(
-  chart: Statechart,
+function runProgram<E, R>(
+  implementation: Run<E, R> | Statechart | undefined,
   accepts: ReturnType<typeof payloadChecks>,
   { execution, send }: Invocation,
 ) {
   const { program, input, inbox } = execution;
   const { id, outgoing } = program.definition;
-  const implementation = chart.programs?.[id] as Run<unknown, R> | Statechart | undefined;
   if (!implementation) return Effect.die(`Missing implementation for program "${id}".`);
   const receive = Queue.take(inbox);
   const publish = ({ tag, payload }: ProgramEvent) => {
@@ -195,17 +207,35 @@ function runProgram<R>(
       ]),
     );
 
-  const effect =
+  return Effect.suspend(() =>
     typeof implementation === "function"
-      ? runEffect(implementation, { input, receive, emit })
-      : runStatechart<R>(implementation, input, receive, publish);
-
-  // Only declared outcomes become events. Interruption and defects are never business failures.
-  return effect.pipe(
-    Effect.map(({ outcome, payload }) => {
-      if (outcome === "done" ? program.onDone : program.onFailure) {
-        send({ tag: `${id}.${outcome}`, payload, source: execution, outcome });
-      }
+      ? implementation({ input, receive, emit })
+      : runStatechart<R>(implementation, input, receive, publish),
+  ).pipe(
+    Effect.matchCauseEffect({
+      onSuccess: (payload) =>
+        Effect.sync(() => {
+          if (!program.onDone) return;
+          const terminal = program.definition.onDone?.find(
+            (state) => state === stateConstructor(payload),
+          );
+          if (!terminal) throw new Error(`Program "${id}" returned an undeclared terminal state.`);
+          const key = terminal.definition.id;
+          const outcomeTarget = program.onDone[key];
+          if (outcomeTarget)
+            send({ tag: outcomeTag(id, key), payload, source: execution, outcomeTarget });
+        }),
+      onFailure: (cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+        const payload = Cause.squash(cause);
+        const { onError } = program.definition;
+        if (!onError || !Schema.is(onError)(payload)) return Effect.die(payload);
+        const outcomeTarget = program.onError;
+        return Effect.sync(() => {
+          if (outcomeTarget)
+            send({ tag: outcomeTag(id), payload, source: execution, outcomeTarget });
+        });
+      },
     }),
     Effect.ensuring(Queue.shutdown(inbox)),
   );
@@ -229,11 +259,14 @@ function startActor<R, Current = unknown>(
     }
     const { tree, targetOf } = compileStates(definition.state, definition.transitions);
     const target = (state: unknown, running = false) =>
-      state === definition.done || state === definition.failed
+      definition.onDone?.some((terminal) => terminal === state)
         ? "#finished"
         : targetOf(state, running);
+    const programs = chart.programs as
+      | Readonly<Record<string, Run<unknown, R> | Statechart>>
+      | undefined;
     const run = createEffectLogic<void, never, Invocation, R>(({ input }) =>
-      runProgram<R>(chart, accepts, input),
+      runProgram(programs?.[input.execution.program.definition.id], accepts, input),
     );
     const machine = setupEffect({
       schemas: {
@@ -277,14 +310,12 @@ function startActor<R, Current = unknown>(
           const result = reduce(context.current.value, event.tag, event.payload);
           if (!result) return;
           const { next, rule, emitted } = result;
-          if (event.outcome && execution) {
-            const expected =
-              event.outcome === "done" ? execution.program.onDone : execution.program.onFailure;
-            if (rule.to !== expected) throw new Error(`Unexpected destination for "${event.tag}".`);
+          if (event.outcomeTarget && rule.to !== event.outcomeTarget) {
+            throw new Error(`Unexpected destination for "${event.tag}".`);
           }
           if (emitted) enqueue.emit({ type: "publish", ...emitted });
           // A data update keeps the existing invocation alive.
-          if (rule.from === rule.to && !rule.triggers && !event.outcome)
+          if (rule.from === rule.to && !rule.triggers && !event.outcomeTarget)
             return { context: { ...context, current: { value: next } } };
 
           const program = rule.triggers;
@@ -332,7 +363,11 @@ function startActor<R, Current = unknown>(
           Effect.map((snapshot) => snapshot.context.current.value as Targets[number]["Type"]),
         ),
       dispatch,
-      finished: waitFor(actor, (snapshot) => snapshot.status === "done").pipe(Effect.orDie),
+      finished: waitFor(actor, (snapshot) => snapshot.status === "done").pipe(
+        Effect.catch((error) =>
+          Effect.die(error.snapshot.status === "error" ? error.snapshot.error : error),
+        ),
+      ),
     };
   });
 }
@@ -343,7 +378,7 @@ function runStatechart<R>(
   input: unknown,
   receive: Effect.Effect<ProgramEvent>,
   publish: (event: ProgramEvent) => void,
-): Effect.Effect<ProgramResult, never, R> {
+): Effect.Effect<unknown, never, R> {
   return Effect.scoped(
     Effect.gen(function* () {
       const actor = yield* startActor<R>(
@@ -354,7 +389,7 @@ function runStatechart<R>(
       );
       const deliver = Effect.flatMap(receive, ({ tag, payload }) => actor.dispatch(tag, payload));
       yield* Effect.raceFirst(actor.finished, Effect.forever(deliver));
-      return chart.result(yield* actor.getState());
+      return yield* actor.getState();
     }),
   );
 }
