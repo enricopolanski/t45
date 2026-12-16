@@ -183,8 +183,6 @@ export function WorkflowStepEditor({
   const recordSources = inputSources.filter(
     ({ field, input }) => field.type === "records" && inputs.some(isSameInput(input)),
   );
-  const scriptOutputs =
-    calculator?.kind === "script" ? getScriptOutputFields(calculator, step.fields) : [];
   const inputCollectionIds = new Set(
     inputs.flatMap((input) => {
       const source = inputSources.find((candidate) => isSameInput(input)(candidate.input));
