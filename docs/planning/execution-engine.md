@@ -144,15 +144,3 @@ WHEN
 THEN
 
 - states are different before and after sending the messages
-
-## Pending ideas
-
-1. The mailbox. I think you're right that we need a mailbox, but it doesn't have to be an actor, because it decides nothing. It saves each message when it arrives and hands it over once the actor is ready. There are two reasons for it:
-
-A deploy stops all actors, so a webhook arriving at that moment would be lost.
-It could solve the version problem. The mailbox keeps the webhook as it came, and it only becomes a message when the actor's current version picks it up.
-I'd give every actor its own mailbox for everything it receives, rather than one just for external events. Then people, webhooks and other actors all reach it the same way.
-
-2. How a program stops, and waiting for several of them. A chart that starts a program must say what happens when it stops: ended, failed, cancelled or lost. Sometimes the parent has to remember it: a step that runs two automations moves on only when both have succeeded. For now, each automation is its own part of the chart and goes from running to done or failed, and one transition starts from both done states and applies only while both are active. We'll review this once we've used it in real workflows, also to see when the parent needs to keep track of its programs and when it's just copying their state.
-
-3. Who gets a program's message. A chart can have several states active at once, and a program's message goes to every one of them that has a transition for it. That's often what we want, such as when several agents edit the same data. But if two parts of a chart each run a search and both searches send `PRODUCT_FOUND`, each part also reacts to the other's products, and nothing warns the author. For now the author has to give each search its own message. The alternative is a rule in the engine: the message goes first to the state that started the program, and to other states only if that one has no transition for it.
