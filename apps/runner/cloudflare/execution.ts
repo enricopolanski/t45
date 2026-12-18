@@ -33,13 +33,18 @@ import {
 } from "../src/ExecutionOrchestrator.ts";
 import { log, toIsoTime, writeFiles } from "./container.ts";
 import type { OpenCodeHost } from "./opencode-worker.ts";
-import { relayToServer, type ServerRequest, type ServerResponse } from "./relay.ts";
+import {
+  fetchServerDirectly,
+  relayToServer,
+  type ServerRequest,
+  type ServerResponse,
+} from "./relay.ts";
 
 type RunnerRpc = RpcGroup.Rpcs<typeof RunnerRpcs>;
 type Payload<Tag extends RunnerRpc["_tag"]> = Rpc.Payload<Rpc.ExtractTag<RunnerRpc, Tag>>;
 
 const OPENCODE_PORT = 4096;
-/** Where the agent's tools reach T45: the outbound handler relays this origin to the server. */
+/** Where the agent's tools reach T45: the outbound handler sends this origin on to the server. */
 const SERVER_ORIGIN = "http://t45.internal";
 /** Cloudflare re-signs intercepted HTTPS with this authority. */
 const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
@@ -60,6 +65,8 @@ type OutboundPolicy = {
   readonly hosts: ReadonlyArray<string>;
   /** Each capability secret with the hosts it goes to. */
   readonly secrets: ReadonlyArray<readonly [string, ReadonlyArray<string>]>;
+  /** Where the agent's requests to T45 go directly, with the run's tool token; null relays them. */
+  readonly server: { readonly url: string; readonly toolToken: string } | null;
 };
 
 /** The running execution's way back to the server, and the relayed requests awaiting its answer. */
@@ -74,13 +81,17 @@ const emptyResponse = (status: number) => ({ status, headers: {}, body: new Uint
 /**
  * Every HTTP request and every intercepted HTTPS request an agent's container sends. Credentials
  * stay here: the container holds placeholders, swapped for the real values only on the way to the
- * hosts they belong to. Requests to T45 travel back to the server over the execution's stream.
+ * hosts they belong to. Requests to T45 go to the server directly when it is reachable, else back
+ * over the execution's stream.
  */
 export class Outbound extends WorkerEntrypoint<Env, OutboundPolicy> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const policy = this.ctx.props;
-    if (url.origin === SERVER_ORIGIN) return this.#relay(request);
+    if (url.origin === SERVER_ORIGIN)
+      return policy.server === null
+        ? this.#relay(request)
+        : fetchServerDirectly(request, policy.server.url, policy.server.toolToken);
     const isProvider = url.hostname === policy.provider.host;
     if (!policy.isOpen && !isProvider && !policy.hosts.includes(url.hostname))
       return new Response(`This agent can't reach ${url.hostname}.\n`, { status: 403 });
@@ -165,6 +176,9 @@ export class Execution extends DurableObject<Env> {
       providerKey: Redacted.value(request.providerKey),
       hosts: agent.hosts,
       secrets: [...agent.secrets],
+      server: request.isServerUrlReachable
+        ? { url: request.serverUrl, toolToken: Redacted.value(request.toolToken) }
+        : null,
     };
     const setServer = (server: ServerConnection | undefined) => {
       this.#server = server;
@@ -316,11 +330,9 @@ export class Execution extends DurableObject<Env> {
   /** The execution's updates, one JSON line each; cancelling the stream stops the execution. */
   execute(encoded: string): ReadableStream<Uint8Array> {
     const request = decodeRequest(encoded);
-    const relocated = {
-      ...request,
-      serverUrl: SERVER_ORIGIN,
-      context: { ...request.context, serverUrl: SERVER_ORIGIN },
-    };
+    // The tools see T45 at SERVER_ORIGIN; the request keeps the server's own address for the
+    // requests that go to it directly.
+    const relocated = { ...request, context: { ...request.context, serverUrl: SERVER_ORIGIN } };
     const encoder = new TextEncoder();
     const lines = this.#executions.execute(relocated).pipe(
       Stream.map((update) => encodeLine(update)),

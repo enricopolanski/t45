@@ -8,6 +8,9 @@ import "./index.css";
 import { WebUpdateBanner } from "./components/WebUpdateBanner";
 import { router } from "./router";
 import { appAtomRegistry } from "./state/atomRegistry";
+import { loadStepsOnPress } from "./state/work";
+
+loadStepsOnPress();
 
 void router.load().then(() => {
   createRoot(document.getElementById("root") as HTMLElement).render(

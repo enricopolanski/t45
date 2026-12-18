@@ -364,6 +364,9 @@ const CriterionAssessment = Schema.Struct({
 
 const RecordComparison = Schema.Struct({
   sourceRecordKey: TrimmedNonEmptyString,
+  /** The page most of the evidence comes from; an assessment's own sourceUrl overrides it. */
+  sourceUrl: CriterionAssessment.fields.sourceUrl,
+  /** The criteria with evidence; a criterion left out has none and shows as not assessed. */
   assessments: Schema.Array(CriterionAssessment),
 });
 
@@ -822,6 +825,7 @@ const REFUSALS = {
   calculation_pending: "The current calculation has no result yet.",
   file_export_failed: "The file couldn't be generated.",
   invalid_calculator_edit: "These changes do not fit a calculation row.",
+  invalid_script_edit: "That script change can't be saved.",
   calculation_not_ready: "The current result is not ready to approve.",
   invalid_calculated_item: "These values do not fit this record's fields on the step.",
   calculated_items_incomplete: "Complete or exclude every record before approving the calculation.",
@@ -960,8 +964,6 @@ export const getComparisonRefusal = (
   const ids = comparison.assessments.map((item) => item.criterionId);
   if (!hasDistinctIds(ids) || ids.some((id) => !source.criteria.some((row) => row.id === id)))
     return "Use each criterion id from the selected source at most once.";
-  if (ids.length !== source.criteria.length)
-    return "Assess every criterion from the selected source. Use missing with a reason for unavailable evidence.";
   if (comparison.assessments.some((item) => item.status !== "missing" && !item.value))
     return "Provide the candidate value and its evidence for each assessed criterion.";
   return null;

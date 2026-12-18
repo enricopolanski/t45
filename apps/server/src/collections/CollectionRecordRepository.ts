@@ -10,22 +10,16 @@ import type { Fragment } from "effect/sql/Statement";
 
 import { inJsonList } from "../persistence/JsonList.ts";
 
-const decodeRecords = Schema.decodeUnknownEffect(
-  Schema.Array(Schema.fromJsonString(CollectionRecord)),
-);
-const decodeRecordList = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Array(CollectionRecord)),
-);
+const decodeRecords = Schema.decodeUnknownEffect(Schema.Array(CollectionRecord));
+const decodeRecordList = Schema.decodeUnknownEffect(Schema.Array(CollectionRecord));
 /** A menu's choices, as `[value, count, link]` in the order the search sorted them. */
 const decodeChoices = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Array(
-      Schema.Tuple([
-        Schema.Union([Schema.String, Schema.Number]),
-        Schema.Number,
-        Schema.NullOr(Schema.String),
-      ]),
-    ),
+  Schema.Array(
+    Schema.Tuple([
+      Schema.Union([Schema.String, Schema.Number]),
+      Schema.Number,
+      Schema.NullOr(Schema.String),
+    ]),
   ),
 );
 const encodeRecord = Schema.encodeEffect(
@@ -37,13 +31,16 @@ const encodeRecord = Schema.encodeEffect(
 
 /** The fewest letters of a word the trigram text index finds. */
 const TRIGRAM = 3;
-/** How many records one transaction of the background indexing reads: other requests wait for it. */
+/** How many records one transaction of the background indexing reads. */
 const INDEX_BATCH = 500;
-/**
- * How many batches one run indexes; runs come a minute apart. A Durable Object resets past its CPU
- * time per event, so a large collection is indexed over many short runs, not in one.
- */
+/** How many batches one run indexes; runs come a minute apart. */
 const INDEX_BATCHES_PER_RUN = 20;
+
+const escapeLike = (word: string) =>
+  word.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+
+/** PostgreSQL JSONB rejects NUL escapes (`\u0000`) inside strings. */
+const stripNullEscapes = (json: string) => json.replaceAll("\\u0000", "");
 
 /** Which records a search finds: all must hold. */
 export interface RecordSearch {
@@ -135,18 +132,23 @@ export const layer = Layer.effect(
           for (const observer of observers) observer(collectionId, key);
         }),
       );
-    const recordJson = sql.literal(`json_object('collectionId', collection_id, 'key', key,
-      'values', json(field_values), 'createdAt', created_at, 'updatedAt', updated_at)`);
+    const recordJson = sql.literal(`jsonb_build_object('collectionId', collection_id, 'key', key,
+      'values', field_values, 'createdAt', created_at, 'updatedAt', updated_at)`);
     const read = (where: Fragment) =>
-      sql<{ readonly record: string }>`SELECT ${recordJson} AS record
+      sql<{ readonly record: unknown }>`SELECT ${recordJson} AS record
         FROM collection_records WHERE ${where}`.pipe(
         Effect.flatMap((rows) => decodeRecords(rows.map((row) => row.record))),
         Effect.orDie,
       );
 
-    const valueOf = (fieldId: string) => sql`json_extract(field_values, ${`$."${fieldId}"`})`;
+    const valueOf = (fieldId: string) => sql`(field_values -> ${fieldId}::text)`;
     const contains = (value: Fragment, word: string) =>
-      sql`instr(lower(CAST(${value} AS TEXT)), lower(${word})) > 0`;
+      sql`strpos(LOWER(${value} #>> '{}'), LOWER(${word})) > 0`;
+    const rangeBound = (value: Fragment, op: ">=" | "<=", bound: number | string) => {
+      const kind = typeof bound === "number" ? "number" : "string";
+      const literalOp = op === ">=" ? sql.literal(">=") : sql.literal("<=");
+      return sql`(jsonb_typeof(${value}) = ${kind} AND ${value} ${literalOp} ${JSON.stringify(bound)}::jsonb)`;
+    };
     const matchFilters = (
       filters: Filters,
       value: (fieldId: string) => Fragment,
@@ -156,27 +158,37 @@ export const layer = Layer.effect(
         Object.entries(filters).flatMap(([fieldId, filter]) => {
           if (typeof filter === "object")
             return [
-              ...(filter.min === undefined ? [] : [sql`${value(fieldId)} >= ${filter.min}`]),
-              ...(filter.max === undefined ? [] : [sql`${value(fieldId)} <= ${filter.max}`]),
+              ...(filter.min === undefined ? [] : [rangeBound(value(fieldId), ">=", filter.min)]),
+              ...(filter.max === undefined ? [] : [rangeBound(value(fieldId), "<=", filter.max)]),
             ];
-          const wanted = sql`json_extract(${JSON.stringify(filter)}, '$')`;
+          const wanted = sql`${JSON.stringify(filter)}::jsonb`;
           return listFieldIds.includes(fieldId)
-            ? [sql`EXISTS (SELECT 1 FROM json_each(${value(fieldId)}) WHERE value IS ${wanted})`]
-            : [sql`${value(fieldId)} IS ${wanted}`];
+            ? [
+                sql`EXISTS (SELECT 1 FROM jsonb_array_elements(
+                  CASE WHEN jsonb_typeof(${value(fieldId)}) = 'array' THEN ${value(fieldId)} ELSE '[]'::jsonb END
+                ) AS elem WHERE elem = ${wanted})`,
+              ]
+            : [sql`${value(fieldId)} IS NOT DISTINCT FROM ${wanted}`];
         }),
       );
     /** Where a field's values are counted from: a list's items, each its own value. */
     const countedValues = (source: Fragment, value: Fragment, isList: boolean) =>
       isList
-        ? { source: sql`${source}, json_each(${value}) AS item`, value: sql`item.value` }
+        ? {
+            source: sql`${source} CROSS JOIN LATERAL jsonb_array_elements(
+              CASE WHEN jsonb_typeof(${value}) = 'array' THEN ${value} ELSE '[]'::jsonb END
+            ) AS item`,
+            value: sql`item`,
+          }
         : { source, value };
     const matchText = ({ collectionId, words, fields }: RecordSearch) =>
       sql.and([
         sql`collection_id = ${collectionId}`,
         ...words.map((word) =>
           fields === null
-            ? sql`EXISTS (SELECT 1 FROM json_each(field_values) AS value
-                WHERE value.type = 'text' AND ${contains(sql`value.value`, word)})`
+            ? sql`EXISTS (SELECT 1 FROM jsonb_each(field_values) AS entry
+                WHERE jsonb_typeof(entry.value) = 'string'
+                  AND strpos(LOWER(entry.value #>> '{}'), LOWER(${word})) > 0)`
             : sql.or(fields.map((fieldId) => contains(valueOf(fieldId), word))),
         ),
       ]);
@@ -184,7 +196,7 @@ export const layer = Layer.effect(
       sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
     /**
      * The records a search reads its fields from. `indexedWords`, when given, are words the
-     * collection's text index looks up first: only the records holding all of them are read.
+     * collection's trigram text index looks up first: only the records holding all of them are read.
      */
     const searchSource = (
       collectionId: string,
@@ -195,31 +207,29 @@ export const layer = Layer.effect(
       const indexed =
         indexedWords.length === 0
           ? sql``
-          : // CROSS JOIN keeps the index first: the planner otherwise looks up every record in it.
-            sql`AND key IN (SELECT text.key FROM collection_record_text_index
-              CROSS JOIN collection_record_text text ON text.id = collection_record_text_index.rowid
-              WHERE collection_record_text_index MATCH ${indexedWords
-                .map((word) => `"${word.replaceAll('"', '""')}"`)
-                .join(" AND ")}
-                AND text.collection_id = ${collectionId})`;
+          : sql`AND key IN (SELECT text.key FROM collection_record_text text
+              WHERE text.collection_id = ${collectionId}
+                AND ${sql.and(
+                  indexedWords.map(
+                    (word) => sql`text.body ILIKE ${`%${escapeLike(word)}%`} ESCAPE '\\'`,
+                  ),
+                )})`;
       const missingFields = sql`
-        SELECT value FROM json_each(${JSON.stringify(fields)})
+        SELECT value FROM jsonb_array_elements_text(${JSON.stringify(fields)}::jsonb) AS value
         EXCEPT SELECT field_id FROM collection_search_fields WHERE collection_id = ${collectionId}
       `;
       // The projection lacks fields it doesn't hold, and holds the last layout's while being redone.
       const isUncovered = sql`EXISTS (${missingFields}) OR EXISTS (
         SELECT 1 FROM collection_record_search_state WHERE collection_id = ${collectionId})`;
-      // Coverage and record values must be read from the same layout snapshot. Coverage limits each
-      // side to all or none of its rows: as a WHERE term, the records' side still read every record.
       return sql`(
         SELECT * FROM (SELECT collection_id, key, field_values FROM collection_record_search
           WHERE collection_id = ${collectionId} ${indexed}
-          LIMIT CASE WHEN ${isUncovered} THEN 0 ELSE -1 END)
+          LIMIT CASE WHEN ${isUncovered} THEN 0 ELSE NULL END) AS covered_records
         UNION ALL
         SELECT * FROM (SELECT collection_id, key, field_values FROM collection_records
           WHERE collection_id = ${collectionId}
-          LIMIT CASE WHEN ${isUncovered} THEN -1 ELSE 0 END)
-      )`;
+          LIMIT CASE WHEN ${isUncovered} THEN NULL ELSE 0 END) AS fallback_records
+      ) AS search_records`;
     };
     const queryValueCounts = (
       source: Fragment,
@@ -231,12 +241,19 @@ export const layer = Layer.effect(
       const selectedFirst =
         selected === undefined
           ? sql``
-          : sql`value IS json_extract(${JSON.stringify(selected)}, '$') DESC,`;
+          : sql`(value IS NOT DISTINCT FROM ${JSON.stringify(selected)}::jsonb) DESC,`;
       return sql<ValueCountRow>`SELECT
-          ${value} AS value, count(*) AS count, ${link === undefined ? sql`NULL` : sql`min(${link})`} AS link
-        FROM ${source}
-        WHERE ${where} AND ${value} IS NOT NULL
-        GROUP BY value ORDER BY ${selectedFirst} value LIMIT 500`;
+          value, count, link
+        FROM (
+          SELECT
+            ${value} AS value,
+            COUNT(*)::int AS count,
+            ${link === undefined ? sql`NULL::text` : sql`MIN(${link} #>> '{}')`} AS link
+          FROM ${source}
+          WHERE ${where} AND ${value} IS NOT NULL AND jsonb_typeof(${value}) <> 'null'
+          GROUP BY ${value}
+        ) AS grouped_values
+        ORDER BY ${selectedFirst} value LIMIT 500`;
     };
     const asChoice = ({ value, count, link }: ValueCountRow): FilterChoice =>
       link === null ? { value, count } : { value, count, link };
@@ -253,10 +270,10 @@ export const layer = Layer.effect(
         WHERE collection_id = ${collectionId} AND field_id = ${fieldId} AND ${
           typeof filter === "object"
             ? sql.and([
-                ...(filter.min === undefined ? [] : [sql`value >= ${filter.min}`]),
-                ...(filter.max === undefined ? [] : [sql`value <= ${filter.max}`]),
+                ...(filter.min === undefined ? [] : [rangeBound(sql`value`, ">=", filter.min)]),
+                ...(filter.max === undefined ? [] : [rangeBound(sql`value`, "<=", filter.max)]),
               ])
-            : sql`value = json_extract(${JSON.stringify(filter)}, '$')`
+            : sql`value = ${JSON.stringify(filter)}::jsonb`
         }`;
     /**
      * A value-indexed field's values, counted among the records `keys` selects, or all of them
@@ -275,23 +292,22 @@ export const layer = Layer.effect(
                   AND sample.value = counted.value LIMIT 1) AS sample_key
               FROM collection_value_counts counted
               WHERE collection_id = ${collectionId} AND field_id = ${fieldId}`
-          : // CROSS JOIN keeps the matching records first: each one's value is then looked up by key.
-            sql`SELECT held.value, count(*) AS count, min(held.key) AS sample_key
-              FROM (${keys}) matched CROSS JOIN collection_record_values held
-                INDEXED BY collection_record_values_by_key
+          : sql`SELECT held.value, COUNT(*)::int AS count, MIN(held.key) AS sample_key
+              FROM (${keys}) AS matched
+              JOIN collection_record_values held
                 ON held.collection_id = ${collectionId} AND held.key = matched.key
                   AND held.field_id = ${fieldId}
               GROUP BY held.value`;
       const link =
         linkFieldId === undefined
-          ? sql`NULL`
-          : sql`(SELECT ${valueOf(linkFieldId)} FROM collection_records
+          ? sql`NULL::text`
+          : sql`(SELECT (field_values ->> ${linkFieldId}::text) FROM collection_records
               WHERE collection_id = ${collectionId} AND key = sample_key)`;
       const selectedFirst =
         selected === undefined
           ? sql``
-          : sql`value IS json_extract(${JSON.stringify(selected)}, '$') DESC,`;
-      return sql<ValueCountRow>`SELECT value, count, ${link} AS link FROM (${counted})
+          : sql`(value IS NOT DISTINCT FROM ${JSON.stringify(selected)}::jsonb) DESC,`;
+      return sql<ValueCountRow>`SELECT value, count, ${link} AS link FROM (${counted}) AS counted_values
         ORDER BY ${selectedFirst} value LIMIT 500`;
     };
 
@@ -309,8 +325,6 @@ export const layer = Layer.effect(
         projectedFields.add(fieldId);
         if (linkFieldId !== undefined) projectedFields.add(linkFieldId);
       }
-      // The index finds words of three letters or more, once it holds the whole collection; the
-      // search still matches every word itself, so the index only narrows what it reads.
       const indexedWords = search.words.filter((word) => [...word].length >= TRIGRAM);
       const [isIndexed] =
         indexedWords.length === 0
@@ -319,7 +333,6 @@ export const layer = Layer.effect(
               FROM collection_record_text_state WHERE collection_id = ${collectionId}`.pipe(
               Effect.map((rows) => rows.map((row) => row.isComplete === 1)),
             );
-      // Text narrows the records more cheaply through its own index than values do by key.
       const valueIndexed =
         search.words.length === 0 ? yield* valueIndexedFields(collectionId) : new Set<string>();
       const isValueIndexed =
@@ -329,19 +342,17 @@ export const layer = Layer.effect(
       const choices: Array<Fragment> = [];
       let matching = sql`SELECT key FROM collection_records WHERE ${inCollection}`;
       if (isValueIndexed) {
-        // Each filter finds its records' keys; menus count the values of the records all others find.
         const matchesOf = (applied: Filters) => {
           const [first, ...rest] = Object.entries(applied).map(([fieldId, filter]) =>
             filteredKeys(collectionId, fieldId, filter),
           );
           return first === undefined
             ? null
-            : sql`SELECT DISTINCT key FROM (${first})
+            : sql`SELECT DISTINCT key FROM (${first}) AS first_keys
                 WHERE ${sql.and(rest.map((keys) => sql`key IN (${keys})`))}`;
         };
         matching = matchesOf(filters) ?? matching;
         for (const field of fields) {
-          // A menu offers replacement values under the other filters.
           const { [field.fieldId]: selected, ...otherFilters } = filters;
           const keys =
             selected !== undefined
@@ -350,8 +361,8 @@ export const layer = Layer.effect(
                 ? sql`SELECT key FROM matching_keys`
                 : null;
           choices.push(
-            sql`, (SELECT json_group_array(json_array(value, count, link))
-                FROM (${indexedValueCounts(collectionId, field, keys, selected)}))
+            sql`, COALESCE((SELECT jsonb_agg(jsonb_build_array(value, count, link))
+                FROM (${indexedValueCounts(collectionId, field, keys, selected)}) AS choice_rows), '[]'::jsonb)
               AS ${sql(`choices_${choices.length}`)}`,
           );
         }
@@ -377,7 +388,6 @@ export const layer = Layer.effect(
           const projection = [...columns].map(
             ([fieldId, column]) => sql`${valueOf(fieldId)} AS ${column}`,
           );
-          // Menus share one projection of their fields. Only a filtered page needs those record keys.
           ctes.push(sql`projected AS MATERIALIZED (
             SELECT ${hasCriteria ? sql`key,` : sql``} ${sql.csv(projection)}
             FROM ${source} WHERE ${matchText(search)}
@@ -387,7 +397,6 @@ export const layer = Layer.effect(
               WHERE ${matchFilters(filters, projectedValue, listFieldIds)}`;
           }
           for (const { fieldId, linkFieldId } of fields) {
-            // A menu offers replacement values under the other filters.
             const { [fieldId]: selected, ...otherFilters } = filters;
             const counted = countedValues(
               sql`projected`,
@@ -402,46 +411,43 @@ export const layer = Layer.effect(
               selected,
             );
             choices.push(
-              sql`, (SELECT json_group_array(json_array(value, count, link)) FROM (${counts}))
+              sql`, COALESCE((SELECT jsonb_agg(jsonb_build_array(value, count, link))
+                  FROM (${counts}) AS choice_rows), '[]'::jsonb)
                 AS ${sql(`choices_${choices.length}`)}`,
             );
           }
         }
       }
 
-      // Reuse filtered matches for the page and its count. An unfiltered page can
-      // take both directly from the covering index.
       if (hasCriteria) {
         ctes.push(sql`matching_keys AS MATERIALIZED (${matching})`);
         matching = sql`SELECT key FROM matching_keys`;
       }
       ctes.push(sql`page AS (${matching} ORDER BY key LIMIT ${limit} OFFSET ${offset})`);
-      // A single read statement keeps page, counts and menus on one SQLite snapshot. Each part is a
-      // column of its own, not a UNION ALL term: a Durable Object allows five terms per compound SELECT.
       const [row] = yield* sql<{
-        readonly records: string;
+        readonly records: unknown;
         readonly matchCount: number | null;
         readonly totalCount: number;
-        readonly [choices: `choices_${number}`]: string;
+        readonly [choices: `choices_${number}`]: unknown;
       }>`WITH ${sql.csv(ctes)}
         SELECT
-          (SELECT json_group_array(json(record)) FROM (SELECT ${recordJson} AS record
+          COALESCE((SELECT jsonb_agg(record ORDER BY key) FROM (SELECT key, ${recordJson} AS record
             FROM collection_records
-            WHERE ${inCollection} AND key IN (SELECT key FROM page) ORDER BY key)) AS records,
-          ${hasCriteria ? sql`(SELECT count(*) FROM matching_keys)` : sql`NULL`} AS "matchCount",
-          coalesce((SELECT count FROM collection_record_counts WHERE ${inCollection}), 0)
+            WHERE ${inCollection} AND key IN (SELECT key FROM page)) AS page_rows), '[]'::jsonb) AS records,
+          ${hasCriteria ? sql`(SELECT COUNT(*)::int FROM matching_keys)` : sql`NULL::int`} AS "matchCount",
+          COALESCE((SELECT count FROM collection_record_counts WHERE ${inCollection}), 0)
             AS "totalCount"
         ${sql.join(" ", false)(choices)}`;
       const totalCount = row?.totalCount ?? 0;
       const filterChoices: Record<string, ReadonlyArray<FilterChoice>> = {};
       for (const [index, { fieldId }] of fields.entries()) {
-        const counted = yield* decodeChoices(row?.[`choices_${index}`] ?? "[]");
+        const counted = yield* decodeChoices(row?.[`choices_${index}`] ?? []);
         filterChoices[fieldId] = counted.map(([value, count, link]) =>
           asChoice({ value, count, link }),
         );
       }
       return {
-        records: yield* decodeRecordList(row?.records ?? "[]"),
+        records: yield* decodeRecordList(row?.records ?? []),
         matchCount: row?.matchCount ?? totalCount,
         totalCount,
         filterChoices,
@@ -454,40 +460,32 @@ export const layer = Layer.effect(
         WHERE collection_id = ${collectionId} AND key > ${afterKey}
         ORDER BY key LIMIT ${INDEX_BATCH}`;
 
-    // The text index holds the records saved since migration 032 through its triggers; this indexes
-    // the others, and a collection's again after its search fields change, a batch at a time.
     const indexTexts = Effect.gen(function* () {
       const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
-        SELECT searched.collection_id AS "collectionId", coalesce(state.after_key, '') AS "afterKey"
+        SELECT searched.collection_id AS "collectionId", COALESCE(state.after_key, '') AS "afterKey"
         FROM (SELECT DISTINCT collection_id FROM collection_search_fields) searched
         LEFT JOIN collection_record_text_state state USING (collection_id)
-        WHERE state.is_complete IS NOT 1 LIMIT 1`;
+        WHERE state.is_complete IS DISTINCT FROM 1 LIMIT 1`;
       if (next === undefined) return false;
       const { collectionId, afterKey } = next;
       const keys = yield* batchKeys(collectionId, afterKey);
       const lastKey = keys.at(-1)?.key ?? afterKey;
       yield* sql`INSERT INTO collection_record_text (collection_id, key, body)
         SELECT collection_id, key, body FROM (
-          SELECT record.collection_id, record.key, (
-            SELECT group_concat(item.value, ' ')
-            FROM collection_search_fields field,
-              json_each(record.field_values, '$."' || field.field_id || '"') item
-            WHERE field.collection_id = record.collection_id
-              AND item.type IN ('text', 'integer', 'real')
-          ) AS body
+          SELECT record.collection_id, record.key,
+            collection_record_text_body(record.collection_id, record.field_values) AS body
           FROM collection_records record
           WHERE record.collection_id = ${collectionId} AND record.key > ${afterKey}
-            AND record.key <= ${lastKey})
+            AND record.key <= ${lastKey}) AS batch
         WHERE body IS NOT NULL
-        ON CONFLICT (collection_id, key) DO UPDATE SET body = excluded.body
-          WHERE body IS NOT excluded.body`;
+        ON CONFLICT (collection_id, key) DO UPDATE SET body = EXCLUDED.body
+          WHERE collection_record_text.body IS DISTINCT FROM EXCLUDED.body`;
       yield* sql`INSERT INTO collection_record_text_state (collection_id, after_key, is_complete)
         VALUES (${collectionId}, ${lastKey}, ${keys.length < INDEX_BATCH ? 1 : 0})
         ON CONFLICT (collection_id) DO UPDATE
-          SET after_key = excluded.after_key, is_complete = excluded.is_complete`;
+          SET after_key = EXCLUDED.after_key, is_complete = EXCLUDED.is_complete`;
       return true;
     });
-    // A layout's new search fields: the projection is redone a batch at a time (migration 040).
     const projectRecords = Effect.gen(function* () {
       const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
         SELECT collection_id AS "collectionId", after_key AS "afterKey"
@@ -506,7 +504,6 @@ export const layer = Layer.effect(
             WHERE collection_id = ${collectionId}`;
       return true;
     });
-    // A collection's new filter fields: their values are indexed a batch at a time, together.
     const indexValues = Effect.gen(function* () {
       const [next] = yield* sql<{ readonly collectionId: string; readonly afterKey: string }>`
         SELECT collection_id AS "collectionId", after_key AS "afterKey" FROM collection_value_index
@@ -521,19 +518,20 @@ export const layer = Layer.effect(
       yield* sql`DELETE FROM collection_record_values
         WHERE collection_id = ${collectionId} AND key > ${afterKey} AND key <= ${lastKey}
           AND field_id IN (${fields})`;
-      yield* sql`INSERT OR IGNORE INTO collection_record_values
-        SELECT record.collection_id, field.field_id, item.value, record.key
-        FROM collection_records record, (${fields}) field,
-          json_each(record.field_values, '$."' || field.field_id || '"') item
+      yield* sql`INSERT INTO collection_record_values (collection_id, field_id, value, key)
+        SELECT record.collection_id, field.field_id, item, record.key
+        FROM collection_records record
+        CROSS JOIN (${fields}) AS field
+        CROSS JOIN LATERAL collection_field_items(record.field_values -> field.field_id) AS item
         WHERE record.collection_id = ${collectionId} AND record.key > ${afterKey}
           AND record.key <= ${lastKey}
-          AND item.type IN ('text', 'integer', 'real', 'true', 'false')`;
+          AND jsonb_typeof(item) IN ('string', 'number', 'boolean')
+        ON CONFLICT DO NOTHING`;
       yield* sql`UPDATE collection_value_index
         SET after_key = ${lastKey}, is_complete = ${keys.length < INDEX_BATCH ? 1 : 0}
         WHERE collection_id = ${collectionId} AND field_id IN (${fields})`;
       return true;
     });
-    // The values of fields no longer filters, a batch at a time.
     const removeValues = Effect.gen(function* () {
       const [next] = yield* sql<{ readonly collectionId: string; readonly fieldId: string }>`
         SELECT collection_id AS "collectionId", field_id AS "fieldId" FROM collection_value_index
@@ -580,24 +578,23 @@ export const layer = Layer.effect(
       listByPages: (collectionId, fieldId, pages) =>
         pages.length === 0
           ? Effect.succeed([])
-          : // pageOf in SQL, a step per materialized table so each value is computed once.
-            read(sql`collection_id = ${collectionId} AND key IN (
+          : read(sql`collection_id = ${collectionId} AND key IN (
               WITH url AS MATERIALIZED (
-                SELECT key, trim(lower(CAST(${valueOf(fieldId)} AS TEXT))) AS u
+                SELECT key, trim(LOWER(${valueOf(fieldId)} #>> '{}')) AS u
                 FROM collection_records
                 WHERE collection_id = ${collectionId} AND ${valueOf(fieldId)} IS NOT NULL),
               no_scheme AS MATERIALIZED (SELECT key,
-                CASE WHEN instr(u, '://') > 0 THEN substr(u, instr(u, '://') + 3) ELSE u END AS u
+                CASE WHEN strpos(u, '://') > 0 THEN substr(u, strpos(u, '://') + 3) ELSE u END AS u
                 FROM url),
               no_fragment AS MATERIALIZED (SELECT key,
-                CASE WHEN instr(u, '#') > 0 THEN substr(u, 1, instr(u, '#') - 1) ELSE u END AS u
+                CASE WHEN strpos(u, '#') > 0 THEN substr(u, 1, strpos(u, '#') - 1) ELSE u END AS u
                 FROM no_scheme),
               no_query AS MATERIALIZED (SELECT key,
-                CASE WHEN instr(u, '?') > 0 THEN substr(u, 1, instr(u, '?') - 1) ELSE u END AS u
+                CASE WHEN strpos(u, '?') > 0 THEN substr(u, 1, strpos(u, '?') - 1) ELSE u END AS u
                 FROM no_fragment)
               SELECT key FROM no_query
               WHERE rtrim(CASE WHEN u LIKE 'www.%' THEN substr(u, 5) ELSE u END, '/')
-                IN (SELECT value FROM json_each(${JSON.stringify(pages)})))`),
+                IN (SELECT value FROM jsonb_array_elements_text(${JSON.stringify(pages)}::jsonb) AS value))`),
       observeChanges: (observe) =>
         Effect.acquireRelease(
           Effect.sync(() => {
@@ -619,9 +616,10 @@ export const layer = Layer.effect(
         ),
       // A group's values sit under dotted keys: "group.child", "group.row.child".
       holdsField: (collectionId, fieldId) =>
-        sql`SELECT 1 FROM collection_records, json_each(field_values) AS entry
+        sql`SELECT 1 FROM collection_records
+            CROSS JOIN LATERAL jsonb_object_keys(field_values) AS k
             WHERE collection_id = ${collectionId}
-              AND (entry.key = ${fieldId} OR instr(entry.key, ${`${fieldId}.`}) = 1)
+              AND (k = ${fieldId} OR strpos(k, ${`${fieldId}.`}) = 1)
             LIMIT 1`.pipe(
           Effect.map((rows) => rows.length > 0),
           Effect.orDie,
@@ -665,7 +663,7 @@ export const layer = Layer.effect(
           { discard: true },
         ).pipe(Effect.orDie),
       secretsOf: (collectionId, fieldId) =>
-        sql<{ readonly record: string; readonly secret: string }>`SELECT ${recordJson} AS record,
+        sql<{ readonly record: unknown; readonly secret: string }>`SELECT ${recordJson} AS record,
             s.secret
           FROM collection_records JOIN (SELECT key AS secret_key, value AS secret
             FROM collection_record_secrets
@@ -688,9 +686,10 @@ export const layer = Layer.effect(
       save: (record) =>
         Effect.gen(function* () {
           const row = yield* encodeRecord(record);
-          const [saved] = yield* sql<{ readonly record: string }>`INSERT INTO collection_records
+          const values = stripNullEscapes(row.values);
+          const [saved] = yield* sql<{ readonly record: unknown }>`INSERT INTO collection_records
               (collection_id, key, field_values, created_at, updated_at)
-            VALUES (${row.collectionId}, ${row.key}, ${row.values}, ${row.createdAt},
+            VALUES (${row.collectionId}, ${row.key}, ${values}::jsonb, ${row.createdAt},
               ${row.updatedAt})
             ON CONFLICT (collection_id, key) DO UPDATE SET field_values = excluded.field_values,
               updated_at = excluded.updated_at

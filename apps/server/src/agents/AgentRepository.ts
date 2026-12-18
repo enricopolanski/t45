@@ -1,4 +1,5 @@
 import { Agent, Refused } from "@t45/contracts/models/Agent";
+import { AgentSummary } from "@t45/contracts/resources/Agents";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -6,7 +7,10 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Fragment } from "effect/sql/Statement";
 
-const decodeAgents = Schema.decodeUnknownEffect(Schema.Array(Schema.fromJsonString(Agent)));
+import * as ReadCache from "../persistence/ReadCache.ts";
+
+const decodeAgents = Schema.decodeUnknownEffect(Schema.Array(Agent));
+const decodeAgentSummaries = Schema.decodeUnknownEffect(Schema.Array(AgentSummary));
 const encodeAgent = Schema.encodeEffect(
   Schema.Struct({
     ...Agent.fields,
@@ -22,6 +26,8 @@ export class AgentRepository extends Context.Service<
   AgentRepository,
   {
     readonly list: Effect.Effect<ReadonlyArray<Agent>>;
+    /** Lightweight agent metadata without instructions, files, skills, or capabilities. */
+    readonly listSummaries: Effect.Effect<ReadonlyArray<AgentSummary>>;
     readonly get: (id: string) => Effect.Effect<Agent | null>;
     readonly save: (agent: Agent) => Effect.Effect<void, Refused>;
     /** Reads the agent and writes its change in one transaction; null when there is none. */
@@ -36,30 +42,31 @@ export const layer = Layer.effect(
   AgentRepository,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const byId = ReadCache.make<string, Agent | null>(sql);
     const read = (where: Fragment) =>
-      sql<{ readonly agent: string }>`SELECT json_object(
+      sql<{ readonly agent: unknown }>`SELECT jsonb_build_object(
           'id', id, 'name', name, 'instructions', instructions, 'model', model,
           'fallbackModel', fallback_model, 'lastResortModel', last_resort_model,
-          'files', json(files),
-          'skills', json((SELECT json_group_array(skill_id) FROM agent_skills
-            WHERE agent_id = agents.id)),
-          'capabilities', json((SELECT json_group_array(capability_id) FROM agent_capabilities
-            WHERE agent_id = agents.id)),
-          'permissions', json_object('network', network),
-          'isConversational', json(CASE WHEN is_conversational THEN 'true' ELSE 'false' END),
-          'hasSummarizer', json(CASE WHEN has_summarizer THEN 'true' ELSE 'false' END),
-          'isContainerless', json(CASE WHEN is_containerless THEN 'true' ELSE 'false' END),
+          'files', files::jsonb,
+          'skills', COALESCE((SELECT jsonb_agg(skill_id) FROM agent_skills
+            WHERE agent_id = agents.id), '[]'::jsonb),
+          'capabilities', COALESCE((SELECT jsonb_agg(capability_id) FROM agent_capabilities
+            WHERE agent_id = agents.id), '[]'::jsonb),
+          'permissions', jsonb_build_object('network', network),
+          'isConversational', (is_conversational = 1),
+          'hasSummarizer', (has_summarizer = 1),
+          'isContainerless', (is_containerless = 1),
           'creatorUserId', creator_user_id,
-          'isPublished', json(CASE WHEN is_published THEN 'true' ELSE 'false' END),
+          'isPublished', (is_published = 1),
           'status', status, 'role', role, 'createdAt', created_at, 'updatedAt', updated_at) AS agent
-        FROM agents WHERE ${where} ORDER BY name COLLATE NOCASE`.pipe(
+        FROM agents WHERE ${where} ORDER BY LOWER(name), id`.pipe(
         Effect.flatMap((rows) => decodeAgents(rows.map((row) => row.agent))),
         Effect.orDie,
       );
     const requireNameFree = (agent: Pick<Agent, "id" | "name">) =>
       sql<{
         readonly id: string;
-      }>`SELECT id FROM agents WHERE name = ${agent.name} COLLATE NOCASE`.pipe(
+      }>`SELECT id FROM agents WHERE LOWER(name) = LOWER(${agent.name})`.pipe(
         Effect.flatMap((taken) =>
           taken.some((row) => row.id !== agent.id)
             ? new Refused({ reason: "name_taken" })
@@ -98,11 +105,26 @@ export const layer = Layer.effect(
           yield* sql`INSERT INTO agent_capabilities (agent_id, capability_id)
             VALUES (${agent.id}, ${capabilityId})`;
         }
-      }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: Effect.die }));
+      }).pipe(byId.writing, sql.withTransaction, Effect.catchTags({ SqlError: Effect.die }));
 
     return AgentRepository.of({
       list: read(sql`1 = 1`),
-      get: (agentId) => read(sql`id = ${agentId}`).pipe(Effect.map(([agent]) => agent ?? null)),
+      listSummaries: sql<{
+        readonly id: string;
+        readonly name: string;
+        readonly isConversational: boolean;
+        readonly creatorUserId: string | null;
+        readonly isPublished: boolean;
+        readonly status: string;
+        readonly role: string;
+      }>`SELECT id, name, (is_conversational = 1) AS "isConversational",
+          creator_user_id AS "creatorUserId", (is_published = 1) AS "isPublished", status, role
+        FROM agents ORDER BY LOWER(name), id`.pipe(
+        Effect.flatMap(decodeAgentSummaries),
+        Effect.orDie,
+      ),
+      get: (agentId) =>
+        byId.get(agentId, read(sql`id = ${agentId}`).pipe(Effect.map(([agent]) => agent ?? null))),
       save,
       modify: (id, change) =>
         Effect.gen(function* () {

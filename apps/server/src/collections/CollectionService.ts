@@ -41,7 +41,7 @@ import {
 import type { Collections } from "@t45/contracts/resources/Collections";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -104,11 +104,14 @@ const make = Effect.gen(function* () {
   const records = yield* CollectionRecordRepository;
   const files = yield* AttachmentRepository;
   const tickets = yield* TicketRepository;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const activeActor = yield* makeActiveActor;
   const agents = yield* AgentRepository;
 
-  const requireCapability = Effect.fnUntraced(function* (caller: Caller) {
+  const requireCapability = Effect.fnUntraced(function* (
+    caller: Caller & { readonly kind?: "user" | "agent" },
+  ) {
+    if (caller.sessionId !== undefined || caller.kind === "user") return;
     const agent = yield* agents.get(caller.id);
     if (
       agent === null ||
@@ -158,12 +161,24 @@ const make = Effect.gen(function* () {
     return collection;
   });
 
+  const viewsOf = (batch: ReadonlyArray<CollectionRecord>) => {
+    const idsByRecord = batch.map((record) => Object.values(record.values).filter(isAttachmentId));
+    const allIds = [...new Set(idsByRecord.flat())];
+    return files.forIds(allIds).pipe(
+      Effect.map((held) => {
+        const byId = new Map(held.map((file) => [file.id, file]));
+        return batch.map((record, index) => ({
+          ...record,
+          files: (idsByRecord[index] ?? []).flatMap((id) => {
+            const file = byId.get(id);
+            return file === undefined ? [] : [{ id: file.id, name: file.name }];
+          }),
+        }));
+      }),
+    );
+  };
   const viewOf = (record: CollectionRecord) =>
-    files
-      .forIds(Object.values(record.values).filter(isAttachmentId))
-      .pipe(
-        Effect.map((held) => ({ ...record, files: held.map(({ id, name }) => ({ id, name })) })),
-      );
+    viewsOf([record]).pipe(Effect.map(([view]) => view!));
 
   const requireDraft = Effect.fnUntraced(function* (
     draft: Pick<Collection, "fields" | "primaryKeyFieldId">,
@@ -287,7 +302,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    return yield* Effect.forEach(saved, viewOf);
+    return yield* viewsOf(saved);
   });
 
   return {
@@ -314,7 +329,7 @@ const make = Effect.gen(function* () {
       yield* requireDraft(input);
       const now = yield* DateTime.now;
       const collection = {
-        id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
+        id: yield* random.uuidV4(),
         ...input,
         isPublished: input.isPublished ?? false,
         createdAt: now,
@@ -405,10 +420,7 @@ const make = Effect.gen(function* () {
 
     getRecords: Effect.fnUntraced(function* (caller: Caller, input: Payload<"getRecords">) {
       yield* find(caller, input.collectionId);
-      return yield* Effect.forEach(
-        yield* records.listByKeys(input.collectionId, input.keys),
-        viewOf,
-      );
+      return yield* viewsOf(yield* records.listByKeys(input.collectionId, input.keys));
     }),
 
     getRecordExtensions: Effect.fnUntraced(function* (
@@ -462,14 +474,15 @@ const make = Effect.gen(function* () {
         input.filterChoices ?? [],
       );
       const fieldIds = input.recordFields;
+      const pageRecords = found
+        .slice(0, limit)
+        .map((record) =>
+          fieldIds === undefined
+            ? record
+            : { ...record, values: pickRecordFields(record.values, fieldIds) },
+        );
       return {
-        records: yield* Effect.forEach(found.slice(0, limit), (record) =>
-          viewOf(
-            fieldIds === undefined
-              ? record
-              : { ...record, values: pickRecordFields(record.values, fieldIds) },
-          ),
-        ),
+        records: yield* viewsOf(pageRecords),
         hasMore: found.length > limit,
         matchCount,
         totalCount,
@@ -487,20 +500,20 @@ const make = Effect.gen(function* () {
         return yield* new Refused({ reason: "invalid_page_field" });
       const found = yield* records.listByPages(collection.id, field.id, input.urls.map(pageOf));
       const fieldIds = input.recordFields;
-      return yield* Effect.forEach(input.urls, (url) =>
-        Effect.forEach(
-          found.filter((record) => {
-            const stored = record.values[field.id];
-            return typeof stored === "string" && showsPage(url, stored);
-          }),
-          (record) =>
-            viewOf(
-              fieldIds === undefined
-                ? record
-                : { ...record, values: pickRecordFields(record.values, fieldIds) },
-            ),
-        ).pipe(Effect.map((matches) => ({ url, records: matches }))),
+      const viewed = yield* viewsOf(
+        found.map((record) =>
+          fieldIds === undefined
+            ? record
+            : { ...record, values: pickRecordFields(record.values, fieldIds) },
+        ),
       );
+      return input.urls.map((url) => ({
+        url,
+        records: viewed.filter((record, index) => {
+          const stored = found[index]?.values[field.id];
+          return typeof stored === "string" && showsPage(url, stored);
+        }),
+      }));
     }),
 
     listFieldValues: Effect.fnUntraced(function* (
@@ -572,6 +585,47 @@ const make = Effect.gen(function* () {
       const actor = yield* activeActor(actorId);
       if (actor === null) return yield* new NotFound();
       return yield* find(actor, collectionId);
+    }),
+
+    /**
+     * Loads and authorizes a set of collections for `actorId` in one actor check plus parallel
+     * collection reads, returning null for any missing or unreadable collection.
+     */
+    readReadable: Effect.fnUntraced(function* (
+      actorId: string,
+      collectionIds: ReadonlyArray<string>,
+    ) {
+      const uniqueIds = [...new Set(collectionIds)];
+      if (uniqueIds.length === 0) return new Map<string, Collection | null>();
+      const [actor, loaded] = yield* Effect.all(
+        [
+          activeActor(actorId),
+          Effect.forEach(
+            uniqueIds,
+            (id) => collections.get(id).pipe(Effect.map((c) => [id, c] as const)),
+            { concurrency: "unbounded" },
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (actor === null)
+        return new Map<string, Collection | null>(uniqueIds.map((id) => [id, null]));
+      const allowed = yield* requireCapability(actor).pipe(
+        Effect.as(true),
+        Effect.catchTags({ AccessDenied: () => Effect.succeed(false) }),
+      );
+      if (!allowed) return new Map<string, Collection | null>(uniqueIds.map((id) => [id, null]));
+      const checked = yield* Effect.forEach(
+        loaded,
+        ([id, collection]) =>
+          collection === null
+            ? Effect.succeed([id, null] as const)
+            : canRead(actor, collection).pipe(
+                Effect.map((ok) => [id, ok ? collection : null] as const),
+              ),
+        { concurrency: "unbounded" },
+      );
+      return new Map<string, Collection | null>(checked);
     }),
 
     /** Whether the actor opens a file a collection's record holds. */

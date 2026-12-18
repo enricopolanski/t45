@@ -765,6 +765,9 @@ export const de = {
   "New agent": "Neuer Agent",
   "New automation": "Neue Automatisierung",
   "New chat": "Neuer Chat",
+  "Close chat": "Chat schließen",
+  "Chats on this step": "Chats zu diesem Schritt",
+  "No chats yet": "Noch keine Chats",
   "New collection": "Neue Sammlung",
   "New comment": "Neuer Kommentar",
   "New editor": "Neuer Bearbeiter",
@@ -1326,7 +1329,18 @@ export const de = {
   Workflows: "Workflows",
   "Workflows define the process: steps, fields and rules. Create projects from them to assign people and run tickets.":
     "Workflows definieren Schritte, Felder und Regeln. Erstelle daraus Projekte, um Personen zuzuweisen und Tickets zu bearbeiten.",
+  "Show every step": "Jeden Arbeitsschritt zeigen",
+  Assistant: "Assistent",
+  "Who do you want to speak with?": "Mit wem möchten Sie sprechen?",
+  "Speak with {0}": "Mit {0} sprechen",
+  "Speak with assistant": "Mit dem Assistenten sprechen",
+  "Helps you to interact with the current data": "Hilft Ihnen, mit den aktuellen Daten zu arbeiten",
+  "Speak with programmer": "Mit dem Programmierer sprechen",
+  "Helps you to program the calculator and the Excel exporter":
+    "Hilft Ihnen, den Rechner und den Excel-Export zu programmieren",
   "Working…": "Arbeitet…",
+  "Worked through 1 step": "1 Arbeitsschritt",
+  "Worked through {0} steps": "{0} Arbeitsschritte",
   Wrap: "Zeilenumbruch",
   "Wrap lines": "Zeilen umbrechen",
   "Write a comment (Markdown supported)": "Kommentar schreiben (Markdown wird unterstützt)",
@@ -1411,8 +1425,10 @@ export const de = {
   Removed: "Entfernt",
   "Details of {0}": "Details zu {0}",
   "Restore {0}": "{0} wiederherstellen",
+  "Note on {0}": "Notiz zu {0}",
   "Why it fits · Fit {0}%": "Was dafür spricht · {0} % Übereinstimmung",
   "changed which candidates are compared": "hat geändert, welche Kandidaten verglichen werden",
+  "changed a candidate's note": "hat die Notiz zu einem Kandidaten geändert",
   "{0} passed": "{0} bestanden",
   "All {0} cases pass": "Alle {0} Fälle bestanden",
   "1 case passes in every column": "1 Fall in jeder Spalte bestanden",
@@ -1593,6 +1609,18 @@ export const de = {
   Italian: "Italienisch",
   "Label in {0}": "Beschriftung auf {0}",
   "Description in {0}": "Beschreibung auf {0}",
+  "Ask for support": "Support anfragen",
+  "What's the problem?": "Was ist das Problem?",
+  "Describe what you were doing and what went wrong. You can paste or drop screenshots here.":
+    "Beschreibe, was du gemacht hast und was schiefging. Du kannst hier Screenshots einfügen oder ablegen.",
+  "Support sees this page's address.": "Der Support sieht die Adresse dieser Seite.",
+  "Support sees this page's address and the step as you see it.":
+    "Der Support sieht die Adresse dieser Seite und den Schritt, wie du ihn siehst.",
+  Send: "Senden",
+  "Thanks, your request reached support": "Danke, deine Anfrage ist beim Support angekommen",
+  "Couldn't send your request": "Deine Anfrage konnte nicht gesendet werden",
+  "asked for support": "hat Support angefragt",
+  "changed a step script": "hat ein Schrittskript geändert",
 } as const;
 
 export type Message = keyof typeof de;

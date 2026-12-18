@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { RecordDialog, RecordTable } from "../../components/collections/Records";
 import { CardFold } from "../../components/work/CardFold";
+import { useWholeRecord } from "../../components/work/StepRecords";
 import type { CaseDraft } from "./caseDraft";
 
 type Field = StepView["inputs"][number];
@@ -21,7 +22,10 @@ export function CaseInputs({
   readonly onChange: (draft: CaseDraft) => void;
 }) {
   const [editing, setEditing] = useState<{ field: Field; key: string } | null>(null);
-  const editedRecord = editing?.field.records.find(({ key }) => key === editing.key);
+  // Edited from its whole values, as the case saves its copy from them.
+  const editedRecord = useWholeRecord(
+    editing?.field.records.find(({ key }) => key === editing.key),
+  ).record;
   return (
     <CardFold title="Inputs" defaultOpen={false}>
       {fields.map((field) => {
@@ -56,9 +60,7 @@ export function CaseInputs({
           </div>
         );
       })}
-      {editing === null ||
-      editedRecord === undefined ||
-      editing.field.collection === null ? null : (
+      {editing === null || editedRecord === null || editing.field.collection === null ? null : (
         <RecordDialog
           collection={editing.field.collection}
           record={{

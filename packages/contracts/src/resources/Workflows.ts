@@ -283,7 +283,7 @@ const ComparisonSources = Schema.Struct({
 
 /**
  * The candidates an earlier step passed on, unreviewed, in one input of the calculation: each with
- * what its proposer said and the source records people removed it from.
+ * what its proposer said, the source records people removed it from and what they noted on it.
  */
 const CandidateInput = Schema.Struct({
   /** The input that holds the candidates, by its field's key and the step of that field. */
@@ -294,6 +294,8 @@ const CandidateInput = Schema.Struct({
       recordKey: TrimmedNonEmptyString,
       sourceRecordKeys: Schema.Array(TrimmedNonEmptyString),
       removedFrom: Schema.Array(TrimmedNonEmptyString),
+      /** People's note on the candidate, by the source record it is compared with. */
+      notes: Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString),
       proposal: Schema.optionalKey(
         Schema.Struct(Struct.pick(Proposal.fields, ["score", "whyYes", "whyNo", "comparison"])),
       ),
@@ -674,13 +676,46 @@ export const Workflows = RpcGroup.make(
     success: Schema.Struct(step),
     error: WorkflowErrors,
   }),
+  /**
+   * Starts a ticket on the built-in support board, which anyone signed in can do: the problem, the
+   * page it was on and, from a step's page, the step as the caller saw it.
+   */
+  Rpc.make("fileSupportRequest", {
+    payload: {
+      problem: TrimmedNonEmptyString,
+      url: TrimmedNonEmptyString,
+      stepId: Schema.optionalKey(StringId),
+      /** Uploaded files the request carries, such as screenshots. */
+      attachmentIds: Schema.optionalKey(Schema.Array(AttachmentId)),
+    },
+    success: Schema.Struct(step),
+    error: WorkflowErrors,
+  }),
   Rpc.make("cancelTicket", {
     payload: { ...ticket, reason: Schema.optionalKey(Schema.String) },
     error: WorkflowErrors,
   }),
-  Rpc.make("watchStep", { payload: step, success: StepView, error: WorkflowErrors, stream: true }),
-  /** The step as the web shows it, once; an automation reads its own step. */
+  Rpc.make("watchStep", {
+    payload: {
+      ...step,
+      /**
+       * Whether its linked records carry only what their tables and cards show; getStepRecord
+       * reads one whole.
+       */
+      shouldSummarizeRecords: Schema.optionalKey(Schema.Boolean),
+    },
+    success: StepView,
+    error: WorkflowErrors,
+    stream: true,
+  }),
+  /** The step once, its linked records whole; an automation reads its own step. */
   Rpc.make("getStep", { payload: step, success: StepView, error: WorkflowErrors }),
+  /** One record the step links, whole, as its viewer may see it. */
+  Rpc.make("getStepRecord", {
+    payload: { ...step, collectionId: StringId, key: TrimmedNonEmptyString },
+    success: CollectionRecordView,
+    error: WorkflowErrors,
+  }),
   Rpc.make("getStepResultHistory", {
     payload: { ...stepDefinition, resultKey: TrimmedNonEmptyString },
     success: Schema.Array(StepResultVersion),
@@ -729,6 +764,16 @@ export const Workflows = RpcGroup.make(
     },
     error: WorkflowErrors,
   }),
+  /** Notes a candidate for one source record's comparison, or with `note` null clears the note. */
+  Rpc.make("setCandidateNote", {
+    payload: {
+      ...step,
+      recordKey: TrimmedNonEmptyString,
+      sourceRecordKey: TrimmedNonEmptyString,
+      note: Schema.NullOr(TrimmedNonEmptyString),
+    },
+    error: WorkflowErrors,
+  }),
   Rpc.make("approveCalculatedStep", {
     payload: { ...step, revision: TrimmedNonEmptyString },
     error: WorkflowErrors,
@@ -738,6 +783,42 @@ export const Workflows = RpcGroup.make(
     error: WorkflowErrors,
   }),
   Rpc.make("removeAssociatedRecord", { payload: recordAssociation, error: WorkflowErrors }),
+  /**
+   * The script files of the step's calculation and of its file export, by the agent that holds
+   * them. Only a conversation held on the step reads them.
+   */
+  Rpc.make("getStepScripts", {
+    payload: step,
+    success: Schema.Struct({
+      scripts: Schema.Array(
+        Schema.Struct({
+          agentId: StringId,
+          name: Schema.String,
+          uses: Schema.Array(Schema.Literals(["calculation", "export"])),
+          files: Schema.Record(Schema.String, Schema.String),
+        }),
+      ),
+    }),
+    error: WorkflowErrors,
+  }),
+  /**
+   * Changes a script file of the step's calculation or file export: each edit replaces text that
+   * occurs exactly once, in order. Every step and ticket using that script gets the change.
+   */
+  Rpc.make("editStepScript", {
+    payload: {
+      ...step,
+      agentId: StringId,
+      path: TrimmedNonEmptyString,
+      edits: Schema.NonEmptyArray(
+        Schema.Struct({
+          oldText: Schema.String.check(Schema.isMinLength(1)),
+          newText: Schema.String,
+        }),
+      ),
+    },
+    error: WorkflowErrors,
+  }),
   Rpc.make("getStepFields", {
     payload: {
       ...step,

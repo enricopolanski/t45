@@ -56,6 +56,8 @@ const Conversation = Schema.Struct({
   chatId: ChatId,
   ownerUserId: StringId,
   projectId: Schema.NullOr(StringId),
+  /** The ticket step the conversation is held on, whose tools its agent gets. */
+  stepId: Schema.NullOr(StringId),
 });
 export const AutomationOrigin = Schema.Struct({
   kind: Schema.Literal("automation"),

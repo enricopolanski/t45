@@ -1,7 +1,7 @@
 import { TrimmedNonEmptyString } from "@t45/contracts/models/primitives";
 import { type AuthFailure, AuthSessionState } from "@t45/contracts/auth/Session";
 import { ACCESS_TOKENS } from "@t45/contracts/models/Collection";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -157,7 +157,7 @@ export const layer = Layer.mergeAll(sessionRoute, loginRoute, logoutRoute);
 export const makeBearerActor = Effect.gen(function* () {
   const chats = yield* ChatService;
   const records = yield* CollectionRecordRepository;
-  const crypto = yield* Crypto.Crypto;
+  const digest = yield* Digest.Digest;
   const activeActor = yield* makeActiveActor;
   const agents = yield* AgentRepository;
   return Effect.fnUntraced(function* (authorization: string) {
@@ -169,9 +169,9 @@ export const makeBearerActor = Effect.gen(function* () {
         ? null
         : { id: agent.id, role: agent.role, chatId: execution.value.chatId };
     }
-    const tokenHash = yield* crypto
-      .digest("SHA-256", new TextEncoder().encode(token))
-      .pipe(Effect.map(Base64Url.encode), Effect.orDie);
+    const tokenHash = Base64Url.encode(
+      yield* digest.digest(Digest.sha256, new TextEncoder().encode(token)),
+    );
     const record = yield* records.get(ACCESS_TOKENS.collectionId, tokenHash);
     const actorId = record?.values[ACCESS_TOKENS.actorIdFieldId];
     return typeof actorId === "string" ? yield* activeActor(actorId) : null;

@@ -1,12 +1,13 @@
 import { useTranslation } from "~/i18n/locale";
 import type { ReactNode } from "react";
-import { useLocation } from "@tanstack/react-router";
+import { useLocation, useSearch } from "@tanstack/react-router";
 
 import { useOrganizationFavicon } from "../hooks/useOrganizationFavicon";
 import { cn } from "../lib/utils";
 import { useIsAdmin } from "../state/session";
 import { AppNavSidebar } from "./sidebar/AppNav";
 import { SettingsSidebarNav } from "./settings/SettingsSidebarNav";
+import { SupportButton } from "./SupportButton";
 import { SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { useTrackMainAppLocation } from "./sidebar/mainAppLocation";
 import { Sidebar, SidebarProvider, SidebarTrigger, useSidebar } from "./ui/sidebar";
@@ -41,6 +42,8 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const t = useTranslation();
   const pathname = useLocation({ select: (location) => location.pathname });
   const isAdmin = useIsAdmin();
+  // A step's chat takes the rails' place.
+  const isStepChat = useSearch({ strict: false, select: (search) => search.chat === true });
   useTrackMainAppLocation();
   useOrganizationFavicon();
   const showSettingsSidebar =
@@ -49,18 +52,21 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
 
   return (
     <SidebarProvider>
-      <Sidebar role="navigation" aria-label={showSettingsSidebar ? t("Settings") : t("Main")}>
-        {showSettingsSidebar ? (
-          <>
-            <SidebarChromeHeader />
-            <SettingsSidebarNav />
-          </>
-        ) : (
-          <AppNavSidebar />
-        )}
-      </Sidebar>
+      {isStepChat ? null : (
+        <Sidebar role="navigation" aria-label={showSettingsSidebar ? t("Settings") : t("Main")}>
+          {showSettingsSidebar ? (
+            <>
+              <SidebarChromeHeader />
+              <SettingsSidebarNav />
+            </>
+          ) : (
+            <AppNavSidebar />
+          )}
+        </Sidebar>
+      )}
       {children}
       <SidebarControl />
+      {isStepChat ? null : <SupportButton />}
     </SidebarProvider>
   );
 }

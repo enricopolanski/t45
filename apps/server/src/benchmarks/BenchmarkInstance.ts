@@ -1,4 +1,6 @@
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { HttpEffect, HttpRouter, HttpServerRequest } from "effect/http";
@@ -31,7 +33,8 @@ export const execute = <R, E>(
 ) =>
   Effect.gen(function* () {
     const job = yield* decode(input);
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
+    const digest = yield* Digest.Digest;
     const own: { handler?: Handler } = {};
     const services = yield* Layer.build(
       Layer.fresh(
@@ -58,7 +61,22 @@ export const execute = <R, E>(
     own.handler = HttpEffect.toWebHandlerWith<
       never,
       Scope.Scope | HttpServerRequest.HttpServerRequest
-    >(Context.empty())(Effect.provideService(app, Crypto.Crypto, crypto));
+    >(Context.empty())(
+      app.pipe(
+        Effect.provideService(SecureRandom.SecureRandom, random),
+        Effect.provideService(Digest.Digest, digest),
+      ),
+    );
     yield* register(own.handler);
     return yield* runAttempt(job).pipe(Effect.provideContext(services), Effect.flatMap(encode));
-  }).pipe(Effect.scoped, Effect.orDie);
+  }).pipe(
+    Effect.scoped,
+    // The attempt's agents reach its API through the relay: on Cloudflare nothing at the server's
+    // address routes to the attempt's instance.
+    Effect.provide(
+      ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ IS_SERVER_URL_REACHABLE: false }), {
+        asPrimary: true,
+      }),
+    ),
+    Effect.orDie,
+  );

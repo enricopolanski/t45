@@ -5,6 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type { Fragment } from "effect/sql/Statement";
+
+import * as ReadCache from "../persistence/ReadCache.ts";
+import { SUPPORT_BOARD } from "./SupportBoard.ts";
 
 const Row = Schema.Struct({
   ...Project.fields,
@@ -34,21 +38,24 @@ const MEMBER_COLUMNS = `project_id AS "projectId", step_id AS "stepId", user_id 
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const read = (where: string, params: ReadonlyArray<string>) =>
-    sql
-      .unsafe(`SELECT ${COLUMNS} FROM projects WHERE ${where}`, [...params])
-      .pipe(Effect.flatMap(decodeRows), Effect.orDie);
+  const byId = ReadCache.make<string, Project | null>(sql);
+  const memberSteps = ReadCache.make<string, ReadonlyArray<string>>(sql);
+  const read = (where: Fragment) =>
+    sql`SELECT ${sql.literal(COLUMNS)} FROM projects WHERE ${where}`.pipe(
+      Effect.flatMap(decodeRows),
+      Effect.orDie,
+    );
   const first = Effect.map(([project]: ReadonlyArray<Project>) => project ?? null);
 
   return {
-    list: read("1 = 1 ORDER BY name COLLATE NOCASE, id", []),
-    get: (id: string) => read("id = ?", [id]).pipe(first),
+    list: read(sql`1 = 1 ORDER BY LOWER(name), id`),
+    get: (id: string) => byId.get(id, read(sql`id = ${id}`).pipe(first)),
     getByIdOrSlug: (idOrSlug: string) =>
-      read("id = ? OR slug = ? ORDER BY id = ? DESC LIMIT 1", [idOrSlug, idOrSlug, idOrSlug]).pipe(
-        first,
-      ),
+      read(
+        sql`id = ${idOrSlug} OR slug = ${idOrSlug} ORDER BY (id = ${idOrSlug}) DESC LIMIT 1`,
+      ).pipe(first),
     listForWorkflow: (workflowId: string) =>
-      read("workflow_id = ? ORDER BY name COLLATE NOCASE, id", [workflowId]),
+      read(sql`workflow_id = ${workflowId} ORDER BY LOWER(name), id`),
     insert: (project: Project) =>
       Effect.gen(function* () {
         const row = yield* encodeRow(project);
@@ -58,7 +65,7 @@ const make = Effect.gen(function* () {
             VALUES (${row.id}, ${row.workflowId}, ${row.workflowVersionId}, ${row.name},
               ${row.adminUserIds}, ${row.defaultAssignees}, ${row.slug}, ${row.isArchived},
               ${row.stepHistoryAccess ?? "[]"}, ${row.automationTriggers ?? "[]"})`;
-      }).pipe(Effect.orDie),
+      }).pipe(byId.writing, Effect.orDie),
     update: (project: Project) =>
       Effect.gen(function* () {
         if (project.slug !== null) {
@@ -75,30 +82,59 @@ const make = Effect.gen(function* () {
               is_archived = ${row.isArchived}, step_history_access = ${row.stepHistoryAccess ?? "[]"},
               automation_triggers = ${row.automationTriggers ?? "[]"}
             WHERE id = ${row.id}`.pipe(Effect.orDie);
-      }),
+      }).pipe(byId.writing),
     members: {
       listForProject: (projectId: string) =>
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
             WHERE project_id = ${projectId} ORDER BY step_id, user_id`.pipe(Effect.orDie),
-      /** The definition ids of the workflow's steps `userId` is a member of in the project. */
-      stepIdsOf: (projectId: string, userId: string) =>
-        sql<{ readonly stepId: string }>`SELECT step_id AS "stepId" FROM step_members
-            WHERE project_id = ${projectId} AND user_id = ${userId}`.pipe(
-          Effect.map((rows) => rows.map((row) => row.stepId)),
+      /** Active users and agents assigned to `stepId` in `projectId`, filtered in one query. */
+      activeStepUserIds: (projectId: string, stepId: string) =>
+        sql<{ readonly userId: string }>`SELECT sm.user_id AS "userId"
+            FROM step_members sm
+            WHERE sm.project_id = ${projectId} AND sm.step_id = ${stepId}
+              AND (
+                EXISTS (SELECT 1 FROM users u WHERE u.id = sm.user_id AND u.state = 'active')
+                OR EXISTS (SELECT 1 FROM agents a WHERE a.id = sm.user_id AND a.status = 'active')
+              )
+            ORDER BY sm.user_id`.pipe(
+          Effect.map((rows) => rows.map((row) => row.userId)),
           Effect.orDie,
+        ),
+      /** The definition ids of the workflow's steps `userId` is a member of in the project. */
+      /** Everyone is a member of the support board's step, stored or not. */
+      stepIdsOf: (projectId: string, userId: string) =>
+        memberSteps.get(
+          `${projectId} ${userId}`,
+          sql<{ readonly stepId: string }>`SELECT step_id AS "stepId" FROM step_members
+            WHERE project_id = ${projectId} AND user_id = ${userId}`.pipe(
+            Effect.map((rows) => [
+              ...new Set([
+                ...rows.map((row) => row.stepId),
+                ...(projectId === SUPPORT_BOARD.projectId ? [SUPPORT_BOARD.stepId] : []),
+              ]),
+            ]),
+            Effect.orDie,
+          ),
         ),
       listForUser: (userId: string) =>
         sql<StepMember>`SELECT ${sql.literal(MEMBER_COLUMNS)} FROM step_members
-            WHERE user_id = ${userId}`.pipe(Effect.orDie),
+            WHERE user_id = ${userId}`.pipe(
+          Effect.map((rows) => [
+            ...rows.filter((row) => row.projectId !== SUPPORT_BOARD.projectId),
+            { projectId: SUPPORT_BOARD.projectId, stepId: SUPPORT_BOARD.stepId, userId },
+          ]),
+          Effect.orDie,
+        ),
       /** Adding someone who already is a member changes nothing. */
       add: (member: StepMember) =>
         sql`INSERT INTO step_members (project_id, step_id, user_id)
             VALUES (${member.projectId}, ${member.stepId}, ${member.userId})
-            ON CONFLICT DO NOTHING`.pipe(Effect.asVoid, Effect.orDie),
+            ON CONFLICT DO NOTHING`.pipe(Effect.asVoid, memberSteps.writing, Effect.orDie),
       remove: (member: StepMember) =>
         sql`DELETE FROM step_members WHERE project_id = ${member.projectId}
             AND step_id = ${member.stepId} AND user_id = ${member.userId}`.pipe(
           Effect.asVoid,
+          memberSteps.writing,
           Effect.orDie,
         ),
     },

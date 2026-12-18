@@ -13,11 +13,7 @@ import { avatarJson, setAvatar } from "./avatars.ts";
 
 const ID = "organization";
 
-const Row = Schema.Struct({
-  ...Organization.fields,
-  avatar: Schema.fromJsonString(Organization.fields.avatar),
-});
-const decodeOrganizations = Schema.decodeUnknownEffect(Schema.Array(Row));
+const decodeOrganizations = Schema.decodeUnknownEffect(Schema.Array(Organization));
 const encodeOrganization = Schema.encodeEffect(Organization);
 
 export class OrganizationRepository extends Context.Service<

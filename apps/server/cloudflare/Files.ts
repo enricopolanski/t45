@@ -1,4 +1,4 @@
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -33,7 +33,7 @@ export const blobs = (bucket: R2Bucket) =>
   Layer.effect(
     BlobStore.BlobStore,
     Effect.gen(function* () {
-      const random = yield* Crypto.Crypto;
+      const random = yield* SecureRandom.SecureRandom;
       const stagingPrefix = "staging/";
       const readSize = (key: string) =>
         Effect.promise(() => bucket.head(key)).pipe(Effect.map((object) => object?.size ?? null));
@@ -71,7 +71,7 @@ export const blobs = (bucket: R2Bucket) =>
         readSize,
         store: (body, sizeBytes) =>
           Effect.gen(function* () {
-            const staging = `${stagingPrefix}${yield* random.randomUUIDv4().pipe(Effect.orDie)}`;
+            const staging = `${stagingPrefix}${yield* random.uuidV4()}`;
             return yield* Effect.gen(function* () {
               const key = yield* stage(staging, body, sizeBytes);
               if ((yield* readSize(key)) !== null) return key;

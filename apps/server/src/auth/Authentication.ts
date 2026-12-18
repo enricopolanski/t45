@@ -2,7 +2,8 @@ import { StringId } from "@t45/contracts/models/primitives";
 import { AuthSessionId } from "@t45/contracts/auth/Authorization";
 import { Locale, Role, State } from "@t45/contracts/models/User";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -13,8 +14,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { createRemoteJWKSet, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
 
-import { AgentRepository } from "../agents/AgentRepository.ts";
 import * as ServerConfig from "../config.ts";
+import { AgentRepository } from "../agents/AgentRepository.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 
 export class SessionInvalidError extends Schema.TaggedError<SessionInvalidError>()(
@@ -158,10 +159,12 @@ export const makeActiveActor = Effect.gen(function* () {
   const users = yield* UserRepository;
   const agents = yield* AgentRepository;
   return Effect.fnUntraced(function* (id: string) {
-    const user = yield* users.get(id);
-    if (user !== null) return user.state === "active" ? { id, role: user.role } : null;
-    const agent = yield* agents.get(id);
-    return agent?.status === "active" ? { id, role: agent.role } : null;
+    const [user, agent] = yield* Effect.all([users.get(id), agents.get(id)], {
+      concurrency: "unbounded",
+    });
+    if (user?.state === "active") return { id, role: user.role, kind: "user" as const };
+    if (agent?.status === "active") return { id, role: agent.role, kind: "agent" as const };
+    return null;
   });
 });
 
@@ -180,12 +183,15 @@ const decodeRevoked = Schema.decodeUnknownEffect(
 );
 
 const makeSessions = Effect.gen(function* () {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const sql = yield* SqlClient.SqlClient;
   const revocations = yield* PubSub.unbounded<AuthSessionId>();
 
   const sha256 = (value: string) =>
-    crypto.digest("SHA-256", new TextEncoder().encode(value)).pipe(Effect.map(Base64Url.encode));
+    digest
+      .digest(Digest.sha256, new TextEncoder().encode(value))
+      .pipe(Effect.map(Base64Url.encode));
 
   const publishRevoked = Effect.fnUntraced(function* (rows: ReadonlyArray<unknown>) {
     const revoked = yield* decodeRevoked(rows);
@@ -199,8 +205,8 @@ const makeSessions = Effect.gen(function* () {
   });
 
   const issue = Effect.fnUntraced(function* (input: { readonly userId: string }) {
-    const token = Base64Url.encode(yield* crypto.randomBytes(32));
-    const sessionId = AuthSessionId.make(yield* crypto.randomUUIDv4());
+    const token = Base64Url.encode(yield* random.randomBytes(32));
+    const sessionId = AuthSessionId.make(yield* random.uuidV4());
     const expiresAt = DateTime.addDuration(yield* DateTime.now, SESSION_TTL);
     const tokenHash = yield* sha256(token);
     yield* sql`
@@ -283,6 +289,7 @@ export const make = Effect.gen(function* () {
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
+          yield* sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`;
           const now = yield* DateTime.now;
           const user = yield* getOrRegisterUser(identity, now);
 

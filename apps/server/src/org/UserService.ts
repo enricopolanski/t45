@@ -28,7 +28,9 @@ const make = Effect.gen(function* () {
   const users = yield* UserRepository;
 
   const transaction = <A, E>(effect: Effect.Effect<A, E>) =>
-    sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
+    sql
+      .withTransaction(Effect.andThen(sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`, effect))
+      .pipe(Effect.catchTags({ SqlError: Effect.die }));
 
   const refuse = (reason: Refused["reason"] | null) =>
     reason === null ? Effect.void : Effect.fail(new Refused({ reason }));
@@ -42,7 +44,7 @@ const make = Effect.gen(function* () {
     );
 
   const requireAnotherAdmin = Effect.fnUntraced(function* (user: User) {
-    yield* refuse(lastAdminRefusal(yield* users.list, yield* agents.list, user.id));
+    yield* refuse(lastAdminRefusal(yield* users.list, yield* agents.listSummaries, user.id));
   });
 
   /** Stores the user's next value, stamped with the time of the change. */

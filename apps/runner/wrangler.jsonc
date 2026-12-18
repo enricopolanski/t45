@@ -3,8 +3,10 @@
   "name": "t45-runner",
   "main": "cloudflare/worker.ts",
   "compatibility_date": "2026-11-19",
-  // Effect, OpenCode's client and the Sandbox SDK's Files use Node APIs.
-  "compatibility_flags": ["nodejs_compat"],
+  // Effect, OpenCode's client and the Sandbox SDK's Files use Node APIs. Agents fetch the server's
+  // Worker at SERVER_URL, which Cloudflare refuses between Workers of one zone without
+  // global_fetch_strictly_public.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Capability secrets, and each run's provider key, stay in the Worker; containers hold placeholders.
   "secrets": {
     "required": ["T45_RUNNER_TOKEN", "CAPABILITY_SECRET_BROWSERLESS_TOKEN"],

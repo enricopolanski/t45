@@ -1146,10 +1146,7 @@ it("requires confirmation for completion and comparison unless the review makes 
   });
   assert.isUndefined(getComparisonSources(mapping, inputs.slice(0, 1)));
   assert.isNull(getComparisonRefusal(field, inputs, comparison));
-  assert.match(
-    getComparisonRefusal(field, inputs, { ...comparison, assessments: [] }) ?? "",
-    /Assess every criterion/,
-  );
+  assert.isNull(getComparisonRefusal(field, inputs, { ...comparison, assessments: [] }));
   assert.isNull(
     getComparisonRefusal(field, inputs, {
       ...comparison,

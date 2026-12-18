@@ -11,7 +11,7 @@ import { type AttachmentUploadInput } from "@t45/contracts/resources/Attachments
 import { type ChatId, Refused } from "@t45/contracts/models/Chat";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -139,7 +139,7 @@ const decodeAttachment = Schema.decodeUnknownEffect(Attachment);
 const decodeAttachments = Schema.decodeUnknownEffect(Schema.Array(Attachment));
 
 const make = Effect.gen(function* () {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const sql = yield* SqlClient.SqlClient;
   const blobs = yield* BlobStore.BlobStore;
 
@@ -170,7 +170,7 @@ const make = Effect.gen(function* () {
         input.type === "file"
           ? attachmentFileExtension(input.name)
           : IMAGE_ATTACHMENT_EXTENSIONS[input.mimeType];
-      const id = `${yield* crypto.randomUUIDv4().pipe(Effect.orDie)}.${extension}`;
+      const id = `${yield* random.uuidV4()}.${extension}`;
       const blobKey = yield* blobs.store(body, input.sizeBytes).pipe(
         // The body's own failures are of any type, so the mismatch is told apart by its schema.
         Effect.catchIf(Schema.is(BlobStore.SizeMismatch), ({ received }) =>
@@ -219,9 +219,11 @@ const make = Effect.gen(function* () {
     upload,
 
     forIds: (ids) =>
-      select(inJsonList(sql, "id", ids)).pipe(
-        Effect.map((found) => ids.flatMap((id) => found.filter((file) => file.id === id))),
-      ),
+      ids.length === 0
+        ? Effect.succeed([])
+        : select(inJsonList(sql, "id", ids)).pipe(
+            Effect.map((found) => ids.flatMap((id) => found.filter((file) => file.id === id))),
+          ),
 
     forStep: (stepId) => select(sql`step_id = ${stepId} ORDER BY created_at, id`),
 
@@ -236,9 +238,9 @@ const make = Effect.gen(function* () {
         readonly stepId: string | null;
         readonly collectionId: string | null;
         readonly uploaderId: string;
-        readonly bound: number;
-        readonly held: number;
-        readonly workflowHeld: number;
+        readonly bound: boolean;
+        readonly held: boolean;
+        readonly workflowHeld: boolean;
       }>`SELECT id, size_bytes AS "sizeBytes", step_id AS "stepId",
           collection_id AS "collectionId", uploader_id AS "uploaderId",
           EXISTS (SELECT 1 FROM chat_attachments c
@@ -249,20 +251,19 @@ const make = Effect.gen(function* () {
       for (const file of files) {
         const row = rows.find((each) => each.id === file.id);
         if (row === undefined || row.sizeBytes !== file.sizeBytes) return yield* unavailable();
-        if (row.bound === 1) continue;
+        if (row.bound) continue;
         const usable =
           from === null
             ? row.stepId !== null
             : row.stepId === null &&
               row.collectionId === null &&
-              row.held === 0 &&
-              row.workflowHeld === 0 &&
+              !row.held &&
+              !row.workflowHeld &&
               row.uploaderId === from;
         if (!usable) return yield* unavailable();
       }
-      // The SELECT needs a WHERE before an upsert clause.
       yield* sql`INSERT INTO chat_attachments (chat_id, attachment_id)
-        SELECT ${chatId}, value FROM json_each(${jsonList(ids)}) WHERE true
+        SELECT ${chatId}, value FROM jsonb_array_elements_text(${jsonList(ids)}::jsonb) AS value
         ON CONFLICT DO NOTHING`.pipe(Effect.orDie);
     }),
 

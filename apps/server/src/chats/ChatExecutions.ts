@@ -2,6 +2,7 @@ import type { AttachmentId } from "@t45/contracts/models/Attachment";
 import type { Agent } from "@t45/contracts/models/Agent";
 import { type Chat, type ChatId, type Input, InputId, titleOf } from "@t45/contracts/models/Chat";
 import { InputMetadata } from "@t45/contracts/resources/Chats";
+import type { SessionMessage } from "@opencode/schema/session-message";
 import {
   REPORTING_CAPABILITY_ID,
   RUN_REPORTING_CAPABILITY_ID,
@@ -15,7 +16,7 @@ import {
   type ExecutionUpdate,
 } from "@t45/contracts/resources/Runner";
 import * as Cause from "effect/Cause";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -59,6 +60,31 @@ const messageOf = (chatId: ChatId, { inputId, payload }: Posted) => ({
   metadata: encodeInputMetadata({ t45: payload }),
 });
 
+const decodeInputMetadata = Schema.decodeUnknownOption(InputMetadata);
+
+/**
+ * The main conversation as text, oldest first: what the member wrote, as they wrote it, and what
+ * the agent answered.
+ */
+const conversationOf = (
+  transcript: ReadonlyArray<{ readonly sessionId: string; readonly message: SessionMessage.Info }>,
+  rootId: string,
+) =>
+  transcript.flatMap(({ sessionId, message }) => {
+    if (sessionId !== rootId) return [];
+    const text =
+      message.type === "user"
+        ? Option.match(decodeInputMetadata(message.metadata), {
+            onNone: () => message.text,
+            onSome: ({ t45 }) => t45.text,
+          })
+        : message.type === "assistant"
+          ? message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+          : "";
+    if (text.trim() === "") return [];
+    return [`${message.type === "user" ? "Member" : "You"}: ${text.trim()}`];
+  });
+
 /** The report of an execution the runner dropped, being unreachable or stopping: no fault of the run. */
 export const RUNNER_LOST_REPORT = "Failed: the runner stopped before the run finished.";
 
@@ -84,8 +110,9 @@ const RESULT_REMINDER =
 
 export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const serverUrl = yield* ServerConfig.serverUrl;
+  const isServerUrlReachable = yield* ServerConfig.isServerUrlReachable;
   const ownApi = yield* OwnApi;
   const restarts = yield* Restarts;
   const disks = yield* ChatDisks;
@@ -246,6 +273,14 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
           : yield* runKeyFor(agent);
       const origin = yield* repository.origins.get(chat.id);
       const inputs = yield* repository.executionInputs(chat.id);
+      const messages = inputs.map((input) => messageOf(chat.id, input));
+      const disk = yield* disks.read(chat.id);
+      // An empty disk: the runner keeps nothing between executions, so this one starts a new
+      // session whose first message carries the conversation so far.
+      const isFresh = disk !== null && disk.length === 0;
+      const earlier = isFresh
+        ? conversationOf(yield* repository.transcript(chat.id), rootSessionId(chat.id))
+        : [];
       const selected = [...(yield* capabilities.listForAgent(agent.id))];
       // A summarizer reports for the agent, so the agent gets no reporting of its own.
       const supplied = agent.hasSummarizer
@@ -262,7 +297,9 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
         stepId:
           origin?.kind === "automation" && origin.trigger.type === "step"
             ? origin.trigger.stepId
-            : "",
+            : origin?.kind === "conversation"
+              ? (origin.stepId ?? "")
+              : "",
         projectId: origin?.kind === "conversation" ? (origin.projectId ?? "") : "",
       };
       const request = {
@@ -287,6 +324,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
           ),
         },
         serverUrl,
+        isServerUrlReachable,
         context,
         toolToken: Redacted.make(token),
         providerKey: key.secret,
@@ -294,11 +332,18 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
         title: titleOf(chat),
         summarizerGoal: agent.hasSummarizer ? yield* summarizerGoalOf(chat, origin) : null,
         allowQuestions: origin?.kind === "conversation",
-        disk: yield* disks.read(chat.id),
+        disk: isFresh ? null : disk,
         files: yield* filesOf(
           inputs.flatMap((input) => input.payload.attachments.map((file) => file.id)),
         ),
-        messages: inputs.map((input) => messageOf(chat.id, input)),
+        messages: messages.map((message, index) =>
+          index === 0 && earlier.length > 0
+            ? {
+                ...message,
+                text: `The conversation so far, which this session doesn't have:\n\n${earlier.join("\n\n")}\n\n---\n\n${message.text}`,
+              }
+            : message,
+        ),
       } satisfies ExecutionRequest;
       return { request, keyName: key.name };
     });
@@ -405,10 +450,11 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
                 refusal.error !== undefined
               ) {
                 isKeyRefused = true;
+                const { status, message } = refusal.error;
                 yield* refuseKey(
                   collectionRecords,
                   keyName,
-                  `${refusal.error.status} ${refusal.error.message}`,
+                  status === undefined ? message : `${status} ${message}`,
                 );
               }
               if (saved.inputsTaken) yield* publish(chatId, "inputs");
@@ -466,7 +512,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
                 failure?._tag === "ExecutionFailed"
                   ? `Failed: ${failure.reason}`
                   : failure?._tag === "RpcClientError"
-                    ? RUNNER_LOST_REPORT
+                    ? `${RUNNER_LOST_REPORT} ${failure.message}`
                     : "Failed: the run stopped unexpectedly. The server log has the details.",
               at: yield* DateTime.now,
             });
@@ -560,7 +606,7 @@ export const make = Effect.fnUntraced(function* (executionModel?: ExecutionModel
   /** Starts the chat's owner unless it has one, which gets the input just posted. */
   const deliver = (chatId: ChatId, posted?: Posted): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const token = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+      const token = yield* random.uuidV4();
       if (!owners.has(chatId)) {
         const owner: Owner = { stop: Deferred.makeUnsafe<void>(), token };
         owners.set(chatId, owner);

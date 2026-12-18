@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates chromium fonts-liberation libnss3-tools poppler-utils tesseract-ocr tesseract-ocr-ita \
       tesseract-ocr-deu python3 python3-openpyxl \
     && rm -rf /var/lib/apt/lists/*
-RUN npm install -g @opencode/cli@2.1.4 @playwright/cli@0.1.24 && npm cache clean --force
+RUN npm install -g @opencode/cli@2.5.1 @playwright/cli@0.1.24 && npm cache clean --force
 COPY --from=sandbox-tools /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 # Playwright CLI otherwise looks for a newer release on every command.
 ENV NO_UPDATE_NOTIFIER=1

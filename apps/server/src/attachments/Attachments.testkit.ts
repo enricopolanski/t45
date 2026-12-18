@@ -1,4 +1,5 @@
 import * as UserRepository from "../org/UserRepository.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { WorkflowVersion } from "@t45/contracts/models/Workflow";
 import { generateId } from "@t45/contracts/models/primitives";
@@ -9,7 +10,7 @@ import * as Schema from "effect/Schema";
 
 import * as ChatRepository from "../chats/ChatRepository.ts";
 import * as ServerConfig from "../config.ts";
-import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Postgres from "../persistence/Postgres.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
 import * as WorkflowRepository from "../workflows/WorkflowRepository.ts";
 import * as ProjectRepository from "../workflows/ProjectRepository.ts";
@@ -24,10 +25,10 @@ export const layer = Layer.mergeAll(
   ProjectRepository.layer,
   TicketRepository.layer,
 ).pipe(
-  Layer.provideMerge(Sqlite.testLayer),
+  Layer.provideMerge(Postgres.testLayer),
   Layer.provideMerge(BlobStore.layer),
   Layer.provideMerge(ServerConfig.testLayer("t3-attachments-")),
-  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
 );
 
 const at = DateTime.makeUnsafe("2026-10-23T09:00:00.000Z");

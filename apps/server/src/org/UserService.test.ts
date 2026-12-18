@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { Refused, type User } from "@t45/contracts/models/User";
@@ -26,7 +27,7 @@ import {
 
 import { AdminOnly } from "../auth/Authorization.ts";
 import * as AuthHttp from "../auth/http.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as PostgresPersistence from "../persistence/Postgres.ts";
 import * as AgentRepository from "../agents/AgentRepository.ts";
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
 import * as UserRepository from "./UserRepository.ts";
@@ -199,7 +200,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("Sign-in", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("Sign-in", (it) => {
     const identity: ValidatedIdentity = {
       subject: "user_123",
       email: "user@example.test",
@@ -222,7 +223,7 @@ describe("UserService", () => {
         ),
         Layer.provideMerge(UserRepository.layer),
         Layer.provideMerge(AgentRepository.layer),
-        Layer.provideMerge(SqlitePersistence.testLayer),
+        Layer.provideMerge(PostgresPersistence.testLayer),
       );
 
     /** The identity as an earlier sign-in registered it, with `changes` made since. */
@@ -356,7 +357,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("Sessions", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("Sessions", (it) => {
     const insertUser = (id: string, state: "active" | "pending") =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -375,7 +376,7 @@ describe("UserService", () => {
       ),
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
-      Layer.provideMerge(SqlitePersistence.testLayer),
+      Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
     it.effect("authenticates a token with the user's current role and state", () =>
@@ -483,7 +484,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("Membership and profiles", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("Membership and profiles", (it) => {
     const createdAt = DateTime.makeUnsafe("2026-09-21T12:00:00.000Z");
     const adminId = "user_admin";
     const secondAdminId = "user_second_admin";
@@ -515,7 +516,7 @@ describe("UserService", () => {
         Layer.provide(identityTokenValidatorLayer),
         Layer.provideMerge(layerUsers),
         Layer.provideMerge(AgentRepository.layer),
-        Layer.provideMerge(SqlitePersistence.testLayer),
+        Layer.provideMerge(PostgresPersistence.testLayer),
       );
       return { layer };
     }
@@ -801,7 +802,7 @@ describe("UserService", () => {
   });
 
   describe("Repository", () => {
-    const layer = UserRepository.layer.pipe(Layer.provideMerge(SqlitePersistence.testLayer));
+    const layer = UserRepository.layer.pipe(Layer.provideMerge(PostgresPersistence.testLayer));
     const createdAt = DateTime.makeUnsafe("2026-09-21T12:00:00.000Z");
     const updatedAt = DateTime.makeUnsafe("2026-09-22T12:00:00.000Z");
 
@@ -894,7 +895,7 @@ describe("UserService", () => {
       Layer.provide(Layer.succeed(Authentication.IdentityTokenValidator, identityTokenValidator)),
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
-      Layer.provideMerge(SqlitePersistence.testLayer),
+      Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
     // The handler runs in its own runtime, outside it.effect's silenced console.
@@ -974,7 +975,7 @@ describe("UserService", () => {
           },
           ({ dispose }) => Effect.promise(dispose),
         );
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+      }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
 
     it.effect("exchanges an identity token for a browser session cookie", () =>
       withRoutes(async ({ signIn }) => {
@@ -1064,7 +1065,7 @@ describe("UserService", () => {
     );
   });
 
-  it.layer(NodeServices.layer)("User RPC", (it) => {
+  it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layer))("User RPC", (it) => {
     const layerSessions = Layer.effect(UserService, UserService.make).pipe(
       Layer.provide(
         Layer.succeed(Authentication.IdentityTokenValidator, {
@@ -1075,7 +1076,7 @@ describe("UserService", () => {
       Layer.provideMerge(UserRepository.layer),
       Layer.provideMerge(AgentRepository.layer),
       Layer.provideMerge(AutomationRepository.layer),
-      Layer.provideMerge(SqlitePersistence.testLayer),
+      Layer.provideMerge(PostgresPersistence.testLayer),
     );
 
     const insertUser = (id: string, role: "admin" | "member") =>

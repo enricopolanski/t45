@@ -5,7 +5,8 @@ import { Fragment, useState, type ReactNode } from "react";
 import { useTranslation } from "~/i18n/locale";
 import { ExternalUrl } from "../ExternalUrl";
 
-type Assessment = NonNullable<Proposal["comparison"]>["assessments"][number];
+type Comparison = NonNullable<Proposal["comparison"]>;
+type Assessment = Comparison["assessments"][number];
 type Source = NonNullable<StepView["comparisonSources"]>[string]["records"][number];
 
 /** Ignore display precision for a plain number with the same unit. */
@@ -68,12 +69,13 @@ type CriterionRow = ReturnType<typeof rankCriteria>[number];
 /** Each characteristic of the source with its assessment, differences first. */
 export const rankCriteria = (
   source: Source,
-  assessments: ReadonlyArray<Assessment>,
+  comparison: Pick<Comparison, "assessments" | "sourceUrl"> | undefined,
   currentValues: ReadonlyMap<string, string>,
 ) =>
   source.criteria
     .map((criterion) => {
-      const assessment = assessments.find((row) => row.criterionId === criterion.id);
+      const found = comparison?.assessments.find((row) => row.criterionId === criterion.id);
+      const assessment = found && { ...found, sourceUrl: found.sourceUrl ?? comparison?.sourceUrl };
       const currentValue = currentValues.get(criterion.id);
       const status: keyof typeof states = !assessment
         ? "unassessed"

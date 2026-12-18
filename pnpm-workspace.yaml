@@ -24,25 +24,24 @@ catalog:
   "@clerk/localizations": 4.17.1
   "@clerk/react": 6.16.1
   "@clerk/shared": 4.33.0
-  "@effect/atom-react": 4.0.6
-  "@effect/platform-node": 4.0.6
-  "@effect/platform-node-shared": 4.0.6
-  "@effect/sql-sqlite-do": 4.0.6
-  "@effect/sql-sqlite-node": 4.0.6
+  "@effect/atom-react": 4.1.0
+  "@effect/platform-node": 4.1.0
+  "@effect/platform-node-shared": 4.1.0
+  "@effect/sql-pg": 4.1.0
   "@effect/tsgo": 0.41.0
-  "@effect/vitest": 4.0.6
+  "@effect/vitest": 4.1.0
   "@legendapp/list": 3.3.5
-  "@opencode/client": 2.1.4
-  "@opencode/plugin": 2.1.4
-  "@opencode/protocol": 2.1.4
-  "@opencode/schema": 2.1.4
-  "@opencode/sdk": 2.1.4
+  "@opencode/client": 2.5.1
+  "@opencode/plugin": 2.5.1
+  "@opencode/protocol": 2.5.1
+  "@opencode/schema": 2.5.1
+  "@opencode/sdk": 2.5.1
   "@tailwindcss/node": 4.3.3
   "@tailwindcss/oxide": 4.3.3
   "@tailwindcss/vite": 4.3.3
   "@types/node": 24.12.4
   aws4fetch: 1.0.20
-  effect: 4.0.6
+  effect: 4.1.0
   esbuild: 0.28.2
   jose: 6.2.2
   lightningcss: 1.33.0
@@ -63,6 +62,19 @@ minimumReleaseAgeExclude:
   - cn@0.3.2
   - "react@19.3.0"
   - "react-dom@19.3.0"
+  - "@opencode/ai@2.5.1"
+  - "@opencode/client@2.5.1"
+  - "@opencode/codemode@2.5.1"
+  - "@opencode/core@2.5.1"
+  - "@opencode/plugin-browser@2.5.1"
+  - "@opencode/plugin@2.5.1"
+  - "@opencode/protocol@2.5.1"
+  - "@opencode/schema@2.5.1"
+  - "@opencode/sdk@2.5.1"
+  - "@opencode/server@2.5.1"
+  - "@opencode/simulation@2.5.1"
+  - "@opencode/util@2.5.1"
+  - psychoscript@0.16.0
 
 overrides:
   # Keep jsdom's optional peer consistent so Vite+ has one test-runner instance.
@@ -72,7 +84,7 @@ overrides:
   "@effect/atom-react": "catalog:"
   "@effect/platform-node": "catalog:"
   "@effect/platform-node-shared": "catalog:"
-  "@effect/sql-sqlite-node": "catalog:"
+  "@effect/sql-pg": "catalog:"
   "@effect/vitest": "catalog:"
   "@effect/vitest>vitest": "-"
   # Keep one copy of these native-binary packages. lightningcss ships 11 platform binaries per
@@ -104,7 +116,7 @@ packageExtensions:
       vite-plus: "catalog:"
 
 patchedDependencies:
-  "@effect/vitest@4.0.6": patches/@effect__vitest@4.0.6.patch
+  "@effect/vitest@4.1.0": patches/@effect__vitest@4.1.0.patch
   "@legendapp/list@3.3.5": patches/@legendapp__list@3.3.5.patch
 
 peerDependencyRules:

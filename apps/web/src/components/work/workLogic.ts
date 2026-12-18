@@ -109,6 +109,8 @@ export type StepAct = (run: () => Promise<unknown>, quiet?: boolean) => Promise<
 /** What a command did, as a step's history says it after the name of who ran it. */
 const HISTORY_LABELS: Record<string, Message> = {
   "workflows.startTicket": "started the item",
+  "workflows.fileSupportRequest": "asked for support",
+  "workflows.editStepScript": "changed a step script",
   "workflows.markStepDone": "marked the step done",
   "workflows.setStepAssignee": "changed the assignee",
   "workflows.blockStep": "blocked the step",
@@ -118,6 +120,7 @@ const HISTORY_LABELS: Record<string, Message> = {
   "workflows.setCalculatedItem": "entered record data",
   "workflows.excludeCalculatedItem": "changed which records are excluded",
   "workflows.setCandidateRemoved": "changed which candidates are compared",
+  "workflows.setCandidateNote": "changed a candidate's note",
   "workflows.setProposalFilters": "updated proposal filters",
   "workflows.reviewProposals": "reviewed proposals",
   "workflows.runStepAutomation": "ran an automation",

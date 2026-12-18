@@ -63,6 +63,7 @@ export const layer = Chats.middleware(Authorization).toLayer(
           yield* chatRepository.origins.saveResult(chatId, result);
         }),
       "chats.listTargets": () => Effect.flatMap(currentMember, chats.listTargets),
+      "chats.getStepChat": asMember(chats.getStepChat),
       "chats.watchList": () =>
         Stream.unwrap(Effect.map(currentMember, (member) => chats.subscribe(member))),
       "chats.watch": (input) =>

@@ -17,6 +17,13 @@ export const logRequests = Config.Boolean("LOG_REQUESTS").pipe(Config.withDefaul
 export const serverUrl = Config.String("SERVER_URL").pipe(
   Config.orElse(() => port.pipe(Config.map((port) => `http://host.microsandbox.internal:${port}`))),
 );
+/**
+ * Whether a Cloudflare runner reaches this server at `serverUrl`: its agents then call the server
+ * directly instead of relaying their requests over the execution's stream.
+ */
+export const isServerUrlReachable = Config.Boolean("IS_SERVER_URL_REACHABLE").pipe(
+  Config.withDefault(false),
+);
 export const toolInstance = Config.String("TOOL_INSTANCE").pipe(Config.withDefault(""));
 export const builtInsFile = Config.String("BUILT_INS_FILE").pipe(Config.option);
 
@@ -56,11 +63,18 @@ export const layer = ConfigProvider.layerAdd(
   ConfigProvider.fromUnknown({ BUILD_SHA: process.env.BUILD_SHA }),
 );
 
+export const DEFAULT_DATABASE_URL = "postgres://t45:t45@127.0.0.1:5432/t45";
+export const databaseUrl = Config.schema(
+  Schema.Redacted(Schema.NonEmptyString),
+  "DATABASE_URL",
+).pipe(Config.withDefault(Redacted.make(DEFAULT_DATABASE_URL)));
+export const databaseSchema = Config.schema(Schema.NonEmptyString, "DATABASE_SCHEMA").pipe(
+  Config.option,
+);
 const dataDir = Config.schema(Schema.NonEmptyString, "DATA_DIR");
 export const stateDir = dataDir.pipe(Config.map((dir) => NodePath.resolve(dir, "userdata")));
 /** Each development instance keeps a whole `DATA_DIR` in here. */
 export const instancesDir = dataDir.pipe(Config.map((dir) => NodePath.resolve(dir, "instances")));
-export const dbPath = stateDir.pipe(Config.map((dir) => NodePath.join(dir, "statev2.sqlite")));
 export const attachmentsDir = stateDir.pipe(Config.map((dir) => NodePath.join(dir, "attachments")));
 
 /**

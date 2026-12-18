@@ -5,10 +5,12 @@ import * as UserRepository from "../org/UserRepository.ts";
 import { AutomationId } from "@t45/contracts/models/Automation";
 import { LAST_RESORT_MODEL } from "@t45/contracts/models/Agent";
 import { API_KEYS } from "@t45/contracts/models/Collection";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { Session } from "@opencode/schema/session";
 import { agents as presets } from "@t45/capabilities/agents";
 import { stepOperations } from "@t45/capabilities/steps";
+import { stepScripts } from "@t45/capabilities/step-scripts";
 import { projectOperations } from "@t45/capabilities/projects";
 import { workflowDrafting } from "@t45/capabilities/workflows";
 import { webBrowser } from "@t45/capabilities/browser";
@@ -35,7 +37,7 @@ import * as CollectionRepository from "../collections/CollectionRepository.ts";
 import * as CollectionService from "../collections/CollectionService.ts";
 import * as ServerConfig from "../config.ts";
 import * as CommandLogRepository from "../persistence/CommandLogRepository.ts";
-import * as Sqlite from "../persistence/Sqlite.ts";
+import * as Postgres from "../persistence/Postgres.ts";
 import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
 import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
@@ -54,6 +56,7 @@ export const testChatId = (n: number) =>
 const seedPresets = Effect.gen(function* () {
   yield* (yield* CapabilityRepository.CapabilityRepository).saveAll([
     stepOperations,
+    stepScripts,
     projectOperations,
     workflowDrafting,
     webBrowser,
@@ -96,14 +99,14 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       CollectionRepository.layer,
       CollectionRecordRepository.layer,
     ).pipe(
-      Layer.provideMerge(Sqlite.testLayer),
+      Layer.provideMerge(Postgres.testLayer),
       Layer.provideMerge(ChatDisks.layerDirectory),
       Layer.provideMerge(BlobStore.layer),
       Layer.provideMerge(Restarts.layerNode),
       // The fake runner relays no requests, so its own API is never called.
       Layer.provideMerge(OwnApi.layerLoopback),
       Layer.provideMerge(ServerConfig.testLayer("t3-chats-")),
-      Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
       Layer.provideMerge(FetchHttpClient.layer),
     ),
   ),
@@ -189,7 +192,13 @@ export const seedChat = (chat: {
         : yield* (yield* TicketRepository.TicketRepository).getByStepId(chat.stepId);
     yield* origins.insert(
       chat.ownerUserId !== null
-        ? { kind: "conversation", chatId: chat.id, ownerUserId: chat.ownerUserId, projectId: null }
+        ? {
+            kind: "conversation",
+            chatId: chat.id,
+            ownerUserId: chat.ownerUserId,
+            projectId: null,
+            stepId: null,
+          }
         : {
             kind: "automation",
             chatId: chat.id,

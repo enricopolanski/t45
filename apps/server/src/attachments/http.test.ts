@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { type Attachment, type ChatAttachment } from "@t45/contracts/models/Attachment";
@@ -28,7 +29,11 @@ import * as Attachments from "./Attachments.testkit.ts";
 import * as AttachmentsHttp from "./http.ts";
 import { attachmentResponseHeaders, downloadContentDisposition } from "./http.ts";
 
-const layerFileResponse = Layer.mergeAll(NodeHttpPlatform.layer, NodeServices.layer);
+const layerFileResponse = Layer.mergeAll(
+  NodeHttpPlatform.layer,
+  NodeServices.layer,
+  NodeCrypto.layer,
+);
 
 const download = (mimeType: string) =>
   attachmentResponseHeaders({

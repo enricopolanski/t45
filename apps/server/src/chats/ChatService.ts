@@ -27,7 +27,7 @@ import {
 } from "@t45/contracts/resources/Chats";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -146,7 +146,7 @@ const readBytes = (message: ChatMessage) =>
 
 const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel) {
   const sql = yield* SqlClient.SqlClient;
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
   const repository = yield* ChatRepository.ChatRepository;
@@ -201,7 +201,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
       if (start.origin.kind === "conversation") {
         if (start.origin.projectId !== null) {
           yield* projectAccess.load(start.origin.ownerUserId, start.origin.projectId);
-          if (!(yield* requiresProject(agent))) return yield* refuse("agent_unavailable");
+          // A step's conversation takes the agents working the step; the project's takes those
+          // with project tools.
+          if (start.origin.stepId === null && !(yield* requiresProject(agent)))
+            return yield* refuse("agent_unavailable");
         } else if (yield* requiresProject(agent)) return yield* refuse("agent_unavailable");
       }
       yield* repository.insert({ id: post.chatId, ...start, at });
@@ -485,10 +488,10 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         readonly uploader?: string | null;
       },
     ) {
-      const chatId = ChatId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie));
+      const chatId = ChatId.make(yield* random.uuidV4());
       yield* post({
         chatId,
-        inputId: InputId.make(yield* crypto.randomUUIDv4().pipe(Effect.orDie)),
+        inputId: InputId.make(yield* random.uuidV4()),
         from: uploader,
         input,
         start: { agentId, title, origin: { kind: "automation", chatId, trigger } },
@@ -507,16 +510,34 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
     }),
     listTargets: (member: Member) =>
       Effect.gen(function* () {
-        const available = (yield* agents.list).filter(
+        const [allAgents, memberProjects] = yield* Effect.all(
+          [agents.listSummaries, projectAccess.list(member.userId)],
+          { concurrency: "unbounded" },
+        );
+        const available = allAgents.filter(
           (agent) => canChatWithMembers(agent) && canUse(agent, member.userId),
         );
-        const scoped = yield* Effect.forEach(available, (agent) =>
-          requiresProject(agent).pipe(
-            Effect.map((requiresProject) => ({ agent, requiresProject })),
-          ),
+        const contextsByAgent = yield* capabilities.listRequiredContextsForAgents(
+          available.map((agent) => agent.id),
         );
+        const scoped = available.map((agent) => {
+          const selected = contextsByAgent.get(agent.id) ?? [];
+          return {
+            agent,
+            requiresProject: selected.some((requiredContext) =>
+              requiredContext.includes("projectId"),
+            ),
+            selected,
+          };
+        });
+        // An agent whose every tool works a step is chatted with on its steps only.
         const plain = scoped
-          .filter((entry) => !entry.requiresProject)
+          .filter(
+            (entry) =>
+              !entry.requiresProject &&
+              (entry.selected.length === 0 ||
+                !entry.selected.every((requiredContext) => requiredContext.includes("stepId"))),
+          )
           .map(({ agent }) => ({
             agentId: agent.id,
             name: agent.name,
@@ -526,7 +547,7 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
           .filter((entry) => entry.requiresProject)
           .map((entry) => entry.agent);
         if (assistants.length === 0) return plain;
-        const bound = (yield* projectAccess.list(member.userId)).flatMap((project) =>
+        const bound = memberProjects.flatMap((project) =>
           assistants.map((agent) => ({
             agentId: agent.id,
             name: assistants.length === 1 ? project.name : `${project.name} · ${agent.name}`,
@@ -653,6 +674,28 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         return yield* readMessage(sessionId, row, { whole: true });
       }),
 
+    getStepChat: Effect.fnUntraced(function* (input: Payload<"chats.getStepChat">, member: Member) {
+      const [viewerAccess, allAgents, chats] = yield* Effect.all(
+        [
+          projectAccess.stepViewerAccess(member.userId, input.stepId),
+          agents.listSummaries,
+          origins.listOnStep(member.userId, input.stepId),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (viewerAccess === null) return yield* notFound();
+      const assistants = allAgents.filter(
+        (agent) =>
+          canChatWithMembers(agent) &&
+          canUse(agent, member.userId) &&
+          viewerAccess.canActiveAgentSee(agent.id),
+      );
+      return {
+        assistants: assistants.map((agent) => ({ agentId: agent.id, name: agent.name })),
+        chats,
+      };
+    }),
+
     send: Effect.fnUntraced(function* (input: Payload<"chats.send">, member: Member) {
       const origin = yield* origins.get(input.chatId);
       if (origin !== null) {
@@ -662,10 +705,29 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
         if (
           (input.agentId !== undefined && existing.agentId !== input.agentId) ||
           (input.projectId !== undefined &&
-            (origin.kind !== "conversation" || origin.projectId !== input.projectId))
+            (origin.kind !== "conversation" || origin.projectId !== input.projectId)) ||
+          (input.step !== undefined &&
+            (origin.kind !== "conversation" || origin.stepId !== input.step.stepId))
         )
           return yield* refuse("id_taken");
       }
+      // Both the member and the agent see the step a conversation is held on.
+      const stepProjectId =
+        origin === null && input.step !== undefined && input.agentId !== undefined
+          ? yield* projectAccess.projectOfStep(
+              member.userId,
+              input.step.ticketId,
+              input.step.stepId,
+            )
+          : null;
+      if (
+        input.step !== undefined &&
+        origin === null &&
+        (stepProjectId === null ||
+          input.agentId === undefined ||
+          !(yield* projectAccess.seesStep(input.agentId, input.step.ticketId, input.step.stepId)))
+      )
+        return yield* refuse("agent_unavailable");
       const payload = {
         text: input.text,
         attachments: input.attachments,
@@ -684,7 +746,8 @@ const make = Effect.fnUntraced(function* (model?: ChatExecutions.ExecutionModel)
                   kind: "conversation" as const,
                   chatId: input.chatId,
                   ownerUserId: member.userId,
-                  projectId: input.projectId ?? null,
+                  projectId: stepProjectId ?? input.projectId ?? null,
+                  stepId: stepProjectId === null ? null : (input.step?.stepId ?? null),
                 },
               },
             }

@@ -1,4 +1,4 @@
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -9,7 +9,7 @@ import { ChatDisks } from "../chats/ChatDisks.ts";
 const blobs = Layer.effect(
   BlobStore,
   Effect.gen(function* () {
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     const bytes = new Map<string, Uint8Array>();
     return BlobStore.of({
       readSize: (key) => Effect.sync(() => bytes.get(key)?.byteLength ?? null),
@@ -32,7 +32,7 @@ const blobs = Layer.effect(
             ),
           );
           if (received !== sizeBytes) return yield* new SizeMismatch({ received });
-          const key = yield* crypto.randomUUIDv4().pipe(Effect.orDie);
+          const key = yield* random.uuidV4();
           bytes.set(key, file);
           return key;
         }),

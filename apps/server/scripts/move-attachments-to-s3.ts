@@ -18,7 +18,6 @@ import * as NodePath from "node:path";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -29,6 +28,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BlobStore from "../src/attachments/BlobStore.ts";
 import * as ServerConfig from "../src/config.ts";
+import * as PostgresPersistence from "../src/persistence/Postgres.ts";
 
 const BATCH_SIZE = 500;
 const CONCURRENCY = 32;
@@ -38,7 +38,7 @@ const formatGigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(2)} GB`;
 const countUnmoved = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const [unmoved] = yield* sql<{ readonly count: number; readonly bytes: number | null }>`
-    SELECT count(*) AS count, sum(size_bytes) AS bytes FROM attachments WHERE blob_key = id`;
+    SELECT COUNT(*)::int AS count, SUM(size_bytes)::double precision AS bytes FROM attachments WHERE blob_key = id`;
   return { count: unmoved?.count ?? 0, bytes: unmoved?.bytes ?? 0 };
 });
 
@@ -126,14 +126,8 @@ const program = Effect.gen(function* () {
   yield* moveAll.pipe(Effect.provide(BlobStore.layerS3(bucket.value)));
 });
 
-const layerDatabase = Layer.unwrap(
-  Effect.gen(function* () {
-    return SqliteClient.layer({ filename: yield* ServerConfig.dbPath });
-  }),
-);
-
 program.pipe(
-  Effect.provide(Layer.merge(layerDatabase, NodeServices.layer)),
+  Effect.provide(Layer.merge(PostgresPersistence.layer, NodeServices.layer)),
   Effect.orDie,
   NodeRuntime.runMain,
 );

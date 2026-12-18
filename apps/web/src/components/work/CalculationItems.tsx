@@ -75,16 +75,18 @@ const listEntryResults = (
               metrics.map(([id]) => {
                 const metric = row.metrics.find((candidate) => candidate.id === id);
                 if (metric === undefined) return { text: "" };
-                const { editor, editorPer = 1 } = metric;
+                const { editor, editorPer = 1, review } = metric;
                 const field = row.form.editors.find((candidate) => candidate.id === editor);
                 const decimals = field?.type === "number" ? (field.decimals ?? 10) : 10;
                 return editor === undefined
                   ? {
                       text: formatMetric(metric, locale),
                       isBelowTarget: metric.isBelowTarget === true,
+                      review,
                     }
                   : {
                       text: formatMetric(metric, locale),
+                      review,
                       typed: {
                         value: metric.value === null ? "" : metric.value.toFixed(metric.decimals),
                         onSave: (typed: string) =>

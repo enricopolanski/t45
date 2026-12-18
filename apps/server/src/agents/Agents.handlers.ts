@@ -11,15 +11,14 @@ import {
 import type { ProviderId } from "@t45/contracts/models/Provider";
 import { lastAdminRefusal } from "@t45/contracts/models/User";
 import { NotFound } from "@t45/contracts/resources/errors";
-import { Agents, AgentSummary } from "@t45/contracts/resources/Agents";
+import { Agents } from "@t45/contracts/resources/Agents";
 import { AccessDenied, Authorization, CurrentActor } from "@t45/contracts/auth/Authorization";
 import * as Cache from "effect/Cache";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Struct from "effect/Struct";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
@@ -116,7 +115,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
     const workflows = yield* WorkflowRepository;
     const commandLog = yield* CommandLogRepository;
     const httpClient = yield* HttpClient.HttpClient;
-    const crypto = yield* Crypto.Crypto;
+    const random = yield* SecureRandom.SecureRandom;
     const currentMember = Effect.map(CurrentActor, ({ id, role }) => ({ userId: id, role }));
 
     /** An agent the member doesn't manage is as good as missing. */
@@ -261,9 +260,9 @@ export const layer = Agents.middleware(Authorization).toLayer(
       "agents.list": () =>
         Effect.gen(function* () {
           const member = yield* currentMember;
-          return (yield* agents.list)
-            .filter((agent) => canUse(agent, member.userId) || canManage(agent, member))
-            .map((agent) => Struct.pick(agent, Struct.keys(AgentSummary.fields)));
+          return (yield* agents.listSummaries).filter(
+            (agent) => canUse(agent, member.userId) || canManage(agent, member),
+          );
         }),
       "agents.listModels": () =>
         models.pipe(
@@ -287,7 +286,11 @@ export const layer = Agents.middleware(Authorization).toLayer(
                 if ((yield* workflows.listAttaching(automation.id)).length > 0)
                   return yield* new Refused({ reason: "attached_to_workflow" });
               }
-              const refusal = lastAdminRefusal(yield* users.list, yield* agents.list, current.id);
+              const refusal = lastAdminRefusal(
+                yield* users.list,
+                yield* agents.listSummaries,
+                current.id,
+              );
               if (refusal !== null) return yield* new Refused({ reason: refusal });
               return { ...current, status: "archived" as const, updatedAt: yield* DateTime.now };
             }),
@@ -301,7 +304,7 @@ export const layer = Agents.middleware(Authorization).toLayer(
           yield* requireCapabilities(draft.capabilities);
           const now = yield* DateTime.now;
           return yield* save({
-            id: yield* crypto.randomUUIDv4().pipe(Effect.orDie),
+            id: yield* random.uuidV4(),
             hasSummarizer: false,
             isContainerless: false,
             fallbackModel: null,
@@ -364,7 +367,11 @@ export const layer = Agents.middleware(Authorization).toLayer(
             agentId,
             Effect.fnUntraced(function* (current) {
               if (current.role === role) return current;
-              const refusal = lastAdminRefusal(yield* users.list, yield* agents.list, current.id);
+              const refusal = lastAdminRefusal(
+                yield* users.list,
+                yield* agents.listSummaries,
+                current.id,
+              );
               if (refusal !== null) return yield* new Refused({ reason: refusal });
               return { ...current, role, updatedAt: yield* DateTime.now };
             }),

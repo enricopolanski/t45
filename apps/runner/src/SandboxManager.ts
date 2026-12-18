@@ -5,7 +5,7 @@ import { generateId } from "@t45/contracts/models/primitives";
 import { ExecutionFailed, type ExecutionRequest } from "@t45/contracts/resources/Runner";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
@@ -218,7 +218,7 @@ const start = Effect.fn("SandboxManager.start")(function* (
       yield* Config.schema(Schema.Redacted(Schema.NonEmptyString), `CAPABILITY_SECRET_${name}`),
     );
   }
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -280,9 +280,7 @@ const start = Effect.fn("SandboxManager.start")(function* (
       ),
   );
   yield* writeAgentSetup(vm, agent);
-  const password = Redacted.make(
-    Base64Url.encode(yield* crypto.randomBytes(24).pipe(Effect.orDie)),
-  );
+  const password = Redacted.make(Base64Url.encode(yield* random.randomBytes(24)));
   yield* sdk("serve", () =>
     vm.execDetachedWith("sh", (exec) =>
       exec

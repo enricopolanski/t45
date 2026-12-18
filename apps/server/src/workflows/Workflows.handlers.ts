@@ -54,6 +54,8 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         Effect.flatMap(caller, (actor) => workflows.getTicket(actor, input)),
       "workflows.startTicket": (input) =>
         Effect.flatMap(caller, (actor) => workflows.startTicket(actor, input)),
+      "workflows.fileSupportRequest": (input) =>
+        asViewer((id) => workflows.fileSupportRequest(id, input)),
       "workflows.cancelTicket": (input) => asViewer((id) => workflows.cancelTicket(id, input)),
       "workflows.getStep": ({ stepId }) =>
         Effect.flatMap(caller, (actor) => workflows.readStep(actor, stepId)),
@@ -67,16 +69,27 @@ export const layer = Workflows.middleware(Authorization).toLayer(
         asActor((id) => workflows.excludeCalculatedItem(id, input)),
       "workflows.setCandidateRemoved": (input) =>
         asActor((id) => workflows.setCandidateRemoved(id, input)),
+      "workflows.setCandidateNote": (input) =>
+        asActor((id) => workflows.setCandidateNote(id, input)),
       "workflows.approveCalculatedStep": (input) =>
         asActor((id) => workflows.approveCalculatedStep(id, input)),
       "workflows.setRecordAssociation": (input) =>
         asActor((id) => workflows.setRecordAssociation(id, input)),
       "workflows.removeAssociatedRecord": (input) =>
         asActor((id) => workflows.removeAssociatedRecord(id, input)),
+      "workflows.getStepScripts": ({ stepId }) =>
+        Effect.flatMap(caller, (actor) => workflows.getStepScripts(actor, stepId)),
+      "workflows.editStepScript": (input) =>
+        Effect.flatMap(caller, (actor) => workflows.editStepScript(actor, input)),
       "workflows.getStepFields": (input) =>
         Effect.flatMap(caller, (actor) => workflows.readStepFields(actor, input)),
-      "workflows.watchStep": ({ stepId }) =>
-        Stream.unwrap(asViewer((id) => Effect.succeed(workflows.watchStep(id, stepId)))),
+      "workflows.watchStep": ({ stepId, shouldSummarizeRecords }) =>
+        Stream.unwrap(
+          asViewer((id) =>
+            Effect.succeed(workflows.watchStep(id, stepId, shouldSummarizeRecords === true)),
+          ),
+        ),
+      "workflows.getStepRecord": (input) => asViewer((id) => workflows.getStepRecord(id, input)),
       "workflows.setStepField": (input) =>
         Effect.flatMap(caller, (actor) => workflows.setStepField(actor, input)),
       "workflows.proposeStepField": (input) =>

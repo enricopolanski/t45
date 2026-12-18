@@ -18,14 +18,16 @@
   "base_dir": "dist/opencode",
   "rules": [{ "type": "ESModule", "globs": ["**/*.js"] }],
   "compatibility_date": "2026-11-19",
-  // Effect and OpenCode use Node APIs.
-  "compatibility_flags": ["nodejs_compat"],
+  // Effect and OpenCode use Node APIs. Its tools fetch the server's Worker at SERVER_URL, which
+  // Cloudflare refuses between Workers of one zone without global_fetch_strictly_public.
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // No route of its own: only the runner's binding reaches it.
   "workers_dev": false,
   "durable_objects": {
     "bindings": [
       { "name": "OPENCODE", "class_name": "OpenCodeHost" },
-      // Its tools reach T45 through the runner's execution, as a container's do.
+      // Its tools reach T45 through the runner's execution, as a container's do, unless the server
+      // is reachable at its address.
       { "name": "EXECUTION", "class_name": "Execution", "script_name": "t45-runner" },
     ],
   },

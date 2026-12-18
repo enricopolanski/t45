@@ -10,6 +10,7 @@ import { build } from "vite-plus/pack";
 import { workflowDrafting } from "../src/workflows.ts";
 import { stepOperations } from "../src/steps.ts";
 import { stepCompletion } from "../src/step-completion.ts";
+import { stepScripts } from "../src/step-scripts.ts";
 import { projectOperations } from "../src/projects.ts";
 import { agents } from "../src/agents.ts";
 import { webBrowser } from "../src/browser.ts";
@@ -29,6 +30,7 @@ const programs = [
   { name: "workflow-tools", definition: workflowDrafting },
   { name: "step-tools", definition: stepOperations },
   { name: "step-completion-tools", definition: stepCompletion },
+  { name: "step-script-tools", definition: stepScripts },
   {
     name: "extraction-tools",
     definition: documentExtraction,

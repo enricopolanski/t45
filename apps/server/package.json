@@ -11,8 +11,7 @@
   "dependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/platform-node-shared": "catalog:",
-    "@effect/sql-sqlite-do": "catalog:",
-    "@effect/sql-sqlite-node": "catalog:",
+    "@effect/sql-pg": "catalog:",
     "@opencode/schema": "catalog:",
     "aws4fetch": "catalog:",
     "effect": "catalog:",

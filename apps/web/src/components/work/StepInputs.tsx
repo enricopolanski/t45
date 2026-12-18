@@ -37,6 +37,7 @@ import {
   sortEntries,
   shownValue,
 } from "./StepFields";
+import { useWholeRecord } from "./StepRecords";
 
 // Read-only: no text cursor or caret, so nothing suggests typing; the value still selects and copies.
 const readOnlyCursor = "cursor-default caret-transparent";
@@ -486,7 +487,8 @@ function LinkedRecords({
   const t = useTranslation();
   const [openedKey, setOpenedKey] = useState<string | null>(null);
   const popupRef = useRef<HTMLDivElement>(null);
-  const opened = field.records.find((record) => record.key === openedKey);
+  const summary = field.records.find((record) => record.key === openedKey);
+  const opened = useWholeRecord(summary).record ?? summary;
   const collection = field.collection;
   const details =
     opened === undefined || collection === null

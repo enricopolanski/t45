@@ -43,6 +43,11 @@ export const ExecutionRequest = Schema.Struct({
     skills: Schema.Array(SkillSetup),
   }),
   serverUrl: Schema.String,
+  /**
+   * Whether the runner reaches the server at `serverUrl`, so the agent's requests to T45 go there
+   * directly instead of back over the execution's stream. Absent from an older server.
+   */
+  isServerUrlReachable: Schema.optionalKey(Schema.Boolean),
   /** Trusted execution bindings used by declarations. */
   context: Schema.Record(Schema.String, Schema.String),
   /** Acts for the execution's member on the server; the VM only ever holds a placeholder. */
