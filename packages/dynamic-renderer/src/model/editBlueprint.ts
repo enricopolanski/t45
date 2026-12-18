@@ -1,3 +1,5 @@
+import type { Step } from "@t45/execution-engine/core";
+
 import {
   type Blueprint,
   type BlueprintMessage,
@@ -38,17 +40,17 @@ export function makeBlueprint(name: string): Blueprint {
     name,
     rootName: `${name}State`,
     states: [
-      { id: idle, name: "Idle", parent: null, fields: [], isFinal: false },
-      { id: done, name: "Done", parent: null, fields: [], isFinal: true },
+      { id: idle, name: "FirstStep", parent: null, fields: [] },
+      { id: done, name: "Finished", parent: null, fields: [] },
     ],
     initial: idle,
-    messages: [{ name: "FINISH", payload: [] }],
+    messages: [{ name: "SOMETHING_HAPPENS", payload: [] }],
     programs: [],
     transitions: [
       {
         id: makeId(),
         from: idle,
-        on: { type: "message", message: "FINISH" },
+        on: { type: "message", message: "SOMETHING_HAPPENS" },
         branches: [{ to: done, values: {} }],
       },
     ],
@@ -61,12 +63,16 @@ export function resolveEntry(blueprint: Blueprint, id: string): string {
   return initial === undefined ? id : resolveEntry(blueprint, initial);
 }
 
-/** Drops what an edit left pointing at nothing, and gives compound states a start. */
+/**
+ * Drops what an edit left pointing at nothing, and gives compound states a start. An actor is never
+ * in a compound state itself, so a wire into one leads to its start.
+ */
 function tidyReferences(blueprint: Blueprint): Blueprint {
   const ids = new Set(blueprint.states.map(({ id }) => id));
-  const states = blueprint.states.map(({ initial, ...state }): BlueprintState => {
+  const states = blueprint.states.map(({ initial, isParallel, ...state }): BlueprintState => {
     const children = getChildren(blueprint, state.id);
     if (children.length === 0) return state;
+    if (isParallel) return { ...state, isParallel };
     return {
       ...state,
       initial:
@@ -75,6 +81,7 @@ function tidyReferences(blueprint: Blueprint): Blueprint {
           : children[0]!.id,
     };
   });
+  const enter = (id: string) => resolveEntry({ ...blueprint, states }, id);
   const messages = new Set(blueprint.messages.map(({ name }) => name));
   const programs = blueprint.programs.map((program) => ({
     ...program,
@@ -82,13 +89,21 @@ function tidyReferences(blueprint: Blueprint): Blueprint {
     emits: program.emits.filter((name) => messages.has(name)),
   }));
   const connected = blueprint.transitions
-    .filter(({ from, on }) => ids.has(from) && (on.type !== "message" || messages.has(on.message)))
+    .filter(
+      ({ from, all = [from], on }) =>
+        ids.has(from) &&
+        all.some((id) => ids.has(id)) &&
+        (on.type !== "message" || messages.has(on.message)),
+    )
     .map((transition): BlueprintTransition => ({
       ...transition,
+      // A join waits for the states that are left.
+      ...(transition.all && { all: transition.all.filter((id) => ids.has(id)) }),
       branches: transition.branches
         .filter(({ to }) => ids.has(to))
         .map(({ starts, ...branch }) => ({
           ...branch,
+          to: enter(branch.to),
           ...(starts !== undefined && programs.some(({ name }) => name === starts) && { starts }),
         })),
     }))
@@ -100,17 +115,12 @@ function tidyReferences(blueprint: Blueprint): Blueprint {
     programs,
     transitions: connected,
   };
-  const canLeave = ({ from, on }: BlueprintTransition) => {
-    if (on.type === "message") return true;
-    if (on.type === "completion") {
-      const child = states.find(({ id }) => id === on.child);
-      return child?.parent === from && child.isFinal;
-    }
-    const program = getProgramsOf(next, from).find(({ name }) => name === on.program);
-    return on.type === "failure"
-      ? program?.canFail === true
-      : program?.outcomes.some(({ name }) => name === on.outcome) === true;
-  };
+  // A parallel state also hears how the programs inside it stop.
+  const canLeave = ({ from, on }: BlueprintTransition) =>
+    on.type === "message" ||
+    [from, ...getDescendants(next, from)].some((id) =>
+      getProgramsOf(next, id).some(({ name }) => name === on.program),
+    );
   return { ...next, transitions: connected.filter(canLeave) };
 }
 
@@ -125,18 +135,20 @@ function moveWiresInside(blueprint: Blueprint, parent: string | null | undefined
   }));
 }
 
-export function addState(blueprint: Blueprint, parent: string | null) {
+/** A new state stands right after another one, or last. */
+export function addState(blueprint: Blueprint, parent: string | null, after?: string) {
   const id = makeId();
   const name = makeUnique(
-    "NewState",
+    "NewStep",
     blueprint.states.map(({ name }) => name),
   );
-  const state = { id, name, parent, fields: [], isFinal: false };
+  const state = { id, name, parent, fields: [] };
+  const index = after === undefined ? -1 : blueprint.states.findIndex(({ id }) => id === after);
   return {
     id,
     blueprint: tidyReferences({
       ...blueprint,
-      states: [...blueprint.states, state],
+      states: blueprint.states.toSpliced(index < 0 ? blueprint.states.length : index + 1, 0, state),
       transitions: moveWiresInside(blueprint, parent, id),
     }),
   };
@@ -145,7 +157,7 @@ export function addState(blueprint: Blueprint, parent: string | null) {
 export function updateState(
   blueprint: Blueprint,
   id: string,
-  patch: Partial<Pick<BlueprintState, "name" | "fields" | "isFinal" | "parent">>,
+  patch: Partial<Pick<BlueprintState, "name" | "fields" | "parent" | "isParallel">>,
 ) {
   const current = findState(blueprint, id);
   const moved = { ...current, ...patch };
@@ -160,46 +172,42 @@ export function updateState(
           moved,
           ...others.filter(({ id }) => descendants.has(id)),
         ];
-  const { name = current.name } = patch;
-  // An outcome named like the state is that state, so it keeps its name.
-  const rename = (outcome: string) => (outcome === current.name ? name : outcome);
   const fieldNames = matchNames(current.fields, patch.fields);
   return tidyReferences({
     ...blueprint,
     states,
-    programs: blueprint.programs.map((program) => ({
-      ...program,
-      outcomes: program.outcomes.map((outcome) => ({ ...outcome, name: rename(outcome.name) })),
-    })),
     transitions: moveWiresInside(blueprint, patch.parent, resolveEntry(blueprint, id)).map(
       (transition) => ({
         ...transition,
-        on:
-          transition.on.type === "outcome"
-            ? { ...transition.on, outcome: rename(transition.on.outcome) }
-            : transition.on,
         branches: transition.branches.map((branch) =>
-          renameFields(branch, fieldNames, transition.from === id, branch.to === id),
+          renameFields(
+            branch,
+            fieldNames,
+            transition.from === id ? "state" : undefined,
+            branch.to === id,
+          ),
         ),
       }),
     ),
   });
 }
 
-/** Keeps a branch's expressions working when fields of the states at its ends are renamed. */
+/** Keeps a branch's expressions working when fields they read, or set in its target, are renamed. */
 function renameFields(
   branch: Branch,
   names: ReadonlyMap<string, string>,
-  isFrom: boolean,
+  source: "state" | "payload" | undefined,
   isTo: boolean,
 ): Branch {
   const read = (expression: string) =>
-    isFrom
-      ? expression.replaceAll(/\bstate\.([\w$]+)/g, (_, name) => `state.${names.get(name) ?? name}`)
+    source
+      ? expression.replaceAll(
+          new RegExp(`\\b${source}\\.([\\w$]+)`, "g"),
+          (_, name) => `${source}.${names.get(name) ?? name}`,
+        )
       : expression;
   return {
     ...branch,
-    ...(branch.when !== undefined && { when: read(branch.when) }),
     values: Object.fromEntries(
       Object.entries(branch.values).map(([name, expression]) => [
         isTo ? (names.get(name) ?? name) : name,
@@ -209,7 +217,7 @@ function renameFields(
   };
 }
 
-export function getDescendants(blueprint: Blueprint, id: string): ReadonlySet<string> {
+function getDescendants(blueprint: Blueprint, id: string): ReadonlySet<string> {
   return new Set(
     getChildren(blueprint, id).flatMap((child) => [
       child.id,
@@ -226,29 +234,17 @@ export function removeState(blueprint: Blueprint, id: string) {
   });
 }
 
-/** Makes the actor, or the compound state around it, start in this state. */
-export function setInitial(blueprint: Blueprint, id: string): Blueprint {
-  const { parent } = findState(blueprint, id);
-  if (parent === null) return { ...blueprint, initial: id };
-  return {
-    ...blueprint,
-    states: blueprint.states.map((state) =>
-      state.id === parent ? { ...state, initial: id } : state,
-    ),
-  };
-}
-
 /**
  * Points a wire at a state, whose program it then starts. A wire back to the same state only
- * brings new data, and leaves the program running.
+ * brings new data, and leaves the program and the timers running, unless it starts again.
  */
 export function makeBranch(
   blueprint: Blueprint,
-  { from, on }: Pick<BlueprintTransition, "from" | "on">,
+  from: string,
   to: string,
+  isAgain = false,
 ): Branch {
-  const program =
-    to !== from && canStartProgram({ on }) ? getProgramsOf(blueprint, to)[0] : undefined;
+  const program = to === from && !isAgain ? undefined : getProgramsOf(blueprint, to)[0];
   return { to, values: {}, ...(program && { starts: program.name }) };
 }
 
@@ -259,26 +255,30 @@ export function connect(blueprint: Blueprint, from: string, on: Trigger | undefi
     on &&
     blueprint.transitions.find((transition) => transition.from === from && transition.on === on);
   if (known) {
-    const branches = [...known.branches.slice(0, -1), makeBranch(blueprint, known, target)];
+    const { path } = known.branches.at(-1)!;
+    const last = { ...makeBranch(blueprint, from, target), ...(path && { path }) };
+    const branches = [...known.branches.slice(0, -1), last];
     return {
       id: known.id,
       blueprint: updateTransition(blueprint, known.id, { branches }),
     };
   }
   const id = makeId();
-  const message = makeUnique(
-    "NEXT",
-    blueprint.messages.map(({ name }) => name),
-  );
-  const wire = { id, from, on: on ?? { type: "message" as const, message } };
+  const { name: message, blueprint: added } = on
+    ? { name: "", blueprint }
+    : addMessage(blueprint, "SOMETHING_HAPPENS");
   return {
     id,
     blueprint: tidyReferences({
-      ...blueprint,
-      messages: on ? blueprint.messages : [...blueprint.messages, { name: message, payload: [] }],
+      ...added,
       transitions: [
         ...blueprint.transitions,
-        { ...wire, branches: [makeBranch(blueprint, wire, target)] },
+        {
+          id,
+          from,
+          on: on ?? { type: "message", message },
+          branches: [makeBranch(blueprint, from, target)],
+        },
       ],
     }),
   };
@@ -304,28 +304,25 @@ export function removeTransition(blueprint: Blueprint, id: string) {
   });
 }
 
-/** Has every message that leads into the state from elsewhere start the program, or none. */
+/** Has every wire that begins the state, from elsewhere or again, start the program, or none. */
 export function setProgramOf(blueprint: Blueprint, state: string, program: string | undefined) {
   return tidyReferences({
     ...blueprint,
     transitions: blueprint.transitions.map((transition) => ({
       ...transition,
-      branches: transition.branches.map(({ starts, ...branch }) => {
-        if (branch.to !== state) return { ...branch, ...(starts !== undefined && { starts }) };
-        const isStart = canStartProgram(transition) && transition.from !== state;
-        return { ...branch, ...(isStart && program !== undefined && { starts: program }) };
+      branches: transition.branches.map((branch) => {
+        if (branch.to !== state) return branch;
+        const { starts, ...rest } = branch;
+        if (transition.from === state && starts === undefined) return rest;
+        return { ...rest, ...(program !== undefined && { starts: program }) };
       }),
     })),
   });
 }
 
-/** The engine starts programs on messages and completions, not on another program's outcome. */
-export const canStartProgram = ({ on }: Pick<BlueprintTransition, "on">) =>
-  on.type === "message" || on.type === "completion";
-
-export function addMessage(blueprint: Blueprint) {
+export function addMessage(blueprint: Blueprint, wish = "MESSAGE") {
   const name = makeUnique(
-    "MESSAGE",
+    wish,
     blueprint.messages.map(({ name }) => name),
   );
   return {
@@ -341,6 +338,11 @@ export function updateMessage(
   patch: Partial<BlueprintMessage>,
 ): Blueprint {
   const rename = (current: string) => (current === name ? (patch.name ?? name) : current);
+  const { payload } = blueprint.messages.find((message) => message.name === name)!;
+  const fieldNames =
+    typeof payload !== "string" && typeof patch.payload === "object"
+      ? matchNames(payload, patch.payload)
+      : new Map<string, string>();
   const isMerged =
     patch.name !== name && blueprint.messages.some((message) => message.name === patch.name);
   return {
@@ -356,40 +358,54 @@ export function updateMessage(
       emits: [...new Set(program.emits.map(rename))],
     })),
     transitions: blueprint.transitions.map((transition) =>
-      transition.on.type === "message"
-        ? { ...transition, on: { ...transition.on, message: rename(transition.on.message) } }
+      transition.on.type === "message" && transition.on.message === name
+        ? {
+            ...transition,
+            on: { ...transition.on, message: rename(name) },
+            branches: transition.branches.map((branch) =>
+              renameFields(branch, fieldNames, "payload", false),
+            ),
+          }
         : transition,
     ),
   };
 }
 
-export function removeMessage(blueprint: Blueprint, name: string) {
-  return tidyReferences({
-    ...blueprint,
-    messages: blueprint.messages.filter((message) => message.name !== name),
-  });
+/** Has one transition listen for another message, and leaves the others that hear the old one alone. */
+export function setMessageOf(blueprint: Blueprint, id: string, name: string): Blueprint {
+  const transition = blueprint.transitions.find((transition) => transition.id === id)!;
+  const { from, on } = transition;
+  if (on.type !== "message" || on.message === name) return blueprint;
+  const old = blueprint.messages.find((message) => message.name === on.message)!;
+  const transitions = blueprint.transitions.map((other) =>
+    other === transition ? { ...transition, on: { ...on, message: name } } : other,
+  );
+  const speaker = getProgramsOf(blueprint, from).find(({ emits }) => emits.includes(old.name));
+  const programs = blueprint.programs.map((program) =>
+    program === speaker
+      ? {
+          ...program,
+          emits: [...new Set(program.emits.map((one) => (one === old.name ? name : one)))],
+        }
+      : program,
+  );
+  const isUsed =
+    transitions.some(({ on }) => on.type === "message" && on.message === old.name) ||
+    programs.some(({ emits, accepts }) => [...emits, ...accepts].includes(old.name));
+  const isKnown = blueprint.messages.some((message) => message.name === name);
+  const messages = [
+    ...blueprint.messages.filter((message) => message !== old || isUsed),
+    ...(isKnown ? [] : [{ ...old, name }]),
+  ];
+  return tidyReferences({ ...blueprint, messages, programs, transitions });
 }
 
-/** Outcomes are classes of the whole chart, so two programs need different ones. */
-export const makeOutcomeName = ({ programs }: Blueprint, name: string) =>
-  makeUnique(
-    name,
-    programs.flatMap(({ outcomes }) => outcomes.map(({ name }) => name)),
-  );
-
-export function addProgram(blueprint: Blueprint) {
+export function addProgram(blueprint: Blueprint, wish = "Program") {
   const name = makeUnique(
-    "Program",
+    wish,
     blueprint.programs.map(({ name }) => name),
   );
-  const program: BlueprintProgram = {
-    name,
-    input: [],
-    outcomes: [{ name: makeOutcomeName(blueprint, `${name}Succeeded`), fields: [] }],
-    canFail: true,
-    accepts: [],
-    emits: [],
-  };
+  const program: BlueprintProgram = { name, input: [], accepts: [], emits: [] };
   return { name, blueprint: { ...blueprint, programs: [...blueprint.programs, program] } };
 }
 
@@ -398,14 +414,9 @@ export function updateProgram(
   name: string,
   patch: Partial<BlueprintProgram>,
 ) {
-  const current = blueprint.programs.find((program) => program.name === name);
   const next = patch.name ?? name;
-  const renamed = matchNames(current?.outcomes ?? [], patch.outcomes);
-  const rename = (on: Trigger): Trigger => {
-    if ((on.type !== "outcome" && on.type !== "failure") || on.program !== name) return on;
-    if (on.type === "failure") return { ...on, program: next };
-    return { ...on, program: next, outcome: renamed.get(on.outcome) ?? on.outcome };
-  };
+  const rename = (on: Trigger): Trigger =>
+    on.type === "stop" && on.program === name ? { ...on, program: next } : on;
   return tidyReferences({
     ...blueprint,
     programs: blueprint.programs.map((program) =>
@@ -421,7 +432,21 @@ export function updateProgram(
   });
 }
 
-export function removeProgram(blueprint: Blueprint, name: string) {
+/** Removes a program with the wires that its answers and its stops had. */
+export function removeWork(blueprint: Blueprint, state: string, name: string) {
+  const emits = blueprint.programs.find((program) => program.name === name)?.emits ?? [];
+  return removeProgram(
+    {
+      ...blueprint,
+      transitions: blueprint.transitions.filter(
+        ({ from, on }) => from !== state || on.type !== "message" || !emits.includes(on.message),
+      ),
+    },
+    name,
+  );
+}
+
+function removeProgram(blueprint: Blueprint, name: string) {
   return tidyReferences({
     ...blueprint,
     programs: blueprint.programs.filter((program) => program.name !== name),
@@ -430,6 +455,32 @@ export function removeProgram(blueprint: Blueprint, name: string) {
 
 /** The trigger behind an output pin, shared with its transition when there is one. */
 export function findTrigger(blueprint: Blueprint, from: string, tag: string) {
-  const { exits, programs } = getPins(blueprint, findState(blueprint, from));
+  const { exits, programs } = getPins(blueprint, findState(blueprint, from), true);
   return [...exits, ...programs.flatMap(({ pins }) => pins)].find((pin) => pin.tag === tag)?.on;
 }
+
+/** Every step of every branch, through `change`. */
+const mapSteps = (blueprint: Blueprint, change: (step: Step) => Step): Blueprint => ({
+  ...blueprint,
+  transitions: blueprint.transitions.map((transition) => ({
+    ...transition,
+    branches: transition.branches.map((branch) =>
+      branch.path ? { ...branch, path: branch.path.map(change) } : branch,
+    ),
+  })),
+});
+
+/** The same question means the same thing, so it changes wherever it is asked. */
+export const renameQuestion = (blueprint: Blueprint, question: string, next: string) =>
+  mapSteps(blueprint, (step) => (step.question === question ? { ...step, question: next } : step));
+
+/** So does an answer to it. */
+export const renameAnswer = (
+  blueprint: Blueprint,
+  question: string,
+  answer: string,
+  next: string,
+) =>
+  mapSteps(blueprint, (step) =>
+    step.question === question && step.answer === answer ? { ...step, answer: next } : step,
+  );

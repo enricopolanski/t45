@@ -6,7 +6,7 @@ import * as Core from "../src/core.ts";
 import { Cancelled, Completed, CreatingAccount, onboarding } from "../src/examples/onboarding.ts";
 import { toMermaid } from "../src/visualizer/sketch.ts";
 
-it.effect("verification completes locally and onboarding can still create the account", () =>
+it.effect("onboarding creates the account after verification", () =>
   Effect.gen(function* () {
     const email = "alice@example.com";
     for (const actor of [Core.createActor(onboarding), yield* Adapter.createActor(onboarding)]) {
@@ -31,6 +31,6 @@ it.effect("rejection ends onboarding with the reason from verification", () =>
 
 it("shows both verification outcomes in the parent chart", () => {
   const graph = toMermaid(onboarding);
-  assert.include(graph, "Verification.onDone.Verified");
-  assert.include(graph, "Verification.onDone.Rejected");
+  assert.include(graph, "VERIFY");
+  assert.include(graph, "REJECT");
 });

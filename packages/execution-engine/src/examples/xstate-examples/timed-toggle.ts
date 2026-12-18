@@ -12,16 +12,10 @@ class TimedToggleState extends Core.State<TimedToggleState>()(
   { states: [Off, On], initial: Off },
 ) {}
 
-class Countdown extends Core.Program<Countdown>()("Countdown", {
-  outgoing: Core.MessageGroup.make(Core.Message.make("autoOff")),
-}) {}
+class Countdown extends Core.Program<Countdown>()("Countdown", {}) {}
 
-class TimedToggle extends Core.Program<TimedToggle>()("TimedToggle", {
-  incoming: Core.MessageGroup.make(
-    Core.Message.make("toggle"),
-    Core.Message.make("keepOn"),
-    Core.Message.make("autoOff"),
-  ),
+class TimedToggle extends Core.Actor<TimedToggle>()("TimedToggle", {
+  incoming: Core.MessageGroup.make(Core.Message.make("toggle"), Core.Message.make("keepOn")),
 }) {}
 
 const chart = TimedToggle.statechart({
@@ -30,7 +24,7 @@ const chart = TimedToggle.statechart({
     Core.transition({ from: Off, tag: "toggle", to: On, triggers: Countdown }),
     Core.transition({ from: On, tag: "toggle", to: Off }),
     Core.transition({ from: On, tag: "keepOn", to: On, triggers: Countdown }),
-    Core.transition({ from: On, tag: "autoOff", to: Off }),
+    Core.transition({ from: On, when: Countdown.Stopped, to: Off }),
   ],
 });
 
@@ -42,7 +36,7 @@ export const machine = chart.implement({
         ? new On({ onCount: state.onCount + 1 })
         : new Off({ onCount: state.onCount }),
     keepOn: ({ state }) => state,
-    autoOff: ({ state }) => new Off({ onCount: state.onCount }),
+    Countdown: { Stopped: ({ state }) => new Off({ onCount: state.onCount }) },
   },
-  programs: { Countdown: ({ emit }) => Effect.andThen(Effect.sleep(3000), emit.autoOff()) },
+  programs: { Countdown: () => Effect.sleep(3000) },
 });

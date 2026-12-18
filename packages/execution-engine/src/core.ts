@@ -21,6 +21,7 @@ After modeling the system with a state machine and defining actors, the next ste
 For each message, specify what the receiving actor should do in each relevant state. It might change state, take an action, or do both. The same message can lead to different behavior depending on the actor's current state.
 */
 
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -30,12 +31,11 @@ export type State<Id extends string = string> = Schema.Top &
   (abstract new (...args: never[]) => unknown) & {
     readonly definition: { readonly id: Id } & (
       | { readonly type: "atomic" }
-      | { readonly type: "parallel"; readonly states: States; readonly onDone: readonly [] }
+      | { readonly type: "parallel"; readonly states: States }
       | {
           readonly type: "compound";
           readonly states: States;
           readonly initial: State;
-          readonly onDone: readonly State[];
         }
     );
   };
@@ -79,23 +79,9 @@ type RegionFields<Regions extends States> = {
   >;
 };
 
-type CompletedState<S extends State> = S["definition"] extends {
-  readonly type: "parallel";
-  readonly states: infer Regions extends States;
-}
-  ? S["Type"] & {
-      readonly [R in Regions[number] as R["definition"]["id"]]: R["definition"] extends {
-        readonly onDone: infer Finals extends readonly State[];
-      }
-        ? Finals[number]["Type"]
-        : never;
-    }
-  : S["Type"];
-
-type CompoundOptions<TStates extends States, Finals extends readonly TStates[number][]> = {
+type CompoundOptions<TStates extends States> = {
   readonly states: TStates & UniqueIds<TStates>;
   readonly initial: NoInfer<SnapshotState<TStates[number]>>;
-  readonly onDone?: Finals;
   readonly parallel?: never;
 };
 
@@ -141,32 +127,28 @@ export function State<Self>() {
       readonly parallel: Regions & UniqueIds<Regions>;
       readonly states?: never;
       readonly initial?: never;
-      readonly onDone?: never;
     },
   ): ReturnType<typeof taggedClass<Id, Fields & RegionFields<Regions>>> & {
     readonly definition: {
       readonly id: Id;
       readonly type: "parallel";
       readonly states: Regions;
-      readonly onDone: readonly [];
     };
   };
   function defineState<
     const Id extends string,
     const Fields extends Schema.Struct.Fields,
     const TStates extends States,
-    const Finals extends readonly NoInfer<TStates[number]>[] = readonly [],
   >(
     id: Id,
     fields: Fields,
-    options: CompoundOptions<TStates, Finals>,
+    options: CompoundOptions<TStates>,
   ): ReturnType<typeof taggedClass<Id, Fields>> & {
     readonly definition: {
       readonly id: Id;
       readonly type: "compound";
       readonly states: TStates;
       readonly initial: SnapshotState<TStates[number]>;
-      readonly onDone: Finals;
     };
   };
   function defineState<const Id extends string, const Fields extends Schema.Struct.Fields>(
@@ -176,7 +158,6 @@ export function State<Self>() {
       | {
           readonly states: States;
           readonly initial: State;
-          readonly onDone?: readonly State[];
         }
       | { readonly parallel: States },
   ) {
@@ -201,15 +182,11 @@ export function State<Self>() {
         }),
       );
       return Object.assign(taggedClass(id, { ...fields, ...regionFields }), {
-        definition: { id, type: "parallel", states: regions, onDone: [] } as const,
+        definition: { id, type: "parallel", states: regions } as const,
       });
     }
     if (options !== undefined && !containsState(options.states, options.initial, false)) {
       throw new Error("The initial state must be a descendant.");
-    }
-
-    if (options?.onDone?.some((child) => !options.states.includes(child))) {
-      throw new Error("A compound state can only declare its own children as final.");
     }
 
     const definition =
@@ -220,7 +197,6 @@ export function State<Self>() {
             type: "compound",
             states: options.states,
             initial: options.initial,
-            onDone: options.onDone ?? [],
           } as const);
 
     return Object.assign(taggedClass(id, fields), { definition });
@@ -287,37 +263,67 @@ export type ActorState<Root extends State> = SnapshotState<Root>["Type"];
 
 type MessageName<Messages extends MessageGroup> = Messages["messages"][number]["type"];
 
-export type ProgramOptions = {
+export type ActorOptions = {
   readonly input?: Schema.Top;
   readonly incoming?: MessageGroup;
   readonly outgoing?: MessageGroup;
-  readonly onDone?: States;
-  readonly onError?: Schema.Top;
 };
 
-export type Program = {
-  readonly definition: ProgramOptions & {
+export type Actor = {
+  readonly definition: ActorOptions & {
     readonly id: string;
-    readonly type: "program";
+    readonly type: "actor" | "program";
   };
 };
 
-type Contract = Program["definition"];
-type ProgramField<Field, Default> = Field extends Schema.Top ? Field["Type"] : Default;
-type Input<C extends Contract> = ProgramField<C["input"], void>;
-type Terminal<C extends Contract> = C extends { onDone: States } ? C["onDone"][number] : never;
-type Output<C extends Contract> = [Terminal<C>] extends [never] ? void : Terminal<C>["Type"];
-type ProgramError<C extends Contract> = ProgramField<C["onError"], never>;
+export type Need = "shell" | "browser";
 
-export function Program<Self>() {
-  return <const Id extends string, const Options extends ProgramOptions>(
+/** An Effect service that also says what the place it runs in must have. */
+export function Capability<Self, Shape>() {
+  return <const Id extends string>(id: Id, options: { readonly needs: readonly Need[] }) =>
+    class extends Context.Service<Self, Shape>()(id) {
+      static readonly needs = options.needs;
+    };
+}
+
+type Capabilities = readonly { readonly key: string; readonly needs: readonly Need[] }[];
+
+/**
+ * An actor that another one starts. Its parent sees the messages in `outgoing` and how it stopped,
+ * nothing else: whether it's code or a chart, and which capabilities it uses, belongs to its
+ * implementation.
+ */
+export type Program = Actor & { readonly definition: { readonly type: "program" } };
+
+type Contract = Actor["definition"];
+type Input<C extends Contract> = C["input"] extends Schema.Top ? C["input"]["Type"] : void;
+
+// How a program stopped. The engine reports it, since it outlives the program.
+export class Ended extends State<Ended>()("Ended", {}) {}
+export class Failed extends State<Failed>()("Failed", { error: Schema.String }) {}
+export class Cancelled extends State<Cancelled>()("Cancelled", {}) {}
+export class Lost extends State<Lost>()("Lost", {}) {}
+class Stopped extends State<Stopped>()(
+  "Stopped",
+  {},
+  { states: [Ended, Failed, Cancelled, Lost], initial: Ended },
+) {}
+
+/** How one program stopped, such as `CheckLinks.Failed`. `CheckLinks.Stopped` is any of them. */
+type Stop<Id extends string = string, S extends State = State> = {
+  readonly program: Id;
+  readonly state: S;
+};
+export function stopTag(program: string, state: State) {
+  return `${program}.${state.definition.id}`;
+}
+
+export function Actor<Self>() {
+  return <const Id extends string, const Options extends ActorOptions>(
     id: Id,
-    options: Options &
-      Record<Exclude<keyof Options, keyof ProgramOptions>, never> &
-      (Options extends { onDone: States } ? UniqueIds<Options["onDone"]> : unknown) &
-      (Options extends { onError: State } ? never : unknown),
+    options: Options & Record<Exclude<keyof Options, keyof ActorOptions>, never>,
   ) => {
-    const definition = { ...options, id, type: "program" } as const;
+    const definition = { ...options, id, type: "actor" } as const;
 
     return class {
       declare readonly Type: Self;
@@ -328,35 +334,56 @@ export function Program<Self>() {
   };
 }
 
-type Invocation<Member extends State = State> = Program & {
-  readonly onDone?: Readonly<Record<string, Member>>;
-  readonly onError?: Member;
-  readonly forward?: readonly string[];
-};
+export function Program<Self>() {
+  return <const Id extends string, const Options extends ActorOptions>(
+    id: Id,
+    options: Options & Record<Exclude<keyof Options, keyof ActorOptions>, never>,
+  ) => {
+    const definition = { ...options, id, type: "program" } as const;
 
-type DoneTargets<C extends Contract> = Record<Terminal<C>["definition"]["id"], State>;
+    /** Writes the program as code. `statechart` writes it as a chart. */
+    function implement<const Listed extends Capabilities = [], Answer = void>(
+      code: {
+        readonly capabilities?: Listed;
+        readonly run: (
+          args: RunArgs<typeof definition>,
+        ) => Effect.Effect<Answer, unknown, Context.Service.Identifier<Listed[number]>>;
+      } & ([Answer] extends [void] ? unknown : { readonly error: "Answers are messages" }),
+    ) {
+      return { definition, capabilities: [] as Capabilities, ...code };
+    }
+
+    return class {
+      declare readonly Type: Self;
+
+      static readonly implement = implement;
+      static readonly definition = definition;
+      static readonly statechart = statechart(definition);
+      static readonly Stopped = { program: id, state: Stopped };
+      static readonly Ended = { program: id, state: Ended };
+      static readonly Failed = { program: id, state: Failed };
+      static readonly Cancelled = { program: id, state: Cancelled };
+      static readonly Lost = { program: id, state: Lost };
+    };
+  };
+}
+
+type Invocation = Program & { readonly forward?: readonly string[] };
 
 export function invoke<
   const P extends Program,
-  const Options extends {
-    readonly onDone?: P["definition"] extends { onDone: States }
-      ? DoneTargets<P["definition"]>
-      : never;
-    readonly onError?: P["definition"] extends { onError: Schema.Top } ? State : never;
-    readonly forward?: readonly MessageName<Incoming<P["definition"]>>[];
-  },
->(
-  program: P,
-  options: Options &
-    Record<Exclude<keyof Options, "onDone" | "onError" | "forward">, never> & {
-      readonly onDone?: Record<
-        Exclude<keyof Options["onDone"], keyof DoneTargets<P["definition"]>>,
-        never
-      >;
-    },
-) {
+  const Options extends { readonly forward?: readonly MessageName<Incoming<P["definition"]>>[] },
+>(program: P, options: Options & Record<Exclude<keyof Options, "forward">, never>) {
   return { definition: program.definition as P["definition"], ...options };
 }
+
+/** One state, or states of different regions: then the transition applies while all are active. */
+type From<Member extends State> = Member | readonly [Member, Member, ...Member[]];
+type FromValue<F> = F extends readonly State[]
+  ? { readonly [K in keyof F]: F[K] extends State ? F[K]["Type"] : never }
+  : F extends State
+    ? F["Type"]
+    : never;
 
 type Delay = number | Extract<Duration.Input, `${number} ${string}`>;
 type ScheduledTag<Messages extends MessageGroup> = Extract<
@@ -364,48 +391,71 @@ type ScheduledTag<Messages extends MessageGroup> = Extract<
   { readonly payload: Schema.Void }
 >["type"];
 
-type CompletionTransition<Member extends State> = Member extends State
-  ? {
-      readonly from: Member;
-      readonly onDone: Extract<Member["definition"], { type: "compound" }>["onDone"][number];
-      readonly tag?: never;
-      readonly after?: never;
-    }
-  : never;
+/** The questions on the way to a state, in order, each with the answer that leads on. */
+export type Answers = { readonly [question: string]: string };
+/** The answers that lead to a state, or a list of them when more than one way leads there. */
+export type Reasons = Answers | readonly [Answers, ...Answers[]];
+/** A question, and the answer taken. */
+export type Step = { readonly question: string; readonly answer: string };
+/** One way to a state: its questions and answers in order. */
+export type Path = readonly Step[];
 
-/** An `after` message fires once per state entry and remains manually sendable. */
+/**
+ * An `after` message fires once per state entry and remains manually sendable. `when` says how
+ * the program of `from` stopped. `description` says in words why the reducer picks each target: the
+ * questions on the way, each with its answer. The reducer still decides; a drawing makes a diamond
+ * of each question, with a line for each answer.
+ */
 export type Transition<
   Member extends State = State,
   Tag extends string = string,
   Scheduled extends string = Tag,
 > = {
   readonly to: Member | readonly [Member, ...Member[]];
-  readonly triggers?: Invocation<Member>;
+  readonly triggers?: Invocation;
+  readonly description?: { readonly [Id in Member["definition"]["id"]]?: Reasons };
 } & (
-  | { readonly from: Member; readonly tag: Tag; readonly after?: never; readonly onDone?: never }
   | {
-      readonly from: Member;
+      readonly from: From<Member>;
+      readonly tag: Tag;
+      readonly after?: never;
+      readonly when?: never;
+    }
+  | {
+      readonly from: From<Member>;
       readonly tag: Scheduled;
       readonly after: Delay;
-      readonly onDone?: never;
+      readonly when?: never;
     }
-  | CompletionTransition<Member>
+  | {
+      readonly from: From<Member>;
+      readonly when: Stop;
+      readonly tag?: never;
+      readonly after?: never;
+    }
 );
 
 // The runtime and graph each consume one edge per possible destination.
 export type TransitionEdge<Rule extends Transition = Transition> = {
   readonly from: State;
+  /** States of `from`'s regions that must all be active. */
+  readonly all?: readonly State[];
   readonly to: State;
   readonly tag: string;
-  readonly onDone?: State;
+  readonly when?: Stop;
   readonly triggers?: Invocation;
   readonly after?: Extract<Rule, { readonly after: Delay }>["after"];
+  /** Why this target, as paths. */
+  readonly description?: readonly Path[];
 };
 
+const toPaths = (reasons: Reasons): readonly Path[] =>
+  (Array.isArray(reasons) ? (reasons as readonly Answers[]) : [reasons as Answers]).map((answers) =>
+    Object.entries(answers).map(([question, answer]) => ({ question, answer })),
+  );
+
 export function transition<const Rule extends Transition>(
-  rule: Rule &
-    Record<Exclude<keyof Rule, keyof Transition>, never> &
-    (Rule extends { onDone: State } ? CompletionTransition<Rule["from"]> : unknown),
+  rule: Rule & Record<Exclude<keyof Rule, keyof Transition>, never>,
 ): Rule {
   return rule;
 }
@@ -418,66 +468,86 @@ type Reducer<From, Payload, To> = (input: {
 }) => To;
 
 type ReducerFor<Rule extends Transition, Payload> = Reducer<
-  Rule["from"]["Type"],
+  FromValue<Rule["from"]>,
   Payload,
   Destination<Rule["to"]>["Type"]
 >;
 
 type Rules = readonly Transition[];
 type TriggeredProgram<T extends Rules> = Extract<T[number], { triggers: Program }>["triggers"];
-type OutcomeRule<T extends Rules, Id extends string, Key extends "onDone" | "onError"> = Extract<
-  T[number],
-  { triggers: { definition: { id: Id } } & Required<Pick<Invocation, Key>> }
->;
+type ProgramMessage<T extends Rules> = Extract<
+  TriggeredProgram<T>["definition"],
+  { outgoing: MessageGroup }
+>["outgoing"]["messages"][number];
+type TagOf<T extends Rules> = Extract<T[number], { tag: string }>["tag"];
+type StopRule<T extends Rules> = Extract<T[number], { when: Stop }>;
 
-type OutcomeReducers<T extends Rules, C extends Contract> = {
-  readonly [
-    Key in "onDone" | "onError" as OutcomeRule<T, C["id"], Key> extends never ? never : Key
-  ]: Key extends "onDone"
-    ? {
-        readonly [S in Terminal<C> as S["definition"]["id"]]: Reducer<
-          Destination<OutcomeRule<T, C["id"], "onDone">["to"]>["Type"],
-          S["Type"],
-          OutcomeRule<T, C["id"], "onDone">["triggers"]["onDone"][S["definition"]["id"]]["Type"]
-        >;
-      }
-    : Reducer<
-        Destination<OutcomeRule<T, C["id"], "onError">["to"]>["Type"],
-        ProgramError<C>,
-        OutcomeRule<T, C["id"], "onError">["triggers"]["onError"]["Type"]
-      >;
-};
+/** The ways a program can stop that the chart has no transition for. */
+type Unhandled<T extends Rules, P = TriggeredProgram<T>> = P extends Program
+  ? UnhandledStop<
+      P["definition"]["id"],
+      Extract<StopRule<T>["when"], { program: P["definition"]["id"] }>["state"]
+    >
+  : never;
+type UnhandledStop<Id extends string, Handled extends State> = typeof Stopped extends Handled
+  ? never
+  : `${Id}.${Exclude<(typeof Stopped.definition.states)[number], Handled>["definition"]["id"]}`;
 
-export function outcomeTag(id: string, terminal?: string) {
-  return terminal === undefined ? `${id}.onError` : `${id}.onDone.${terminal}`;
-}
-
-type CompletionRules<T extends Rules> = Extract<T[number], { onDone: State }>;
-type CompletionReducers<T extends Rules> = {
-  readonly [From in CompletionRules<T>["from"] as From["definition"]["id"]]: {
-    readonly onDone: {
-      readonly [
-        R in Extract<CompletionRules<T>, { from: From }> as R["onDone"]["definition"]["id"]
-      ]: Reducer<
-        CompletedState<R["onDone"]>,
-        CompletedState<R["onDone"]>,
-        Destination<R["to"]>["Type"]
-      >;
+/** A program gets its input from the state it starts in. */
+type MissingInput<Rule> = Rule extends {
+  readonly to: infer To;
+  readonly triggers: {
+    readonly definition: {
+      readonly id: infer Id extends string;
+      readonly input: infer I extends Schema.Top;
     };
   };
-};
+}
+  ? MissingIn<Destination<To>, I["Type"], Id>
+  : never;
+type MissingIn<S, Required, Id extends string> = S extends State
+  ? S["Type"] extends Required
+    ? never
+    : `${S["definition"]["id"]} doesn't have the input of ${Id}`
+  : never;
 
-type ReducersFor<Messages extends MessageGroup, T extends Rules> = CompletionReducers<T> & {
-  readonly [M in Messages["messages"][number] as M["type"]]: ReducerFor<
-    Extract<T[number], { tag: M["type"] }>,
-    M["payload"]["Type"]
+type IdOf<S> = S extends State ? S["definition"]["id"] : never;
+/** A description names only states the transition can go to. */
+type Undescribed<Rule> = Rule extends {
+  readonly to: infer To;
+  readonly description: infer Words;
+}
+  ? Exclude<keyof Words, IdOf<Destination<To>>> extends infer Id extends string
+    ? `${Id} is described but isn't a target`
+    : never
+  : never;
+
+type CheckedTransitions<T extends Rules, Own extends string> = [Unhandled<T>] extends [never]
+  ? [Exclude<TagOf<T>, Own | ProgramMessage<T>["type"]>] extends [never]
+    ? [MissingInput<T[number]>] extends [never]
+      ? [Undescribed<T[number]>] extends [never]
+        ? unknown
+        : { readonly error: Undescribed<T[number]> }
+      : { readonly error: MissingInput<T[number]> }
+    : { readonly error: `Undeclared message ${Exclude<TagOf<T>, Own | ProgramMessage<T>["type"]>}` }
+  : { readonly error: `Missing a transition for ${Unhandled<T>}` };
+
+type ReducersFor<Messages extends MessageGroup, T extends Rules> = {
+  readonly [Tag in TagOf<T>]: ReducerFor<
+    Extract<T[number], { tag: Tag }>,
+    Extract<Messages["messages"][number] | ProgramMessage<T>, { type: Tag }>["payload"]["Type"]
   >;
 } & {
-  readonly [
-    P in TriggeredProgram<T> as P extends { onDone: unknown } | { onError: State }
-      ? P["definition"]["id"]
-      : never
-  ]: OutcomeReducers<T, P["definition"]>;
+  readonly [Id in StopRule<T>["when"]["program"]]: {
+    readonly [
+      S in Extract<StopRule<T>["when"], { program: Id }>["state"] as S["definition"]["id"]
+    ]: ReducerFor<
+      Extract<T[number], { when: Stop<Id, S> }>,
+      S["definition"] extends { readonly states: infer Children extends States }
+        ? Children[number]["Type"]
+        : S["Type"]
+    >;
+  };
 };
 
 export type ProgramEvent = { readonly tag: string; readonly payload: unknown };
@@ -490,7 +560,7 @@ type EventOf<Group> = Group extends MessageGroup
     }[MessageName<Group>]
   : never;
 
-type ProgramEffect<C extends Contract> = (args: {
+type RunArgs<C extends Contract> = {
   readonly input: Input<C>;
   readonly receive: Effect.Effect<EventOf<C["incoming"]>>;
   readonly emit: C["outgoing"] extends MessageGroup
@@ -500,16 +570,28 @@ type ProgramEffect<C extends Contract> = (args: {
         ) => Effect.Effect<void>;
       }
     : undefined;
-}) => Effect.Effect<Output<C>, ProgramError<C>, unknown>;
+};
 
-type ProgramOutput<Run> = Run extends (args: never) => infer Result
-  ? Effect.Success<Result>
-  : never;
+/** A program written as code. The runner starts it in a place that has what its capabilities need. */
+export type Code<C extends Contract = Contract, Requirements = unknown> = {
+  readonly definition: C;
+  readonly capabilities: Capabilities;
+  readonly run: (args: RunArgs<C>) => Effect.Effect<void, unknown, Requirements>;
+};
+
+// TypeScript allows returning a value for void, but nobody would receive it.
+type ReturnsNothing<Implementation> = Implementation extends (args: never) => infer Result
+  ? [Effect.Success<Result>] extends [void]
+    ? unknown
+    : { readonly error: "Answers are messages" }
+  : unknown;
 
 type ProgramsFor<T extends Rules> = {
   readonly [P in TriggeredProgram<T> as P["definition"]["id"]]:
-    | ProgramEffect<P["definition"]>
-    | Statechart<P["definition"]>;
+    | Code<P["definition"]>
+    | Statechart<P["definition"]>
+    // A program without capabilities may be written in place.
+    | ((args: RunArgs<P["definition"]>) => Effect.Effect<void, unknown>);
 };
 
 type ProgramBindings<T extends Rules, Programs> = [TriggeredProgram<T>] extends [never]
@@ -556,18 +638,26 @@ export function* activeStates(current: unknown): Generator<{ state: State; value
   }
 }
 
-// A declared parallel final is reached only once every region has reached its own final.
-export function isComplete(state: State, value: unknown): boolean {
-  if (state.definition.type !== "parallel") return true;
-  return state.definition.states.every((region) => {
-    const child = regionValue(value, region);
-    const terminal = stateConstructor(child) as State;
-    return (
-      region.definition.type === "compound" &&
-      region.definition.onDone.includes(terminal) &&
-      isComplete(terminal, child)
-    );
-  });
+/**
+ * A chart ends in a state where nothing can happen anymore: no message from outside has a transition
+ * there, and none of the programs still `running` can cause one.
+ */
+export function isAtEnd(
+  { messages, transitions }: Statechart["definition"],
+  current: unknown,
+  running: readonly Program[],
+): boolean {
+  const active = new Set([...activeStates(current)].map(({ state }) => state));
+  const outside = new Set(messages.messages.map(({ type }) => type));
+  return !transitions.some(
+    ({ from, all = [from], tag, when }) =>
+      all.every((state) => active.has(state)) &&
+      (outside.has(tag) ||
+        running.some(
+          ({ definition: { id, outgoing } }) =>
+            when?.program === id || outgoing?.messages.some(({ type }) => type === tag),
+        )),
+  );
 }
 
 type Incoming<C extends Contract> = C["incoming"] extends MessageGroup
@@ -614,13 +704,40 @@ export type Statechart<C extends Contract = Contract> = {
     | undefined;
 };
 
+/** A transition applies in its own state, or in every region if that state is parallel. */
+export function reaches(from: State, state: State) {
+  return from === state || (from.definition.type === "parallel" && containsState([from], state));
+}
+
+/** The parallel state whose regions hold these states, one each. */
+function joinOf(root: State, all: readonly State[]): { from: State; all: readonly State[] } {
+  const find = (state: State): State | undefined => {
+    const { definition } = state;
+    if (definition.type === "atomic") return undefined;
+    for (const child of definition.states) {
+      const found = find(child);
+      if (found) return found;
+    }
+    if (definition.type !== "parallel") return undefined;
+    const held = definition.states.map((region) =>
+      all.filter((one) => containsState([region], one)),
+    );
+    return held.flat().length === all.length && held.every(({ length }) => length < 2)
+      ? state
+      : undefined;
+  };
+  const from = find(root);
+  if (from) return { from, all };
+  const names = all.map(({ definition }) => `"${definition.id}"`).join(" and ");
+  throw new Error(`${names} can't be active together.`);
+}
+
 function compileTransitions(
-  contract: Contract,
+  { type }: Contract,
   messages: MessageGroup,
   options: ChartOptions<State, Rules, string>,
 ) {
   const { state, start } = options;
-  const terminals = new Set<State>(contract.onDone);
   const initial = options.initial ?? state;
 
   const tags = new Set<string>(messages.messages.map(({ type }) => type));
@@ -630,14 +747,14 @@ function compileTransitions(
   }
   if (
     start !== undefined &&
-    !options.transitions.some((rule) => rule.tag === start && startsIn(initial, rule.from))
+    !options.transitions.some(
+      ({ tag, from }) => tag === start && typeof from === "function" && startsIn(initial, from),
+    )
   ) {
     throw new Error("The start event must have a transition from the initial state.");
   }
-  for (const member of [initial, ...terminals]) {
-    if (!containsState([state], member, false)) {
-      throw new Error("Initial and terminal states must belong to the state tree.");
-    }
+  if (!containsState([state], initial, false)) {
+    throw new Error("The initial state must belong to the state tree.");
   }
 
   const regions = new Map<State, State | undefined>();
@@ -648,82 +765,112 @@ function compileTransitions(
       );
     }
     regions.set(parent, region);
+    if (containsState([Stopped], parent) && (parent !== Failed || region || type === "actor")) {
+      throw new Error(`Only a program can go to "Failed", and the other stops aren't states.`);
+    }
     if (parent.definition.type === "atomic") return;
-    for (const child of parent.definition.onDone) terminals.add(child);
     for (const child of parent.definition.states) {
       indexState(child, parent.definition.type === "parallel" ? child : region);
     }
   }
   indexState(state);
 
-  // Expand invocation outcomes for graph consumers without exposing them as public messages.
-  const transitions: TransitionEdge[] = [];
-  const outcomes = new Map<string, { id: string; terminal: string | undefined }>();
-  function registerOutcome(id: string, terminal?: string) {
-    const name = outcomeTag(id, terminal);
-    if (tags.has(name) || tags.has(id)) throw new Error(`Ambiguous outcome "${name}".`);
-    outcomes.set(name, { id, terminal });
-    return name;
+  for (const { triggers } of options.transitions) {
+    for (const { type } of triggers?.definition.outgoing?.messages ?? []) {
+      if (type === start) throw new Error("The start event must be private to the statechart.");
+      tags.add(type);
+    }
   }
-
-  for (const rule of options.transitions) {
-    const { from, to, triggers, onDone } = rule;
-    let tag: string;
-    if (onDone) {
-      if (from.definition.type !== "compound" || !from.definition.onDone.includes(onDone)) {
-        throw new Error("Completion transitions require a declared final child.");
-      }
-      tag = registerOutcome(from.definition.id, onDone.definition.id);
-    } else {
-      tag = rule.tag;
-      if (!tags.has(tag)) throw new Error(`Transition uses an undeclared message "${tag}".`);
+  for (const { when } of options.transitions) {
+    if (when && (tags.has(when.program) || tags.has(stopTag(when.program, when.state)))) {
+      throw new Error(`A message has the name of the program "${when.program}".`);
+    }
+  }
+  const transitions: TransitionEdge[] = [];
+  for (const { description, ...rule } of options.transitions) {
+    const { to, triggers, when } = rule;
+    const source: { from: State; all?: readonly State[] } =
+      typeof rule.from === "function" ? { from: rule.from } : joinOf(state, rule.from);
+    const tag = when ? stopTag(when.program, when.state) : rule.tag;
+    if (!when && !tags.has(tag)) {
+      throw new Error(`Transition uses an undeclared message "${tag}".`);
     }
     if (rule.after !== undefined) {
       const delay = Duration.toMillis(rule.after);
       if (!Number.isFinite(delay) || delay < 0)
         throw new Error("Delays must be finite and non-negative.");
+      if (delay > 0 && typeof rule.from !== "function")
+        throw new Error(`Only a single state can have a delay: "${tag}" waits for several.`);
       const message = messages.messages.find(({ type }) => type === tag);
       if (message?.payload !== Schema.Void)
         throw new Error(`Scheduled message "${tag}" cannot require a payload.`);
     }
     const destinations = typeof to === "function" ? [to] : to;
-    for (const target of destinations) transitions.push({ ...rule, tag, to: target });
-    if (!triggers) continue;
-    const { id } = triggers.definition;
-    for (const name of triggers.forward ?? []) {
+    for (const id of Object.keys(description ?? {}))
+      if (!destinations.some(({ definition }) => definition.id === id))
+        throw new Error(`"${id}" is described on "${tag}" but isn't one of its targets.`);
+    for (const target of destinations) {
+      const same = transitions.find(
+        (edge) =>
+          edge.from === source.from &&
+          edge.all === source.all &&
+          edge.tag === tag &&
+          edge.to === target,
+      );
+      if (same && same.triggers?.definition.id !== triggers?.definition.id)
+        throw new Error(
+          `"${source.from.definition.id}" goes to "${target.definition.id}" on "${tag}" with different programs.`,
+        );
+      const reasons = description?.[target.definition.id as keyof typeof description];
+      transitions.push({
+        ...rule,
+        ...source,
+        tag,
+        to: target,
+        ...(reasons !== undefined && { description: toPaths(reasons) }),
+      });
+    }
+    for (const name of triggers?.forward ?? []) {
       if (!messages.messages.some(({ type }) => type === name)) {
         throw new Error(`Cannot forward an undeclared message "${name}".`);
       }
     }
-    function addOutcome(target: State, terminal?: string) {
-      const name = registerOutcome(id, terminal);
-      for (const from of destinations) {
-        if (
-          !transitions.some((edge) => edge.from === from && edge.to === target && edge.tag === name)
-        ) {
-          transitions.push({ from, to: target, tag: name });
-        }
-      }
-    }
-    for (const [terminal, target] of Object.entries(triggers.onDone ?? {})) {
-      addOutcome(target, terminal);
-    }
-    if (triggers.onError) addOutcome(triggers.onError);
   }
   for (const { from, to, tag, triggers } of transitions) {
     if (!regions.has(from) || !regions.has(to)) {
       throw new Error(`Transition for "${tag}" must connect states in the actor's tree.`);
     }
+    const nested = [from, to].find(({ definition }) => definition.type === "compound");
+    if (nested)
+      throw new Error(`"${nested.definition.id}" has states of its own: use one of them.`);
     const region = regions.get(to);
     if (region && !containsState([region], from)) {
       throw new Error(`Transition for "${tag}" must enter the whole parallel state.`);
     }
-    if (terminals.has(from) || (triggers && terminals.has(to))) {
-      throw new Error("Terminal states cannot start work or have outgoing transitions.");
+    if (!triggers) continue;
+    const { id } = triggers.definition;
+    for (const stop of Stopped.definition.states) {
+      const handled = [stopTag(id, stop), stopTag(id, Stopped)];
+      // One that waits for several states doesn't count: the others may not be active yet.
+      if (
+        !transitions.some(
+          (edge) => !edge.all && handled.includes(edge.tag) && reaches(edge.from, to),
+        )
+      )
+        throw new Error(`"${to.definition.id}" must say what happens on "${handled[0]}".`);
     }
   }
+  for (const { from, when } of transitions) {
+    if (
+      when &&
+      !transitions.some(
+        ({ to, triggers }) => triggers?.definition.id === when.program && reaches(from, to),
+      )
+    )
+      throw new Error(`"${from.definition.id}" never runs "${when.program}".`);
+  }
 
-  return { initial: resolveInitial(initial), transitions, outcomes };
+  return { initial: resolveInitial(initial), transitions };
 }
 
 function statechart<const C extends Contract>(contract: C) {
@@ -732,15 +879,15 @@ function statechart<const C extends Contract>(contract: C) {
     const Start extends string = never,
     const T extends readonly Transition<
       NoInfer<StateAndDescendants<Root>>,
-      NoInfer<MessageName<Incoming<C>> | Start>,
+      string,
       NoInfer<ScheduledTag<Incoming<C>>>
     >[] = [],
   >(
     options: ChartOptions<Root, T, Start> &
-      ([Terminal<C>] extends [NoInfer<SnapshotState<Root>>] ? unknown : never),
+      CheckedTransitions<T, NoInfer<MessageName<Incoming<C>> | Start>>,
   ) => {
     const messages = (contract.incoming ?? MessageGroup.make()) as Incoming<C>;
-    const { initial, transitions, outcomes } = compileTransitions(contract, messages, options);
+    const { initial, transitions } = compileTransitions(contract, messages, options);
     const definition = {
       ...contract,
       ...options,
@@ -751,14 +898,9 @@ function statechart<const C extends Contract>(contract: C) {
 
     type Reducers = ReducersFor<ChartMessages<C, Start>, T>;
     type Programs = ProgramsFor<T>;
-    // TypeScript allows returning a value for void. A program's declared output is exact.
     type CheckedPrograms<Implementations extends Programs> = Implementations &
       Record<Exclude<keyof Implementations, keyof Programs>, never> & {
-        readonly [K in keyof Programs]: [ProgramOutput<Implementations[K]>] extends [
-          ProgramOutput<Programs[K]>,
-        ]
-          ? unknown
-          : never;
+        readonly [K in keyof Programs]: ReturnsNothing<Implementations[K]>;
       };
 
     function reducers(reducers: Reducers) {
@@ -779,36 +921,59 @@ function statechart<const C extends Contract>(contract: C) {
     ) {
       const handlers = new Map<string, Reducer<unknown, unknown, unknown>>();
       const binding = options.reducers as Record<string, unknown>;
-      for (const { tag } of transitions) {
-        const lifecycle = outcomes.get(tag);
-        let handler = binding[tag];
-        if (lifecycle) {
-          const handlersForOutcome = binding[lifecycle.id] as {
-            onDone: Record<string, unknown>;
-            onError: unknown;
-          };
-          handler =
-            lifecycle.terminal === undefined
-              ? handlersForOutcome.onError
-              : handlersForOutcome.onDone[lifecycle.terminal];
-        }
-        handlers.set(tag, handler as Reducer<unknown, unknown, unknown>);
+      // A program that stopped matches its own state first, then `Stopped`.
+      const groups = new Map<string, string>();
+      for (const { tag, when } of transitions) {
+        const reducer = when
+          ? (binding[when.program] as Record<string, unknown>)[when.state.definition.id]
+          : binding[tag];
+        handlers.set(tag, reducer as Reducer<unknown, unknown, unknown>);
+        if (when?.state !== Stopped) continue;
+        for (const stop of Stopped.definition.states) groups.set(stopTag(when.program, stop), tag);
       }
 
       function reduce(current: unknown, tag: string, payload: unknown, source?: State) {
-        const handler = handlers.get(tag);
-        if (!handler) return undefined;
-        const candidates = transitions.filter((rule) => rule.tag === tag);
+        const group = groups.get(tag);
+        const names = (group ? [tag, group] : [tag]).filter((name) => handlers.has(name));
+        if (!names.length) return undefined;
+        // The state a timer or a program belongs to may have been left in the meantime.
+        if (source && ![...activeStates(current)].some(({ state }) => state === source))
+          return undefined;
         type Step = { readonly rule: TransitionEdge; readonly next: unknown };
         type Result = { readonly next: unknown; readonly steps: Step[] };
 
-        const visit = (value: unknown): Result | undefined => {
+        const visit = (value: unknown, name: string): Result | undefined => {
           const state = stateConstructor(value) as State;
+          const active = new Map(
+            [...activeStates(value)].map(({ state, value }) => [state, value]),
+          );
+          const take = (allowed: readonly TransitionEdge[]): Result | undefined => {
+            // A timer or a program concerns the state it belongs to, or a parallel state around it.
+            if (!allowed.length || (source && !reaches(state, source))) return undefined;
+            const { all } = allowed[0]!;
+            const next = handlers.get(name)!({
+              state: all ? all.map((one) => active.get(one)) : value,
+              payload,
+            });
+            const returned = stateConstructor(next) as State | undefined;
+            const rule = allowed.find(({ to }) => to === returned);
+            if (!rule) {
+              const what = returned?.definition?.id ?? "a plain object";
+              throw new Error(
+                `"${name}" returned ${what}, which isn't one of its states: make it with the state's class.`,
+              );
+            }
+            return { next, steps: [{ rule, next }] };
+          };
+
+          const rules = transitions.filter((rule) => rule.tag === name && rule.from === state);
+          const joined = take(rules.filter(({ all }) => all?.every((one) => active.has(one))));
+          if (joined) return joined;
           if (state.definition.type === "parallel") {
             const steps: Step[] = [];
             const updates: Record<string, unknown> = {};
             for (const region of state.definition.states) {
-              const result = visit(regionValue(value, region));
+              const result = visit(regionValue(value, region), name);
               if (!result) continue;
               // Leaving the parallel state preempts updates in its other regions.
               if (!containsState([region], stateConstructor(result.next), false)) return result;
@@ -818,16 +983,11 @@ function statechart<const C extends Contract>(contract: C) {
             if (steps.length)
               return { next: state.make({ ...(value as object), ...updates }), steps };
           }
-          if (source && source !== state) return undefined;
-          const allowed = candidates.filter((rule) => (rule.onDone ?? rule.from) === state);
-          if (!allowed.length) return undefined;
-          const next = handler({ state: value, payload });
-          const rule = allowed.find(({ to }) => to === stateConstructor(next));
-          if (!rule) throw new Error(`Message "${tag}" attempted an undeclared transition.`);
-          return { next, steps: [{ rule, next }] };
+          return take(rules.filter(({ all }) => !all));
         };
 
-        const result = visit(current);
+        let result: Result | undefined;
+        for (const name of names) if ((result = visit(current, name))) break;
         if (!result) return undefined;
         return {
           ...result,
@@ -840,33 +1000,6 @@ function statechart<const C extends Contract>(contract: C) {
     }
 
     return { definition, reducers, programs, implement };
-  };
-}
-
-export function Actor<Self>() {
-  return <
-    const Id extends string,
-    const Fields extends Schema.Struct.Fields,
-    const Root extends State,
-    const Messages extends MessageGroup,
-    const T extends readonly Transition<
-      NoInfer<StateAndDescendants<Root>>,
-      NoInfer<MessageName<Messages>>,
-      NoInfer<ScheduledTag<Messages>>
-    >[],
-  >(
-    id: Id,
-    fields: Fields,
-    options: {
-      readonly state: Root;
-      readonly initial?: NoInfer<SnapshotState<Root>>;
-      readonly messages: Messages;
-      readonly transitions: T;
-    },
-  ) => {
-    const contract = { id, type: "program", incoming: options.messages } as const;
-    const chart = statechart(contract)(options);
-    return Object.assign(Schema.TaggedClass<Self>()(id, fields), chart);
   };
 }
 
@@ -913,32 +1046,16 @@ export function createActor<
   options?: { readonly initial?: NoInfer<ActorState<Chart["definition"]["state"]>> },
 ) {
   type Current = ActorState<Chart["definition"]["state"]>;
-  const completions = new Map<State, string>();
-  for (const { onDone, tag } of implementation.definition.transitions) {
-    if (onDone) completions.set(onDone, tag);
-  }
-  function settle(state: Current): Current {
-    while (completions.size > 0) {
-      const completion = [...activeStates(state)].find(
-        ({ state, value }) => completions.has(state) && isComplete(state, value),
-      );
-      if (!completion) break;
-      const tag = completions.get(completion.state)!;
-      const result = implementation.reduce(state, tag, completion.value, completion.state);
-      if (!result) throw new Error(`Missing completion transition for "${tag}".`);
-      state = result.next as Current;
-    }
-    return state;
-  }
   const current = Ref.makeUnsafe<Current>(
-    settle(initialActorState(implementation.definition, options?.initial)),
+    initialActorState(implementation.definition, options?.initial),
   );
   return createActorHandle(
     implementation.definition.messages as Chart["definition"]["messages"],
     () => Ref.get(current),
     (tag, payload) =>
-      Ref.update(current, (state) =>
-        settle((implementation.reduce(state, tag, payload)?.next as Current) ?? state),
+      Ref.update(
+        current,
+        (state) => (implementation.reduce(state, tag, payload)?.next as Current) ?? state,
       ),
   );
 }

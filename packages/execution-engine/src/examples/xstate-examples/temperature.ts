@@ -5,7 +5,7 @@ import * as Core from "../../core.ts";
 const Value = Schema.Union([Schema.Number, Schema.String, Schema.Undefined]);
 class Reading extends Core.State<Reading>()("reading", { tempC: Value, tempF: Value }) {}
 
-class Temperature extends Core.Program<Temperature>()("Temperature", {
+class Temperature extends Core.Actor<Temperature>()("Temperature", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("CELSIUS", { payload: { value: Schema.String } }),
     Core.Message.make("FAHRENHEIT", { payload: { value: Schema.String } }),

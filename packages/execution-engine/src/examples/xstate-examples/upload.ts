@@ -25,13 +25,8 @@ class Chunks extends Core.Program<Chunks>()("Chunks", {
   ),
 }) {}
 
-class Upload extends Core.Program<Upload>()("Upload", {
-  incoming: Core.MessageGroup.make(
-    Core.Message.make("start"),
-    Core.Message.make("cancel"),
-    Core.Message.make("chunk", { payload: { bytes: Schema.Number } }),
-  ),
-  onDone: [Complete, Cancelled],
+class Upload extends Core.Actor<Upload>()("Upload", {
+  incoming: Core.MessageGroup.make(Core.Message.make("start"), Core.Message.make("cancel")),
 }) {}
 
 const chart = Upload.statechart({
@@ -39,6 +34,7 @@ const chart = Upload.statechart({
   transitions: [
     Core.transition({ from: Idle, tag: "start", to: Uploading, triggers: Chunks }),
     Core.transition({ from: Uploading, tag: "chunk", to: [Uploading, Complete] }),
+    Core.transition({ from: Uploading, when: Chunks.Stopped, to: Idle }),
     Core.transition({ from: Uploading, tag: "cancel", to: Cancelled }),
   ],
 });
@@ -53,6 +49,7 @@ export const machine = chart.implement({
       return sent === state.total ? new Complete(data) : new Uploading(data);
     },
     cancel: ({ state }) => new Cancelled(progress(state)),
+    Chunks: { Stopped: ({ state }) => new Idle(progress(state)) },
   },
   programs: {
     Chunks: ({ emit }) =>

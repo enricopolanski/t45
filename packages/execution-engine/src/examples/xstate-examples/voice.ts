@@ -37,7 +37,7 @@ class VoiceState extends Core.State<VoiceState>()(
   },
 ) {}
 
-class Voice extends Core.Program<Voice>()("Voice", {
+class Voice extends Core.Actor<Voice>()("Voice", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("answered"),
     Core.Message.make("utterance", { payload: { text: Schema.String } }),
@@ -45,7 +45,6 @@ class Voice extends Core.Program<Voice>()("Voice", {
     Core.Message.make("speechDuration"),
     Core.Message.make("holdMusic"),
   ),
-  onDone: [Ended],
 }) {}
 
 const chart = Voice.statechart({

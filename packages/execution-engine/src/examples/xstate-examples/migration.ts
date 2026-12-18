@@ -15,22 +15,16 @@ class MigrationState extends Core.State<MigrationState>()(
 ) {}
 
 class SubmitFeedback extends Core.Program<SubmitFeedback>()("SubmitFeedback", {
-  input: Schema.Union([Editing, Submitting]),
-  outgoing: Core.MessageGroup.make(
-    Core.Message.make("saved", { payload: Schema.String }),
-    Core.Message.make("declined", { payload: Schema.String }),
-  ),
+  input: Submitting,
+  outgoing: Core.MessageGroup.make(Core.Message.make("saved", { payload: Schema.String })),
 }) {}
 
-class Migration extends Core.Program<Migration>()("Migration", {
+class Migration extends Core.Actor<Migration>()("Migration", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("rate", { payload: { rating: Schema.Number } }),
     Core.Message.make("comment", { payload: { comment: Schema.String } }),
     Core.Message.make("submit"),
-    Core.Message.make("saved", { payload: Schema.String }),
-    Core.Message.make("declined", { payload: Schema.String }),
   ),
-  onDone: [Submitted],
 }) {}
 
 const chart = Migration.statechart({
@@ -38,14 +32,10 @@ const chart = Migration.statechart({
   transitions: [
     Core.transition({ from: Editing, tag: "rate", to: Editing }),
     Core.transition({ from: Editing, tag: "comment", to: Editing }),
-    Core.transition({
-      from: Editing,
-      tag: "submit",
-      to: [Editing, Submitting],
-      triggers: SubmitFeedback,
-    }),
+    Core.transition({ from: Editing, tag: "submit", to: Editing }),
+    Core.transition({ from: Editing, tag: "submit", to: Submitting, triggers: SubmitFeedback }),
     Core.transition({ from: Submitting, tag: "saved", to: Submitted }),
-    Core.transition({ from: Submitting, tag: "declined", to: Editing }),
+    Core.transition({ from: Submitting, when: SubmitFeedback.Stopped, to: Editing }),
   ],
 });
 
@@ -59,12 +49,12 @@ export const machine = chart.implement({
         ? new Submitting({ rating: state.rating, comment: state.comment })
         : state,
     saved: ({ payload }) => new Submitted({ id: payload }),
-    declined: ({ state }) => new Editing({ rating: state.rating, comment: state.comment }),
+    SubmitFeedback: {
+      Stopped: ({ state }) => new Editing({ rating: state.rating, comment: state.comment }),
+    },
   },
   programs: {
     SubmitFeedback: ({ input, emit }) =>
-      input._tag === "editing"
-        ? Effect.void
-        : Effect.andThen(Effect.sleep(50), emit.saved("fb-" + input.rating)),
+      Effect.andThen(Effect.sleep(50), emit.saved("fb-" + input.rating)),
   },
 });

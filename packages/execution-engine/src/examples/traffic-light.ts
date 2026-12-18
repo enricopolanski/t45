@@ -10,23 +10,20 @@ class TrafficLightState extends Core.State<TrafficLightState>()(
   { states: [Red, Green, Yellow], initial: Red },
 ) {}
 
-export class TrafficLightActor extends Core.Actor<TrafficLightActor>()(
-  "TrafficLightActor",
-  {},
-  {
-    state: TrafficLightState,
-    messages: Core.MessageGroup.make(
-      Core.Message.make("GO"),
-      Core.Message.make("CAUTION"),
-      Core.Message.make("STOP"),
-    ),
-    transitions: [
-      Core.transition({ from: Red, tag: "GO", after: "1 second", to: Green }),
-      Core.transition({ from: Green, tag: "CAUTION", after: "1 second", to: Yellow }),
-      Core.transition({ from: Yellow, tag: "STOP", after: "1 second", to: Red }),
-    ],
-  },
-) {}
+const TrafficLightActor = Core.Actor()("TrafficLightActor", {
+  incoming: Core.MessageGroup.make(
+    Core.Message.make("GO"),
+    Core.Message.make("CAUTION"),
+    Core.Message.make("STOP"),
+  ),
+}).statechart({
+  state: TrafficLightState,
+  transitions: [
+    Core.transition({ from: Red, tag: "GO", after: "1 second", to: Green }),
+    Core.transition({ from: Green, tag: "CAUTION", after: "1 second", to: Yellow }),
+    Core.transition({ from: Yellow, tag: "STOP", after: "1 second", to: Red }),
+  ],
+});
 
 export const trafficLight = TrafficLightActor.implement({
   reducers: {

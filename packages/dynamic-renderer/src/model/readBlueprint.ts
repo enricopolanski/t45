@@ -1,21 +1,19 @@
-import {
-  type MessageGroup,
-  outcomeTag,
-  type State,
-  type Statechart,
-} from "@t45/execution-engine/core";
+import type { MessageGroup, State, Statechart } from "@t45/execution-engine/core";
 import * as Schema from "effect/Schema";
 
-import type {
-  Blueprint,
-  BlueprintProgram,
-  BlueprintState,
-  BlueprintTransition,
-  Field,
-  FieldType,
-  Payload,
-  Trigger,
+import {
+  type Blueprint,
+  type BlueprintMessage,
+  type BlueprintProgram,
+  type BlueprintState,
+  type BlueprintTransition,
+  type Field,
+  type FieldType,
+  type Payload,
+  stops,
+  type Trigger,
 } from "./blueprint.ts";
+import { makeUnique } from "./editBlueprint.ts";
 
 type Definition = Statechart["definition"];
 
@@ -25,7 +23,12 @@ const fieldTypesByTag: Readonly<Record<string, FieldType>> = {
   Boolean: "boolean",
 };
 
-const readType = (schema: Schema.Constraint) => fieldTypesByTag[schema.ast._tag] ?? "unknown";
+/** An optional field reads as its type or nothing: it's the type that counts here. */
+function readType({ ast }: Schema.Constraint): FieldType {
+  const [only, ...others] =
+    ast._tag === "Union" ? ast.types.filter(({ _tag }) => _tag !== "Undefined") : [ast];
+  return (others.length === 0 && only && fieldTypesByTag[only._tag]) || "unknown";
+}
 
 function readFields(schema: Schema.Top | undefined): readonly Field[] | undefined {
   if (!schema || !("fields" in schema)) return undefined;
@@ -45,114 +48,111 @@ export function indexStatePaths(root: State) {
     const { definition } = state;
     const path = parent === null ? definition.id : `${parent}/${definition.id}`;
     if (!paths.has(state)) paths.set(state, path);
-    if (definition.type === "compound") for (const child of definition.states) index(child, path);
+    if (definition.type !== "atomic") for (const child of definition.states) index(child, path);
   }
-  if (root.definition.type === "atomic") index(root, null);
+  // The root of a chart is only shown if it can be active itself.
+  if (root.definition.type !== "compound") index(root, null);
   else for (const child of root.definition.states) index(child, null);
   return paths;
 }
 
-const readNames = (group: MessageGroup | undefined) =>
-  group?.messages.map(({ type }) => type) ?? [];
+const readMessages = (group: MessageGroup | undefined): readonly BlueprintMessage[] =>
+  group?.messages.map(({ type, payload }) => ({ name: type, payload: readPayload(payload) })) ?? [];
 
 /** Reads the chart out of an engine definition. State ids are their paths. */
 export function readBlueprint(definition: Definition): Blueprint {
   const { state: root, transitions: edges } = definition;
   const paths = indexStatePaths(root);
   const getPath = (state: State) => paths.get(state) ?? root.definition.id;
-  const finals = new Set<State>(definition.onDone);
 
   const states: BlueprintState[] = [];
   function readState(state: State, parent: string | null) {
     const { definition } = state;
     const path = parent === null ? definition.id : `${parent}/${definition.id}`;
+    // The engine keeps the states of the regions in fields of their own.
+    const regions =
+      definition.type === "parallel"
+        ? definition.states.map(({ definition }) => definition.id)
+        : [];
     states.push({
       id: path,
       name: definition.id,
       parent,
-      fields: readFields(state) ?? [],
-      isFinal: finals.has(state),
+      fields: (readFields(state) ?? []).filter(({ name }) => !regions.includes(name)),
       ...(definition.type === "compound" && { initial: getPath(definition.initial) }),
+      ...(definition.type === "parallel" && { isParallel: true }),
     });
     if (definition.type === "atomic") return;
-    for (const child of definition.onDone) finals.add(child);
     for (const child of definition.states) readState(child, path);
   }
-  if (root.definition.type === "atomic") readState(root, null);
+  if (root.definition.type !== "compound") readState(root, null);
   else for (const child of root.definition.states) readState(child, null);
 
+  const messages: BlueprintMessage[] = [
+    ...(definition.start === undefined ? [] : [{ name: definition.start, payload: [] }]),
+    ...readMessages(definition.messages),
+  ];
   const programs = new Map<string, BlueprintProgram>();
-  const outcomes = new Map<string, Trigger>();
-  const messages = readNames(definition.messages);
   for (const { triggers } of edges) {
     if (!triggers || programs.has(triggers.definition.id)) continue;
-    const { id, input, onDone = [], onError, outgoing } = triggers.definition;
+    const { id, input, outgoing } = triggers.definition;
+    const emitted = readMessages(outgoing);
     programs.set(id, {
       name: id,
       input: readFields(input) ?? [],
-      outcomes: onDone.map((outcome) => ({
-        name: outcome.definition.id,
-        fields: readFields(outcome) ?? [],
-      })),
-      canFail: onError !== undefined,
       accepts: triggers.forward ?? [],
-      emits: readNames(outgoing).filter((name) => messages.includes(name)),
+      emits: emitted.map(({ name }) => name),
     });
-    outcomes.set(outcomeTag(id), { type: "failure", program: id });
-    for (const { definition: outcome } of onDone)
-      outcomes.set(outcomeTag(id, outcome.id), {
-        type: "outcome",
-        program: id,
-        outcome: outcome.id,
-      });
+    messages.push(
+      ...emitted.filter(({ name }) => !messages.some((message) => message.name === name)),
+    );
   }
 
-  function readTrigger({ onDone, tag, after }: (typeof edges)[number]): Trigger {
-    if (onDone) return { type: "completion", child: getPath(onDone) };
-    return (
-      outcomes.get(tag) ?? {
-        type: "message",
-        message: tag,
-        ...(after !== undefined && {
-          after: typeof after === "number" ? `${after / 1000} seconds` : after,
-        }),
-        // The engine sends this one itself as soon as the actor runs.
-        ...(tag === definition.start && { after: "0 seconds" }),
-      }
-    );
+  function readTrigger({ when, tag, after }: (typeof edges)[number]): Trigger {
+    const stop = stops.find((stop) => stop === when?.state.definition.id);
+    if (when && stop) return { type: "stop", program: when.program, stop };
+    return {
+      type: "message",
+      message: tag,
+      ...(after !== undefined && {
+        after: typeof after === "number" ? `${after / 1000} seconds` : after,
+      }),
+      // The engine sends this one itself as soon as the actor runs.
+      ...(tag === definition.start && { after: "0 seconds" }),
+    };
   }
 
   const transitions = new Map<string, BlueprintTransition>();
   for (const edge of edges) {
     const from = getPath(edge.from);
-    const id = `${from}:${edge.tag}`;
+    const id = [from, edge.tag, ...(edge.all ?? []).map(getPath)].join(":");
     const known = transitions.get(id);
     const starts = edge.triggers?.definition.id;
-    const branch = {
-      to: getPath(edge.to),
-      values: {},
-      ...(starts !== undefined && { starts }),
-    };
+    const branch = { to: getPath(edge.to), values: {}, ...(starts !== undefined && { starts }) };
+    // One branch per way the description gives to this target.
+    const branches = edge.description?.map((path) => ({ ...branch, path })) ?? [branch];
     transitions.set(id, {
       id,
       from,
+      ...(edge.all && { all: edge.all.map(getPath) }),
       on: known?.on ?? readTrigger(edge),
-      branches: [...(known?.branches ?? []), branch],
+      branches: [...(known?.branches ?? []), ...branches],
     });
   }
 
   return {
     name: definition.id,
-    rootName: root.definition.id,
+    // Around states that are a root of their own, the editor adds one.
+    rootName:
+      root.definition.type === "compound"
+        ? root.definition.id
+        : makeUnique(
+            `${definition.id}State`,
+            states.map(({ name }) => name),
+          ),
     states,
     initial: findInitial(definition, getPath),
-    messages: [
-      ...(definition.start === undefined ? [] : [{ name: definition.start, payload: [] }]),
-      ...definition.messages.messages.map(({ type, payload }) => ({
-        name: type,
-        payload: readPayload(payload),
-      })),
-    ],
+    messages,
     programs: [...programs.values()],
     transitions: [...transitions.values()],
   };

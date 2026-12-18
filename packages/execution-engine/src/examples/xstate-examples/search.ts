@@ -44,26 +44,18 @@ class SearchState extends Core.State<SearchState>()(
   },
 ) {}
 
-class Debounce extends Core.Program<Debounce>()("Debounce", {
-  input: Schema.Union([Empty, Debouncing]),
-  outgoing: Core.MessageGroup.make(Core.Message.make("SEARCH")),
-}) {}
+class Debounce extends Core.Program<Debounce>()("Debounce", {}) {}
 
 class SearchCorpus extends Core.Program<SearchCorpus>()("SearchCorpus", {
   input: Searching,
-  onDone: [Results, NoResults],
-  onError: Schema.String,
+  outgoing: Core.MessageGroup.make(
+    Core.Message.make("FOUND", { payload: { matches: Schema.Array(Schema.String) } }),
+  ),
 }) {}
 
-const search = Core.invoke(SearchCorpus, {
-  onDone: { results: Results, noResults: NoResults },
-  onError: SearchError,
-});
-
-class Search extends Core.Program<Search>()("Search", {
+class Search extends Core.Actor<Search>()("Search", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("QUERY_CHANGED", { payload: { query: Schema.String } }),
-    Core.Message.make("SEARCH"),
     Core.Message.make("DISMISS"),
     Core.Message.make("HIGHLIGHT_NEXT"),
     Core.Message.make("HIGHLIGHT_PREV"),
@@ -74,49 +66,34 @@ class Search extends Core.Program<Search>()("Search", {
 const chart = Search.statechart({
   state: SearchState,
   transitions: [
-    Core.transition({
-      from: Empty,
-      tag: "QUERY_CHANGED",
-      to: [Empty, Debouncing],
-      triggers: Debounce,
-    }),
-    Core.transition({
-      from: Debouncing,
-      tag: "QUERY_CHANGED",
-      to: [Empty, Debouncing],
-      triggers: Debounce,
-    }),
-    Core.transition({
-      from: Searching,
-      tag: "QUERY_CHANGED",
-      to: [Empty, Debouncing],
-      triggers: Debounce,
-    }),
-    Core.transition({
-      from: Results,
-      tag: "QUERY_CHANGED",
-      to: [Empty, Debouncing],
-      triggers: Debounce,
-    }),
-    Core.transition({
-      from: NoResults,
-      tag: "QUERY_CHANGED",
-      to: [Empty, Debouncing],
-      triggers: Debounce,
-    }),
+    Core.transition({ from: Empty, tag: "QUERY_CHANGED", to: Empty }),
+    Core.transition({ from: Empty, tag: "QUERY_CHANGED", to: Debouncing, triggers: Debounce }),
+    Core.transition({ from: Debouncing, tag: "QUERY_CHANGED", to: Empty }),
+    Core.transition({ from: Debouncing, tag: "QUERY_CHANGED", to: Debouncing, triggers: Debounce }),
+    Core.transition({ from: Searching, tag: "QUERY_CHANGED", to: Empty }),
+    Core.transition({ from: Searching, tag: "QUERY_CHANGED", to: Debouncing, triggers: Debounce }),
+    Core.transition({ from: Results, tag: "QUERY_CHANGED", to: Empty }),
+    Core.transition({ from: Results, tag: "QUERY_CHANGED", to: Debouncing, triggers: Debounce }),
+    Core.transition({ from: NoResults, tag: "QUERY_CHANGED", to: Empty }),
+    Core.transition({ from: NoResults, tag: "QUERY_CHANGED", to: Debouncing, triggers: Debounce }),
+    Core.transition({ from: SearchError, tag: "QUERY_CHANGED", to: Empty }),
     Core.transition({
       from: SearchError,
       tag: "QUERY_CHANGED",
-      to: [Empty, Debouncing],
+      to: Debouncing,
       triggers: Debounce,
     }),
+    Core.transition({ from: Chosen, tag: "QUERY_CHANGED", to: Empty }),
+    Core.transition({ from: Chosen, tag: "QUERY_CHANGED", to: Debouncing, triggers: Debounce }),
     Core.transition({
-      from: Chosen,
-      tag: "QUERY_CHANGED",
-      to: [Empty, Debouncing],
-      triggers: Debounce,
+      from: Debouncing,
+      when: Debounce.Ended,
+      to: Searching,
+      triggers: SearchCorpus,
     }),
-    Core.transition({ from: Debouncing, tag: "SEARCH", to: Searching, triggers: search }),
+    Core.transition({ from: Debouncing, when: Debounce.Stopped, to: SearchError }),
+    Core.transition({ from: Searching, tag: "FOUND", to: [Results, NoResults] }),
+    Core.transition({ from: Searching, when: SearchCorpus.Stopped, to: SearchError }),
     Core.transition({ from: Empty, tag: "DISMISS", to: Empty }),
     Core.transition({ from: Debouncing, tag: "DISMISS", to: Empty }),
     Core.transition({ from: Searching, tag: "DISMISS", to: Empty }),
@@ -135,7 +112,27 @@ export const machine = chart.implement({
   reducers: {
     QUERY_CHANGED: ({ payload }) =>
       payload.query.trim() ? new Debouncing(payload) : new Empty(payload),
-    SEARCH: ({ state }) => new Searching({ query: state.query }),
+    Debounce: {
+      Ended: ({ state }) => new Searching({ query: state.query }),
+      Stopped: ({ state, payload }) =>
+        new SearchError({
+          query: state.query,
+          errorMessage: payload._tag === "Failed" ? payload.error : payload._tag,
+        }),
+    },
+    FOUND: ({ state: { query }, payload }) => {
+      const [first, ...rest] = payload.matches;
+      return first === undefined
+        ? new NoResults({ query })
+        : new Results({ query, results: [first, ...rest], highlighted: 0 });
+    },
+    SearchCorpus: {
+      Stopped: ({ state, payload }) =>
+        new SearchError({
+          query: state.query,
+          errorMessage: payload._tag === "Failed" ? payload.error : payload._tag,
+        }),
+    },
     DISMISS: ({ state }) => new Empty({ query: state.query }),
     HIGHLIGHT_NEXT: ({ state }) =>
       new Results({ ...state, highlighted: (state.highlighted + 1) % state.results.length }),
@@ -148,23 +145,14 @@ export const machine = chart.implement({
       const selected = state.results[state.highlighted] ?? state.results[0];
       return new Chosen({ query: selected, selected });
     },
-    SearchCorpus: {
-      onDone: { results: ({ payload }) => payload, noResults: ({ payload }) => payload },
-      onError: ({ state, payload }) =>
-        new SearchError({ query: state.query, errorMessage: payload }),
-    },
   },
   programs: {
-    Debounce: ({ input, emit }) =>
-      input._tag === "empty" ? Effect.void : Effect.andThen(Effect.sleep(300), emit.SEARCH()),
-    SearchCorpus: ({ input: { query } }) =>
+    Debounce: () => Effect.sleep(300),
+    SearchCorpus: ({ input: { query }, emit }) =>
       Effect.gen(function* () {
         yield* Effect.sleep(600);
         if (query.includes("err")) return yield* Effect.fail('Search failed for "' + query + '"');
-        const [first, ...rest] = corpus.filter((s) => s.includes(query.toLowerCase()));
-        return first === undefined
-          ? new NoResults({ query })
-          : new Results({ query, results: [first, ...rest], highlighted: 0 });
+        yield* emit.FOUND({ matches: corpus.filter((s) => s.includes(query.toLowerCase())) });
       }),
   },
 });

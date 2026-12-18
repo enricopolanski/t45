@@ -11,31 +11,24 @@ class AwaitingConfirmation extends Core.State<AwaitingConfirmation>()("awaitingC
 class Completed extends Core.State<Completed>()("completed", { orderId: Schema.String }) {}
 class Cancelling extends Core.State<Cancelling>()("cancelling", { orderId: Schema.String }) {}
 export class Cancelled extends Core.State<Cancelled>()("cancelled", { orderId: Schema.String }) {}
+/** The clock or the cancellation broke, so a person has to look at the order. */
+class Broken extends Core.State<Broken>()("broken", { orderId: Schema.String }) {}
 
 class DeadlineState extends Core.State<DeadlineState>()(
   "DeadlineState",
   {},
-  { states: [Starting, AwaitingConfirmation, Completed, Cancelling, Cancelled], initial: Starting },
+  {
+    states: [Starting, AwaitingConfirmation, Completed, Cancelling, Cancelled, Broken],
+    initial: Starting,
+  },
 ) {}
 
-class DeadlineClock extends Core.Program<DeadlineClock>()("DeadlineClock", {
-  outgoing: Core.MessageGroup.make(Core.Message.make("deadline")),
-}) {}
+class DeadlineClock extends Core.Program<DeadlineClock>()("DeadlineClock", {}) {}
 
-class CancelOrder extends Core.Program<CancelOrder>()("CancelOrder", {
-  input: Cancelling,
-  onDone: [Cancelled],
-}) {}
+class CancelOrder extends Core.Program<CancelOrder>()("CancelOrder", { input: Cancelling }) {}
 
-const cancelOrder = Core.invoke(CancelOrder, { onDone: { cancelled: Cancelled } });
-
-class Deadline extends Core.Program<Deadline>()("Deadline", {
-  incoming: Core.MessageGroup.make(
-    Core.Message.make("confirm"),
-    Core.Message.make("ship"),
-    Core.Message.make("deadline"),
-  ),
-  onDone: [Completed, Cancelled],
+class Deadline extends Core.Actor<Deadline>()("Deadline", {
+  incoming: Core.MessageGroup.make(Core.Message.make("confirm"), Core.Message.make("ship")),
 }) {}
 
 const chart = Deadline.statechart({
@@ -56,10 +49,13 @@ const chart = Deadline.statechart({
     }),
     Core.transition({
       from: AwaitingConfirmation,
-      tag: "deadline",
+      when: DeadlineClock.Ended,
       to: Cancelling,
-      triggers: cancelOrder,
+      triggers: CancelOrder,
     }),
+    Core.transition({ from: AwaitingConfirmation, when: DeadlineClock.Stopped, to: Broken }),
+    Core.transition({ from: Cancelling, when: CancelOrder.Ended, to: Cancelled }),
+    Core.transition({ from: Cancelling, when: CancelOrder.Stopped, to: Broken }),
   ],
 });
 
@@ -69,12 +65,17 @@ export const machine = chart.implement({
     begin: ({ state }) => new AwaitingConfirmation({ orderId: state.orderId, confirmed: false }),
     confirm: ({ state }) => new AwaitingConfirmation({ ...state, confirmed: true }),
     ship: ({ state }) => (state.confirmed ? new Completed({ orderId: state.orderId }) : state),
-    deadline: ({ state }) => new Cancelling({ orderId: state.orderId }),
-    CancelOrder: { onDone: { cancelled: ({ payload }) => payload } },
+    DeadlineClock: {
+      Ended: ({ state }) => new Cancelling({ orderId: state.orderId }),
+      Stopped: ({ state }) => new Broken({ orderId: state.orderId }),
+    },
+    CancelOrder: {
+      Ended: ({ state }) => new Cancelled({ orderId: state.orderId }),
+      Stopped: ({ state }) => new Broken({ orderId: state.orderId }),
+    },
   },
   programs: {
-    DeadlineClock: ({ emit }) => Effect.andThen(Effect.sleep(2000), emit.deadline()),
-    CancelOrder: ({ input }) =>
-      Effect.as(Effect.sleep(200), new Cancelled({ orderId: input.orderId })),
+    DeadlineClock: () => Effect.sleep(2000),
+    CancelOrder: () => Effect.sleep(200),
   },
 });

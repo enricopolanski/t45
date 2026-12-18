@@ -21,15 +21,13 @@ class ElevatorState extends Core.State<ElevatorState>()(
 ) {}
 
 class Travel extends Core.Program<Travel>()("Travel", {
-  input: Schema.Union([Moving, DoorsClosed, DoorsOpen]),
   outgoing: Core.MessageGroup.make(Core.Message.make("travelTime")),
 }) {}
 
-class Elevator extends Core.Program<Elevator>()("Elevator", {
+class Elevator extends Core.Actor<Elevator>()("Elevator", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("call", { payload: { floor: Schema.Number } }),
     Core.Message.make("closeDoors"),
-    Core.Message.make("travelTime"),
     Core.Message.make("doorsCloseDelay"),
   ),
 }) {}
@@ -37,23 +35,22 @@ class Elevator extends Core.Program<Elevator>()("Elevator", {
 const chart = Elevator.statechart({
   state: ElevatorState,
   transitions: [
-    Core.transition({ from: DoorsClosed, tag: "call", to: [Moving, DoorsOpen], triggers: Travel }),
+    Core.transition({ from: DoorsClosed, tag: "call", to: Moving, triggers: Travel }),
+    Core.transition({ from: DoorsClosed, tag: "call", to: DoorsOpen }),
     Core.transition({ from: Moving, tag: "call", to: Moving }),
     Core.transition({ from: DoorsOpen, tag: "call", to: DoorsOpen }),
     Core.transition({ from: Moving, tag: "travelTime", to: [Moving, DoorsOpen] }),
-    Core.transition({
-      from: DoorsOpen,
-      tag: "closeDoors",
-      to: [DoorsClosed, Moving],
-      triggers: Travel,
-    }),
+    Core.transition({ from: Moving, when: Travel.Stopped, to: DoorsClosed }),
+    Core.transition({ from: DoorsOpen, tag: "closeDoors", to: Moving, triggers: Travel }),
+    Core.transition({ from: DoorsOpen, tag: "closeDoors", to: DoorsClosed }),
     Core.transition({
       from: DoorsOpen,
       tag: "doorsCloseDelay",
-      to: [DoorsClosed, Moving],
+      to: Moving,
       after: 3000,
       triggers: Travel,
     }),
+    Core.transition({ from: DoorsOpen, tag: "doorsCloseDelay", to: DoorsClosed, after: 3000 }),
   ],
 });
 
@@ -65,8 +62,7 @@ export const machine = chart.implement({
       const { queue, currentFloor } = state;
       if (floor === currentFloor)
         return state._tag === "doorsClosed" ? new DoorsOpen({ currentFloor, queue }) : state;
-      if (state._tag !== "doorsClosed" && queue.includes(floor)) return state;
-      const data = { currentFloor, queue: [...queue, floor] };
+      const data = { currentFloor, queue: queue.includes(floor) ? queue : [...queue, floor] };
       return state._tag === "doorsOpen" ? new DoorsOpen(data) : new Moving(data);
     },
     closeDoors: ({ state }) => close(state),
@@ -79,11 +75,11 @@ export const machine = chart.implement({
         ? new DoorsOpen({ currentFloor, queue })
         : new Moving({ ...state, currentFloor });
     },
+    Travel: {
+      Stopped: ({ state: { currentFloor, queue } }) => new DoorsClosed({ currentFloor, queue }),
+    },
   },
   programs: {
-    Travel: ({ input, emit }) =>
-      input._tag === "moving"
-        ? Effect.forever(Effect.andThen(Effect.sleep(900), emit.travelTime()))
-        : Effect.void,
+    Travel: ({ emit }) => Effect.forever(Effect.andThen(Effect.sleep(900), emit.travelTime())),
   },
 });

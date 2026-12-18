@@ -11,7 +11,7 @@ class CheckoutState extends Core.State<CheckoutState>()(
   { states: [Shopping, Paid], initial: Shopping },
 ) {}
 
-class Checkout extends Core.Program<Checkout>()("Checkout", {
+class Checkout extends Core.Actor<Checkout>()("Checkout", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("addItem"),
     Core.Message.make("pay"),

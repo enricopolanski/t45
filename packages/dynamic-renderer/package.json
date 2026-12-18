@@ -9,10 +9,14 @@
     "test": "vp test run --config ../../vite.base.config.ts --dir ."
   },
   "dependencies": {
-    "@dagrejs/dagre": "^3.1.4",
+    "@pierre/theme": "1.1.0",
+    "@shikijs/core": "4.2.0",
+    "@shikijs/engine-oniguruma": "4.2.0",
+    "@shikijs/langs": "4.2.0",
     "@t45/execution-engine": "workspace:*",
     "@xyflow/react": "^13.0.3",
     "effect": "catalog:",
+    "elkjs": "0.11.1",
     "lucide-react": "^0.564.0",
     "react": "19.2.6",
     "react-dom": "19.2.6",

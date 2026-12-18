@@ -31,7 +31,7 @@ class VendingState extends Core.State<VendingState>()(
   { states: [Idle, Dispensing, ReturningChange], initial: Idle },
 ) {}
 
-class Vending extends Core.Program<Vending>()("Vending", {
+class Vending extends Core.Actor<Vending>()("Vending", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("insertCoin", { payload: { value: Schema.Number } }),
     Core.Message.make("select", { payload: { id: Item } }),

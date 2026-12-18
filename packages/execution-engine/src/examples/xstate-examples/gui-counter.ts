@@ -4,7 +4,7 @@ import * as Core from "../../core.ts";
 
 class Counter extends Core.State<Counter>()("counter", { count: Schema.Number }) {}
 
-class GuiCount extends Core.Program<GuiCount>()("GuiCount", {
+class GuiCount extends Core.Actor<GuiCount>()("GuiCount", {
   incoming: Core.MessageGroup.make(Core.Message.make("INCREMENT")),
 }) {}
 

@@ -7,6 +7,10 @@
     // The overrides in pnpm-workspace.yaml use catalog entries, and knip doesn't read overrides.
     "catalog": "off",
   },
+  // The chart editor loads these examples with `import.meta.glob`, which knip doesn't follow.
+  "ignoreIssues": {
+    "packages/execution-engine/src/examples/decisions/*.ts": ["exports"],
+  },
   "workspaces": {
     ".": {
       // Keep vendored reference repositories outside the root project.

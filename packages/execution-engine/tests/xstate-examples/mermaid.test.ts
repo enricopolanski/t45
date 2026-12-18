@@ -23,13 +23,21 @@ it("shows each fault clock in a separate region with its own initial arrow", () 
   assert.equal(buzzer!.match(/beep after 800 ms/g)?.length, 2);
 });
 
-it("joins all three checks at one transition to approval", () => {
+it("lets each of the three checks lead to approval", () => {
   const diagram = toMermaid(ParallelChecks.machine);
   assert.equal(diagram.match(/^\s*--\s*$/gm)?.length, 2);
   assert.equal(diagram.match(/state "done" as/g)?.length, 3);
+  // Only approved and unavailable are ends: a check that is done still waits for the others.
+  assert.equal(diagram.match(/--> \[\*\]/g)?.length, 2);
+  // Each check goes from running to done, and the diagram says what approval waits for.
+  for (const check of ["inventory", "payment", "fraud"])
+    assert.match(
+      diagram,
+      new RegExp(`state "running" as (\\w+)\\s+state "done" as (\\w+)[^}]+\\1 --> \\2 : ${check}`),
+    );
   assert.match(
     diagram,
-    /state "checking" as (\w+)[\s\S]+state "approved" as (\w+)[\s\S]+\1 --> \2 : checkout\.onDone\.checking/,
+    /state "checking" as (\w+)[\s\S]+state "approved" as (\w+)[\s\S]+\1 --> \2 : approve after 0 ms \[inventory done, payment done, fraud done\]/,
   );
 });
 
@@ -38,8 +46,10 @@ it("shows both payment outcomes even though the reducer chooses one at runtime",
   assert.include(diagram, 'state "payment" as s3');
   assert.include(diagram, 'state "declined" as s4');
   assert.include(diagram, 'state "confirmed" as s5');
-  assert.include(diagram, "s3 --> s4 : pay");
-  assert.include(diagram, "s3 --> s5 : pay");
+  const [, choice] = diagram.match(/s3 --> (c\d+) : pay/) ?? [];
+  assert.include(diagram, `state ${choice} <<choice>>`);
+  assert.include(diagram, `${choice} --> s4`);
+  assert.include(diagram, `${choice} --> s5`);
   assert.include(diagram, "s5 --> [*]");
 });
 
@@ -62,10 +72,10 @@ it("shows the review deadline and both terminal states", () => {
   );
 });
 
-it("labels the invocation, outcomes and retry delay on the fetch chart", () => {
+it("labels the program, how it stopped and the retry delay on the fetch chart", () => {
   const diagram = toMermaid(Fetch.machine);
   assert.include(diagram, "FETCH / FetchGreeting");
-  assert.include(diagram, "FetchGreeting.onDone.success");
-  assert.include(diagram, "FetchGreeting.onError");
+  assert.include(diagram, "FETCHED");
+  assert.include(diagram, "FetchGreeting.Stopped");
   assert.include(diagram, "retryDelay after 1000 ms / FetchGreeting");
 });

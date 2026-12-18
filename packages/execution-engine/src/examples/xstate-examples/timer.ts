@@ -13,17 +13,15 @@ class TimerState extends Core.State<TimerState>()(
 ) {}
 
 class Ticks extends Core.Program<Ticks>()("Ticks", {
-  input: Schema.Union([Running, Stopped]),
   outgoing: Core.MessageGroup.make(Core.Message.make("TICK")),
 }) {}
 
-class Timer extends Core.Program<Timer>()("Timer", {
+class Timer extends Core.Actor<Timer>()("Timer", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("minute"),
     Core.Message.make("second"),
     Core.Message.make("start"),
     Core.Message.make("stop"),
-    Core.Message.make("TICK"),
     Core.Message.make("reset"),
   ),
 }) {}
@@ -33,9 +31,11 @@ const chart = Timer.statechart({
   transitions: [
     Core.transition({ from: Stopped, tag: "minute", to: Stopped }),
     Core.transition({ from: Stopped, tag: "second", to: Stopped }),
-    Core.transition({ from: Stopped, tag: "start", to: [Stopped, Running], triggers: Ticks }),
+    Core.transition({ from: Stopped, tag: "start", to: Running, triggers: Ticks }),
+    Core.transition({ from: Stopped, tag: "start", to: Stopped }),
     Core.transition({ from: Running, tag: "stop", to: Stopped }),
     Core.transition({ from: Running, tag: "TICK", to: [Running, Stopped] }),
+    Core.transition({ from: Running, when: Ticks.Stopped, to: Stopped }),
     Core.transition({ from: Running, tag: "reset", to: Stopped }),
     Core.transition({ from: Stopped, tag: "reset", to: Stopped }),
   ],
@@ -51,11 +51,9 @@ export const machine = chart.implement({
     reset: () => initial,
     TICK: ({ state }) =>
       state.seconds <= 1 ? initial : new Running({ seconds: state.seconds - 1 }),
+    Ticks: { Stopped: ({ state }) => new Stopped({ seconds: state.seconds }) },
   },
   programs: {
-    Ticks: ({ input, emit }) =>
-      input._tag === "running"
-        ? Effect.forever(Effect.andThen(Effect.sleep(1000), emit.TICK()))
-        : Effect.void,
+    Ticks: ({ emit }) => Effect.forever(Effect.andThen(Effect.sleep(1000), emit.TICK())),
   },
 });

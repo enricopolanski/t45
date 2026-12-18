@@ -9,7 +9,7 @@ class ReviewStatusState extends Core.State<ReviewStatusState>()(
   { states: [Pending, Approved], initial: Pending },
 ) {}
 
-class ReviewStatus extends Core.Program<ReviewStatus>()("ReviewStatus", {
+class ReviewStatus extends Core.Actor<ReviewStatus>()("ReviewStatus", {
   incoming: Core.MessageGroup.make(Core.Message.make("APPROVE")),
 }) {}
 

@@ -16,7 +16,7 @@ class Directory extends Core.State<Directory>()("directory", {
   nextId: Schema.Number,
 }) {}
 
-class Crud extends Core.Program<Crud>()("Crud", {
+class Crud extends Core.Actor<Crud>()("Crud", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("filter", { payload: { value: Schema.String } }),
     Core.Message.make("name", { payload: { value: Schema.String } }),

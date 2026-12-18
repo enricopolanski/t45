@@ -32,12 +32,7 @@ class Batch extends Core.Program<Batch>()("Batch", {
   ),
 }) {}
 
-class ProvisionBatch extends Core.Program<ProvisionBatch>()("ProvisionBatch", {
-  incoming: Core.MessageGroup.make(
-    Core.Message.make("itemSettled", { payload: { result: Result } }),
-  ),
-  onDone: [Done],
-}) {}
+class ProvisionBatch extends Core.Actor<ProvisionBatch>()("ProvisionBatch", {}) {}
 
 const chart = ProvisionBatch.statechart({
   state: ProvisionBatchState,
@@ -45,6 +40,7 @@ const chart = ProvisionBatch.statechart({
   transitions: [
     Core.transition({ from: Starting, tag: "begin", to: Processing, triggers: Batch }),
     Core.transition({ from: Processing, tag: "itemSettled", to: [Processing, Done] }),
+    Core.transition({ from: Processing, when: Batch.Stopped, to: Done }),
   ],
 });
 
@@ -64,6 +60,16 @@ export const machine = chart.implement({
         ? new Done({ results })
         : new Processing({ ...state, results });
     },
+    Batch: {
+      Stopped: ({ state, payload }) => {
+        const status = "failed: " + (payload._tag === "Failed" ? payload.error : payload._tag);
+        return new Done({
+          results: state.orders.map(
+            ({ id }) => state.results.find((result) => result.id === id) ?? { id, status },
+          ),
+        });
+      },
+    },
   },
   programs: {
     Batch: ({ input, emit }) =>
@@ -75,7 +81,7 @@ export const machine = chart.implement({
               const actor = yield* Adapter.createActor(provision, {
                 initial: new StartOrder({ order }),
               });
-              const outcome = yield* Effect.orDie(actor.waitFor(Provisioned, Failed));
+              const outcome = yield* actor.waitFor(Provisioned, Failed);
               const status =
                 outcome._tag === "failed" ? "failed: " + outcome.problem : "provisioned";
               yield* emit.itemSettled({ result: { id: order.id, status } });

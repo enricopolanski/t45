@@ -40,30 +40,29 @@ class ProvisionState extends Core.State<ProvisionState>()(
 
 class ProvisionOrder extends Core.Program<ProvisionOrder>()("ProvisionOrder", {
   input: Provisioning,
-  onDone: [Provisioned, RequestingCatalogFix, RequestingQuantityFix],
+  outgoing: Core.MessageGroup.make(
+    Core.Message.make("provisioned"),
+    Core.Message.make("missingItem"),
+    Core.Message.make("invalidQuantity"),
+  ),
 }) {}
 
-const provision = Core.invoke(ProvisionOrder, {
-  onDone: {
-    provisioned: Provisioned,
-    requestingCatalogFix: RequestingCatalogFix,
-    requestingQuantityFix: RequestingQuantityFix,
-  },
-});
-
-class Provision extends Core.Program<Provision>()("Provision", {
+class Provision extends Core.Actor<Provision>()("Provision", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("catalogTicket"),
     Core.Message.make("correctQuantity"),
   ),
-  onDone: [Provisioned, Failed],
 }) {}
 
 const chart = Provision.statechart({
   state: ProvisionState,
   start: "begin",
   transitions: [
-    Core.transition({ from: Starting, tag: "begin", to: Provisioning, triggers: provision }),
+    Core.transition({ from: Starting, tag: "begin", to: Provisioning, triggers: ProvisionOrder }),
+    Core.transition({ from: Provisioning, tag: "provisioned", to: Provisioned }),
+    Core.transition({ from: Provisioning, tag: "missingItem", to: RequestingCatalogFix }),
+    Core.transition({ from: Provisioning, tag: "invalidQuantity", to: RequestingQuantityFix }),
+    Core.transition({ from: Provisioning, when: ProvisionOrder.Stopped, to: Failed }),
     Core.transition({ from: RequestingCatalogFix, tag: "catalogTicket", to: Failed, after: 0 }),
     Core.transition({ from: RequestingQuantityFix, tag: "correctQuantity", to: Failed, after: 0 }),
   ],
@@ -73,24 +72,26 @@ export const initial = new Starting({ order: { id: "A", item: "", quantity: 1 } 
 export const machine = chart.implement({
   reducers: {
     begin: ({ state }) => new Provisioning({ order: state.order }),
+    provisioned: ({ state }) => new Provisioned({ id: state.order.id }),
+    missingItem: ({ state }) => new RequestingCatalogFix({ id: state.order.id }),
+    invalidQuantity: ({ state }) => new RequestingQuantityFix({ id: state.order.id }),
     ProvisionOrder: {
-      onDone: {
-        provisioned: ({ payload }) => payload,
-        requestingCatalogFix: ({ payload }) => payload,
-        requestingQuantityFix: ({ payload }) => payload,
-      },
+      Stopped: ({ state, payload }) =>
+        new Failed({
+          id: state.order.id,
+          problem: payload._tag === "Failed" ? payload.error : payload._tag,
+        }),
     },
     catalogTicket: ({ state }) => new Failed({ id: state.id, problem: "MissingItem" }),
     correctQuantity: ({ state }) => new Failed({ id: state.id, problem: "InvalidQuantity" }),
   },
   programs: {
-    ProvisionOrder: ({ input: { order } }) =>
+    ProvisionOrder: ({ input: { order }, emit }) =>
       Effect.gen(function* () {
         yield* Effect.sleep(200);
-        const { id } = order;
-        if (!order.item) return new RequestingCatalogFix({ id });
-        if (order.quantity <= 0) return new RequestingQuantityFix({ id });
-        return new Provisioned({ id });
+        if (!order.item) return yield* emit.missingItem();
+        if (order.quantity <= 0) return yield* emit.invalidQuantity();
+        yield* emit.provisioned();
       }),
   },
 });

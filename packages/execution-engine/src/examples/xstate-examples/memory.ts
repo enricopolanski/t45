@@ -33,15 +33,13 @@ class Reply extends Core.Program<Reply>()("Reply", {
   ),
 }) {}
 
-class Memory extends Core.Program<Memory>()("Memory", {
+class Memory extends Core.Actor<Memory>()("Memory", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("userMessage", { payload: { text: Schema.String } }),
     Core.Message.make("endSession"),
-    Core.Message.make("reply", { payload: { text: Schema.String } }),
     Core.Message.make("check"),
     Core.Message.make("compact"),
   ),
-  onDone: [Ended],
 }) {}
 
 const chart = Memory.statechart({
@@ -50,6 +48,7 @@ const chart = Memory.statechart({
     Core.transition({ from: Chatting, tag: "userMessage", to: Replying, triggers: Reply }),
     Core.transition({ from: Chatting, tag: "endSession", to: Ended }),
     Core.transition({ from: Replying, tag: "reply", to: CheckingWindow }),
+    Core.transition({ from: Replying, when: Reply.Stopped, to: Chatting }),
     Core.transition({ from: CheckingWindow, tag: "check", to: [Chatting, Summarizing], after: 0 }),
     Core.transition({ from: Summarizing, tag: "compact", to: Chatting, after: 150 }),
   ],
@@ -69,6 +68,7 @@ export const machine = chart.implement({
         ...memory(state),
         messages: [...state.messages, { role: "assistant", text: payload.text }],
       }),
+    Reply: { Stopped: ({ state }) => new Chatting(memory(state)) },
     check: ({ state }) =>
       state.messages.length > 6 ? new Summarizing(memory(state)) : new Chatting(memory(state)),
     compact: ({ state }) => {

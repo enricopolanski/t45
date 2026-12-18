@@ -20,14 +20,13 @@ class ExpenseState extends Core.State<ExpenseState>()(
   { states: [Draft, InReview, Approved, Rejected, Paid], initial: Draft },
 ) {}
 
-class Expense extends Core.Program<Expense>()("Expense", {
+class Expense extends Core.Actor<Expense>()("Expense", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("submit", { payload: { amount: Schema.Number } }),
     Core.Message.make("approve", { payload: { approver: Schema.String } }),
     Core.Message.make("reject", { payload: { reason: Schema.String } }),
     Core.Message.make("pay"),
   ),
-  onDone: [Rejected, Paid],
 }) {}
 
 const chart = Expense.statechart({

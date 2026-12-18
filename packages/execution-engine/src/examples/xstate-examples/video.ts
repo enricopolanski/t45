@@ -34,14 +34,13 @@ class Clock extends Core.Program<Clock>()("Clock", {
   outgoing: Core.MessageGroup.make(Core.Message.make("TICK")),
 }) {}
 
-class Video extends Core.Program<Video>()("Video", {
+class Video extends Core.Actor<Video>()("Video", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("PLAY"),
     Core.Message.make("PAUSE"),
     Core.Message.make("STALL"),
     Core.Message.make("REPLAY"),
     Core.Message.make("SEEK", { payload: { time: Schema.Number } }),
-    Core.Message.make("TICK"),
     Core.Message.make("loaded"),
     Core.Message.make("bufferRefill"),
   ),
@@ -63,6 +62,7 @@ const chart = Video.statechart({
       triggers: Clock,
     }),
     Core.transition({ from: Playing, tag: "TICK", to: [Playing, Ended] }),
+    Core.transition({ from: Playing, when: Clock.Stopped, to: Paused }),
     Core.transition({ from: Ended, tag: "REPLAY", to: Playing, triggers: Clock }),
     Core.transition({ from: Paused, tag: "SEEK", to: Paused }),
     Core.transition({ from: Ended, tag: "SEEK", to: Paused }),
@@ -80,6 +80,7 @@ export const machine = chart.implement({
     STALL: ({ state }) => new Buffering(position(state)),
     bufferRefill: ({ state }) => new Playing(position(state)),
     TICK: ({ state }) => advance(state, state.currentTime + 1),
+    Clock: { Stopped: ({ state }) => new Paused(position(state)) },
     REPLAY: ({ state }) => new Playing({ duration: state.duration, currentTime: 0 }),
     SEEK: ({ state, payload }) => {
       const { duration } = state;

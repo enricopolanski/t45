@@ -9,7 +9,7 @@ class HelpState extends Core.State<HelpState>()(
   { states: [Hidden, Shown], initial: Hidden },
 ) {}
 
-class Help extends Core.Program<Help>()("Help", {
+class Help extends Core.Actor<Help>()("Help", {
   incoming: Core.MessageGroup.make(Core.Message.make("toggle")),
 }) {}
 

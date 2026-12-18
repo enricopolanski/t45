@@ -31,7 +31,7 @@ class HistoryState extends Core.State<HistoryState>()(
   { states: [Closed, Open], initial: Open },
 ) {}
 
-class History extends Core.Program<History>()("History", {
+class History extends Core.Actor<History>()("History", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("close"),
     Core.Message.make("open"),

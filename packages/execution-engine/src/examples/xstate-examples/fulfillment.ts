@@ -23,14 +23,13 @@ class FulfillmentState extends Core.State<FulfillmentState>()(
   { states: [AwaitingPayment, Paid, Shipped, Delivered, Cancelled], initial: AwaitingPayment },
 ) {}
 
-class Fulfillment extends Core.Program<Fulfillment>()("Fulfillment", {
+class Fulfillment extends Core.Actor<Fulfillment>()("Fulfillment", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("pay", { payload: { amount: Schema.Number } }),
     Core.Message.make("ship", { payload: { carrier: Schema.String } }),
     Core.Message.make("deliver"),
     Core.Message.make("cancel", { payload: { reason: Schema.String } }),
   ),
-  onDone: [Delivered, Cancelled],
 }) {}
 
 const chart = Fulfillment.statechart({

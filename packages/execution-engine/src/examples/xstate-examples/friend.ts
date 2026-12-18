@@ -14,11 +14,9 @@ class FriendState extends Core.State<FriendState>()(
   { states: [Reading, Editing, Saving], initial: Reading },
 ) {}
 
-class SaveUser extends Core.Program<SaveUser>()("SaveUser", { input: Saving, onDone: [Reading] }) {}
+class SaveUser extends Core.Program<SaveUser>()("SaveUser", { input: Saving }) {}
 
-const save = Core.invoke(SaveUser, { onDone: { reading: Reading } });
-
-class Friend extends Core.Program<Friend>()("Friend", {
+class Friend extends Core.Actor<Friend>()("Friend", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("EDIT"),
     Core.Message.make("SAVE"),
@@ -32,7 +30,9 @@ const chart = Friend.statechart({
   transitions: [
     Core.transition({ from: Reading, tag: "EDIT", to: Editing }),
     Core.transition({ from: Editing, tag: "SET_NAME", to: Editing }),
-    Core.transition({ from: Editing, tag: "SAVE", to: Saving, triggers: save }),
+    Core.transition({ from: Editing, tag: "SAVE", to: Saving, triggers: SaveUser }),
+    Core.transition({ from: Saving, when: SaveUser.Ended, to: Reading }),
+    Core.transition({ from: Saving, when: SaveUser.Stopped, to: Editing }),
     Core.transition({ from: Reading, tag: "CANCEL", to: Reading }),
     Core.transition({ from: Editing, tag: "CANCEL", to: Reading }),
     Core.transition({ from: Saving, tag: "CANCEL", to: Reading }),
@@ -46,10 +46,10 @@ export const machine = chart.implement({
     SET_NAME: ({ state, payload }) => new Editing({ ...state, name: payload.value }),
     SAVE: ({ state }) => new Saving({ name: state.name, prevName: state.prevName }),
     CANCEL: ({ state }) => new Reading({ name: state.prevName, prevName: state.prevName }),
-    SaveUser: { onDone: { reading: ({ payload }) => payload } },
+    SaveUser: {
+      Ended: ({ state }) => new Reading({ name: state.name, prevName: state.name }),
+      Stopped: ({ state }) => new Editing({ name: state.name, prevName: state.prevName }),
+    },
   },
-  programs: {
-    SaveUser: ({ input }) =>
-      Effect.as(Effect.sleep(1000), new Reading({ name: input.name, prevName: input.name })),
-  },
+  programs: { SaveUser: () => Effect.sleep(1000) },
 });

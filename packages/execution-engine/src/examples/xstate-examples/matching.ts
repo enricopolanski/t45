@@ -11,9 +11,8 @@ class MatchingState extends Core.State<MatchingState>()(
   { states: [Pending, Approved], initial: Pending },
 ) {}
 
-class Matching extends Core.Program<Matching>()("Matching", {
+class Matching extends Core.Actor<Matching>()("Matching", {
   incoming: Core.MessageGroup.make(Core.Message.make("APPROVE")),
-  onDone: [Approved],
 }) {}
 
 const chart = Matching.statechart({

@@ -21,16 +21,13 @@ class EditorState extends Core.State<EditorState>()(
   { states: [Idle, Editing], initial: Idle },
 ) {}
 
-class Quiet extends Core.Program<Quiet>()("Quiet", {
-  outgoing: Core.MessageGroup.make(Core.Message.make("quiet")),
-}) {}
+class Quiet extends Core.Program<Quiet>()("Quiet", {}) {}
 
-class Editor extends Core.Program<Editor>()("Editor", {
+class Editor extends Core.Actor<Editor>()("Editor", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("type", { payload: { value: Schema.String } }),
     Core.Message.make("undo"),
     Core.Message.make("redo"),
-    Core.Message.make("quiet"),
   ),
 }) {}
 
@@ -39,7 +36,7 @@ const chart = Editor.statechart({
   transitions: [
     Core.transition({ from: Idle, tag: "type", to: Editing, triggers: Quiet }),
     Core.transition({ from: Editing, tag: "type", to: Editing, triggers: Quiet }),
-    Core.transition({ from: Editing, tag: "quiet", to: Idle }),
+    Core.transition({ from: Editing, when: Quiet.Stopped, to: Idle }),
     Core.transition({ from: Idle, tag: "undo", to: Idle }),
     Core.transition({ from: Editing, tag: "undo", to: [Editing, Idle] }),
     Core.transition({ from: Idle, tag: "redo", to: Idle }),
@@ -56,8 +53,10 @@ export const machine = chart.implement({
         present: payload.value,
         future: [],
       }),
-    quiet: ({ state }) =>
-      new Idle({ past: state.past, present: state.present, future: state.future }),
+    Quiet: {
+      Stopped: ({ state }) =>
+        new Idle({ past: state.past, present: state.present, future: state.future }),
+    },
     undo: ({ state }) => {
       const present = state.past.at(-1);
       return present === undefined
@@ -73,5 +72,5 @@ export const machine = chart.implement({
       return present === undefined ? state : new Idle({ past: push(state), present, future });
     },
   },
-  programs: { Quiet: ({ emit }) => Effect.andThen(Effect.sleep(700), emit.quiet()) },
+  programs: { Quiet: () => Effect.sleep(700) },
 });

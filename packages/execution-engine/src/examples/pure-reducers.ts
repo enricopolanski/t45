@@ -1,13 +1,13 @@
-import { Context, Data, Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import * as Console from "effect/Console";
 
 import * as Adapter from "../adapter.ts";
 import * as Core from "../core.ts";
 
-export class Deployments extends Context.Service<
+export class Deployments extends Core.Capability<
   Deployments,
   { readonly deploy: (release: string) => Effect.Effect<string, Error> }
->()("@t45/execution-engine/examples/pure-reducers/Deployments") {}
+>()("@t45/execution-engine/examples/pure-reducers/Deployments", { needs: [] }) {}
 
 export class DeploymentError extends Data.TaggedError("DeploymentError")<{
   readonly message: string;
@@ -50,30 +50,36 @@ class ApprovalState extends Core.State<ApprovalState>()(
 
 class Deploy extends Core.Program<Deploy>()("Deploy", {
   input: Deploying,
-  onDone: [Deployed],
-  onError: Schema.instanceOf(Error),
+  outgoing: Core.MessageGroup.make(
+    Core.Message.make("DEPLOYED", { payload: { url: Schema.String } }),
+  ),
 }) {}
-
-const deploy = Core.invoke(Deploy, {
-  onDone: { Deployed },
-  onError: Failed,
+const deploy = Deploy.implement({
+  capabilities: [Deployments],
+  run: ({ input: { release }, emit }) =>
+    Effect.flatMap(
+      Deployments.use((api) => api.deploy(release)),
+      (url) => emit.DEPLOYED({ url }),
+    ),
 });
 
-class Approval extends Core.Program<Approval>()("ApprovalActor", {
+class Approval extends Core.Actor<Approval>()("ApprovalActor", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("APPROVE"),
     Core.Message.make("CANCEL"),
     Core.Message.make("EXPIRE"),
     Core.Message.make("RETRY"),
   ),
-  onDone: [Deployed, Expired, Cancelled],
 }) {}
 
-export const ApprovalActor = Approval.statechart({
+const ApprovalActor = Approval.statechart({
   state: ApprovalState,
   transitions: [
-    Core.transition({ from: AwaitingApproval, to: Deploying, tag: "APPROVE", triggers: deploy }),
-    Core.transition({ from: Failed, to: Deploying, tag: "RETRY", triggers: deploy }),
+    Core.transition({ from: AwaitingApproval, to: Deploying, tag: "APPROVE", triggers: Deploy }),
+    Core.transition({ from: Failed, to: Deploying, tag: "RETRY", triggers: Deploy }),
+    Core.transition({ from: Deploying, to: Deployed, tag: "DEPLOYED" }),
+    Core.transition({ from: Deploying, to: Failed, when: Deploy.Failed }),
+    Core.transition({ from: Deploying, to: Failed, when: Deploy.Stopped }),
     Core.transition({ from: AwaitingApproval, to: Cancelled, tag: "CANCEL" }),
     Core.transition({ from: Deploying, to: Cancelled, tag: "CANCEL" }),
     Core.transition({ from: Failed, to: Cancelled, tag: "CANCEL" }),
@@ -84,10 +90,10 @@ export const ApprovalActor = Approval.statechart({
 const reducers = ApprovalActor.reducers({
   APPROVE: ({ state }) => new Deploying({ release: state.release }),
   RETRY: ({ state }) => new Deploying({ release: state.release }),
+  DEPLOYED: ({ state, payload }) => new Deployed({ release: state.release, url: payload.url }),
   Deploy: {
-    onDone: { Deployed: ({ payload }) => payload },
-    onError: ({ state, payload }) =>
-      new Failed({ release: state.release, reason: payload.message }),
+    Failed: ({ state, payload }) => new Failed({ release: state.release, reason: payload.error }),
+    Stopped: ({ state, payload }) => new Failed({ release: state.release, reason: payload._tag }),
   },
   CANCEL: ({ state }) => new Cancelled({ release: state.release }),
   EXPIRE: ({ state }) => new Expired({ release: state.release }),
@@ -95,12 +101,7 @@ const reducers = ApprovalActor.reducers({
 
 export const approval = ApprovalActor.implement({
   reducers,
-  programs: {
-    Deploy: ({ input: { release } }) =>
-      Deployments.use((api) => api.deploy(release)).pipe(
-        Effect.map((url) => new Deployed({ release, url })),
-      ),
-  },
+  programs: { Deploy: deploy },
 });
 
 const approvalProgram = Effect.gen(function* () {

@@ -12,7 +12,6 @@ class Inventory extends Core.State<Inventory>()(
   {
     states: [CheckStock, CheckingStock, StockChecked],
     initial: CheckStock,
-    onDone: [StockChecked],
   },
 ) {}
 
@@ -25,7 +24,6 @@ class Payment extends Core.State<Payment>()(
   {
     states: [Authorize, Authorizing, Authorized],
     initial: Authorize,
-    onDone: [Authorized],
   },
 ) {}
 
@@ -38,7 +36,6 @@ class Fraud extends Core.State<Fraud>()(
   {
     states: [Screen, Screening, Screened],
     initial: Screen,
-    onDone: [Screened],
   },
 ) {}
 
@@ -54,24 +51,28 @@ export class Approved extends Core.State<Approved>()("approved", {
   payment: Schema.String,
   fraud: Schema.String,
 }) {}
+class Unavailable extends Core.State<Unavailable>()("unavailable", {
+  check: Schema.String,
+}) {}
 class ParallelChecksState extends Core.State<ParallelChecksState>()(
   "checkout",
   {},
-  { states: [Checking, Approved], initial: Checking, onDone: [Checking] },
+  { states: [Checking, Approved, Unavailable], initial: Checking },
 ) {}
 
+const result = { payload: { result: Schema.String } };
 class CheckInventory extends Core.Program<CheckInventory>()("CheckInventory", {
-  onDone: [StockChecked],
+  outgoing: Core.MessageGroup.make(Core.Message.make("inventory", result)),
 }) {}
 class AuthorizePayment extends Core.Program<AuthorizePayment>()("AuthorizePayment", {
-  onDone: [Authorized],
+  outgoing: Core.MessageGroup.make(Core.Message.make("payment", result)),
 }) {}
 class ScreenForFraud extends Core.Program<ScreenForFraud>()("ScreenForFraud", {
-  onDone: [Screened],
+  outgoing: Core.MessageGroup.make(Core.Message.make("fraud", result)),
 }) {}
 
-class ParallelChecks extends Core.Program<ParallelChecks>()("ParallelChecks", {
-  onDone: [Approved],
+class ParallelChecks extends Core.Actor<ParallelChecks>()("ParallelChecks", {
+  incoming: Core.MessageGroup.make(Core.Message.make("approve")),
 }) {}
 
 const chart = ParallelChecks.statechart({
@@ -82,21 +83,27 @@ const chart = ParallelChecks.statechart({
       from: CheckStock,
       tag: "begin",
       to: CheckingStock,
-      triggers: Core.invoke(CheckInventory, { onDone: { done: StockChecked } }),
+      triggers: CheckInventory,
     }),
     Core.transition({
       from: Authorize,
       tag: "begin",
       to: Authorizing,
-      triggers: Core.invoke(AuthorizePayment, { onDone: { done: Authorized } }),
+      triggers: AuthorizePayment,
     }),
+    Core.transition({ from: Screen, tag: "begin", to: Screening, triggers: ScreenForFraud }),
+    Core.transition({ from: CheckingStock, tag: "inventory", to: StockChecked }),
+    Core.transition({ from: Authorizing, tag: "payment", to: Authorized }),
+    Core.transition({ from: Screening, tag: "fraud", to: Screened }),
     Core.transition({
-      from: Screen,
-      tag: "begin",
-      to: Screening,
-      triggers: Core.invoke(ScreenForFraud, { onDone: { done: Screened } }),
+      from: [StockChecked, Authorized, Screened],
+      tag: "approve",
+      after: 0,
+      to: Approved,
     }),
-    Core.transition({ from: ParallelChecksState, onDone: Checking, to: Approved }),
+    Core.transition({ from: CheckingStock, when: CheckInventory.Stopped, to: Unavailable }),
+    Core.transition({ from: Authorizing, when: AuthorizePayment.Stopped, to: Unavailable }),
+    Core.transition({ from: Screening, when: ScreenForFraud.Stopped, to: Unavailable }),
   ],
 });
 
@@ -113,24 +120,21 @@ export const machine = chart.implement({
           return new Screening();
       }
     },
-    CheckInventory: { onDone: { done: ({ payload }) => payload } },
-    AuthorizePayment: { onDone: { done: ({ payload }) => payload } },
-    ScreenForFraud: { onDone: { done: ({ payload }) => payload } },
-    checkout: {
-      onDone: {
-        checking: ({ state: { inventory, payment, fraud } }) => {
-          return new Approved({
-            inventory: inventory.result,
-            payment: payment.result,
-            fraud: fraud.result,
-          });
-        },
-      },
-    },
+    inventory: ({ payload }) => new StockChecked(payload),
+    payment: ({ payload }) => new Authorized(payload),
+    fraud: ({ payload }) => new Screened(payload),
+    approve: ({ state: [stock, payment, fraud] }) =>
+      new Approved({ inventory: stock.result, payment: payment.result, fraud: fraud.result }),
+    CheckInventory: { Stopped: () => new Unavailable({ check: "inventory" }) },
+    AuthorizePayment: { Stopped: () => new Unavailable({ check: "payment" }) },
+    ScreenForFraud: { Stopped: () => new Unavailable({ check: "fraud" }) },
   },
   programs: {
-    CheckInventory: () => Effect.as(Effect.sleep(300), new StockChecked({ result: "in stock" })),
-    AuthorizePayment: () => Effect.as(Effect.sleep(900), new Authorized({ result: "authorized" })),
-    ScreenForFraud: () => Effect.as(Effect.sleep(600), new Screened({ result: "clean" })),
+    CheckInventory: ({ emit }) =>
+      Effect.andThen(Effect.sleep(300), emit.inventory({ result: "in stock" })),
+    AuthorizePayment: ({ emit }) =>
+      Effect.andThen(Effect.sleep(900), emit.payment({ result: "authorized" })),
+    ScreenForFraud: ({ emit }) =>
+      Effect.andThen(Effect.sleep(600), emit.fraud({ result: "clean" })),
   },
 });

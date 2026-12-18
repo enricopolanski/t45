@@ -14,7 +14,7 @@ class FormState extends Core.State<FormState>()(
   { states: [Name, Email, Review, Done], initial: Name },
 ) {}
 
-class Form extends Core.Program<Form>()("Form", {
+class Form extends Core.Actor<Form>()("Form", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("FILL", { payload: { value: Schema.String } }),
     Core.Message.make("NEXT"),

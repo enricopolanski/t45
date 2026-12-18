@@ -10,9 +10,8 @@ class ReviewDeadlineState extends Core.State<ReviewDeadlineState>()(
   { states: [Pending, Approved, Expired], initial: Pending },
 ) {}
 
-class ReviewDeadline extends Core.Program<ReviewDeadline>()("ReviewDeadline", {
+class ReviewDeadline extends Core.Actor<ReviewDeadline>()("ReviewDeadline", {
   incoming: Core.MessageGroup.make(Core.Message.make("APPROVE"), Core.Message.make("expire")),
-  onDone: [Approved, Expired],
 }) {}
 
 const chart = ReviewDeadline.statechart({

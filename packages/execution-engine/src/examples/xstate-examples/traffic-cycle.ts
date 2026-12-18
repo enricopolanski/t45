@@ -12,7 +12,7 @@ class TrafficCycleState extends Core.State<TrafficCycleState>()(
   { states: [Green, Yellow, Red], initial: Green },
 ) {}
 
-class TrafficCycle extends Core.Program<TrafficCycle>()("TrafficCycle", {
+class TrafficCycle extends Core.Actor<TrafficCycle>()("TrafficCycle", {
   incoming: Core.MessageGroup.make(Core.Message.make("TIMER")),
 }) {}
 

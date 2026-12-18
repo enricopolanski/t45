@@ -35,7 +35,7 @@ class TrafficLightState extends Core.State<TrafficLightState>()(
   { states: [Operating, Fault], initial: Operating },
 ) {}
 
-class TrafficLight extends Core.Program<TrafficLight>()("TrafficLight", {
+class TrafficLight extends Core.Actor<TrafficLight>()("TrafficLight", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("pedestrianRequest"),
     Core.Message.make("fault"),

@@ -1,9 +1,19 @@
-import { type Blueprint, type Field, findState, getPins, getTag } from "./blueprint.ts";
+import { type Blueprint, type Field, findState, getProgramsOf, getTag } from "./blueprint.ts";
 import { compileBlueprint } from "./compileBlueprint.ts";
+import { resolveEntry } from "./editBlueprint.ts";
 
 export type Problem = { readonly message: string; readonly state?: string };
 
 const isIdentifier = (name: string) => /^[A-Za-z_$][\w$]*$/.test(name);
+
+/** Whether a class can have this name: `new` and `default` are words of the language. */
+function isClassName(name: string) {
+  try {
+    return Boolean(new Function(`class ${name} {}`));
+  } catch {
+    return false;
+  }
+}
 
 /** What keeps a blueprint from becoming code. Rules the engine checks stay with the engine. */
 export function findProblems(blueprint: Blueprint): readonly Problem[] {
@@ -26,48 +36,37 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
       state,
     );
 
-  const stateNames = new Set(states.map(({ name }) => name));
-  // Programs may share an outcome, but then it is one class with the same fields.
-  const outcomes = new Map(
-    programs.flatMap(({ outcomes }) =>
-      outcomes
-        .filter(({ name }) => !stateNames.has(name))
-        .map((outcome) => [JSON.stringify(outcome), outcome.name]),
-    ),
-  );
   checkNames(messages.map(({ name }) => name));
-  // Each of these is a class of the generated module.
-  checkNames([
+  const classes = [
     blueprint.name,
     blueprint.rootName,
     ...states.map(({ name }) => name),
     ...programs.map(({ name }) => name),
-    ...outcomes.values(),
-  ]);
+  ];
+  checkNames(classes);
+  for (const name of classes)
+    if (isIdentifier(name) && !isClassName(name))
+      problems.push({ message: `"${name}" isn't a valid name in code.` });
   for (const { name, payload } of messages)
     if (typeof payload !== "string") checkFields(payload, name);
-  for (const { name, input, outcomes } of programs) {
-    checkFields(input, name);
-    checkFields(outcomes, name);
-    for (const outcome of outcomes) checkFields(outcome.fields, outcome.name);
-  }
+  for (const { name, input } of programs) checkFields(input, name);
 
-  for (const state of states) {
-    const { id, name, fields } = state;
+  for (const { id, name, parent, fields } of states) {
     checkFields(fields, name, id);
-    const tags = transitions
-      .filter(({ from }) => from === id)
-      .map(({ from, on }) => getTag(blueprint, from, on));
+    if (parent !== null && findState(blueprint, parent).isParallel) {
+      const start = findState(blueprint, resolveEntry(blueprint, id));
+      if (start.fields.length > 0)
+        problems.push({
+          message: `${start.name} starts together with the others, so it can't have fields.`,
+          state: start.id,
+        });
+    }
+    const tags = transitions.filter(({ from }) => from === id).map(({ on }) => getTag(on));
     for (const tag of new Set(tags.filter((tag, index) => tags.indexOf(tag) !== index)))
       problems.push({ message: `${name} has more than one wire for ${tag}.`, state: id });
 
-    const running = getPins(blueprint, state).programs;
-    for (const { program, pins } of running) {
-      for (const { on, isConnected } of pins) {
-        if (isConnected) continue;
-        const outcome = on.type === "outcome" ? `outcome ${on.outcome}` : "failure";
-        problems.push({ message: `The ${outcome} of ${program.name} leads nowhere.`, state: id });
-      }
+    const running = getProgramsOf(blueprint, id);
+    for (const program of running) {
       for (const { name: needed, type } of program.input) {
         const field = fields.find((field) => field.name === needed);
         if (!field || (type !== "unknown" && field.type !== type))
@@ -79,17 +78,6 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
     }
     if (running.length > 1)
       problems.push({ message: `${name} runs more than one program.`, state: id });
-  }
-  for (const { on, branches } of transitions) {
-    if (on.type !== "outcome" && on.type !== "failure") continue;
-    for (const { to } of branches) {
-      const next = getPins(blueprint, findState(blueprint, to)).programs[0]?.program.name;
-      if (next === undefined) continue;
-      problems.push({
-        message: `${on.program} can't lead to ${next}: only a message can start a program.`,
-        state: to,
-      });
-    }
   }
   if (!states.some(({ id }) => id === blueprint.initial))
     problems.push({ message: "The actor needs a state to start in." });

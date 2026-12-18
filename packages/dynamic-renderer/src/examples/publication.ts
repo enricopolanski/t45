@@ -2,7 +2,7 @@ import * as Core from "@t45/execution-engine/core";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-// A document is reviewed by a child chart, then uploaded by an Effect that reports its progress.
+// A document is reviewed by a program that is a chart, then uploaded by one that is code.
 
 class Reading extends Core.State<Reading>()("Reading", {}) {}
 class AwaitingChanges extends Core.State<AwaitingChanges>()("AwaitingChanges", {
@@ -23,7 +23,10 @@ const DECLINE = Core.Message.make("DECLINE", { payload: { reason: Schema.String 
 
 class Review extends Core.Program<Review>()("Review", {
   incoming: Core.MessageGroup.make(COMMENT, RESUBMIT, APPROVE, DECLINE),
-  onDone: [Approved, Declined],
+  outgoing: Core.MessageGroup.make(
+    Core.Message.make("APPROVED"),
+    Core.Message.make("DECLINED", { payload: { reason: Schema.String } }),
+  ),
 }) {}
 
 const review = Review.statechart({
@@ -41,6 +44,11 @@ const review = Review.statechart({
     APPROVE: () => new Approved(),
     DECLINE: ({ payload: { reason } }) => new Declined({ reason }),
   },
+  emit: (state) => {
+    if (state._tag === "Approved") return { tag: "APPROVED", payload: undefined };
+    if (state._tag === "Declined") return { tag: "DECLINED", payload: { reason: state.reason } };
+    return undefined;
+  },
 });
 
 class Draft extends Core.State<Draft>()("Draft", {}) {}
@@ -55,14 +63,14 @@ class PublicationState extends Core.State<PublicationState>()(
   { states: [Draft, InReview, Accepted, Rejected, Uploading, Published], initial: Draft },
 ) {}
 
-const PROGRESS = Core.Message.make("PROGRESS", { payload: Schema.Number });
-
 class Upload extends Core.Program<Upload>()("Upload", {
-  outgoing: Core.MessageGroup.make(PROGRESS),
-  onDone: [Published],
+  outgoing: Core.MessageGroup.make(
+    Core.Message.make("PROGRESS", { payload: Schema.Number }),
+    Core.Message.make("UPLOADED", { payload: { url: Schema.String } }),
+  ),
 }) {}
 
-class Publication extends Core.Program<Publication>()("Publication", {
+class Publication extends Core.Actor<Publication>()("Publication", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("SUBMIT"),
     Core.Message.make("REVISE"),
@@ -71,9 +79,7 @@ class Publication extends Core.Program<Publication>()("Publication", {
     RESUBMIT,
     APPROVE,
     DECLINE,
-    PROGRESS,
   ),
-  onDone: [Published],
 }) {}
 
 export const publication = Publication.statechart({
@@ -83,39 +89,36 @@ export const publication = Publication.statechart({
       from: Draft,
       tag: "SUBMIT",
       to: InReview,
-      triggers: Core.invoke(Review, {
-        onDone: { Approved: Accepted, Declined: Rejected },
-        forward: ["COMMENT", "RESUBMIT", "APPROVE", "DECLINE"],
-      }),
+      triggers: Core.invoke(Review, { forward: ["COMMENT", "RESUBMIT", "APPROVE", "DECLINE"] }),
     }),
+    Core.transition({ from: InReview, tag: "APPROVED", to: Accepted }),
+    Core.transition({ from: InReview, tag: "DECLINED", to: Rejected }),
+    Core.transition({ from: InReview, when: Review.Stopped, to: Draft }),
     Core.transition({ from: Rejected, tag: "REVISE", to: Draft }),
     Core.transition({
       from: Accepted,
       tag: "UPLOAD",
       after: "2 seconds",
       to: Uploading,
-      triggers: Core.invoke(Upload, { onDone: { Published } }),
+      triggers: Upload,
     }),
     Core.transition({ from: Uploading, tag: "PROGRESS", to: Uploading }),
+    Core.transition({ from: Uploading, tag: "UPLOADED", to: Published }),
+    Core.transition({ from: Uploading, when: Upload.Stopped, to: Rejected }),
   ],
 }).implement({
   reducers: {
     SUBMIT: () => new InReview(),
-    Review: {
-      onDone: {
-        Approved: () => new Accepted(),
-        Declined: ({ payload }) => new Rejected({ reason: payload.reason }),
-      },
-    },
+    APPROVED: () => new Accepted(),
+    DECLINED: ({ payload: { reason } }) => new Rejected({ reason }),
+    Review: { Stopped: () => new Draft() },
     REVISE: () => new Draft(),
     UPLOAD: () => new Uploading({ percent: 0 }),
     PROGRESS: ({ payload: percent }) => new Uploading({ percent }),
-    // Only the review takes these: no state of the publication has a transition for them.
-    COMMENT: ({ state }) => state,
-    RESUBMIT: ({ state }) => state,
-    APPROVE: ({ state }) => state,
-    DECLINE: ({ state }) => state,
-    Upload: { onDone: { Published: ({ payload }) => payload } },
+    UPLOADED: ({ payload: { url } }) => new Published({ url }),
+    Upload: {
+      Stopped: ({ payload: { _tag } }) => new Rejected({ reason: `Upload ${_tag.toLowerCase()}` }),
+    },
   },
   programs: {
     Review: review,
@@ -125,7 +128,7 @@ export const publication = Publication.statechart({
           yield* Effect.sleep("700 millis");
           yield* emit.PROGRESS(percent);
         }
-        return new Published({ url: "https://example.com/document.pdf" });
+        yield* emit.UPLOADED({ url: "https://example.com/document.pdf" });
       }),
   },
 });

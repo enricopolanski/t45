@@ -106,19 +106,14 @@ const setTransitions = [
   Core.transition({ from: One, to: One, tag: "SET" }),
 ] as const;
 
-class CompositeActor extends Core.Actor<CompositeActor>()(
-  "CompositeActor",
-  {},
-  {
-    state: Composite,
-    messages: Messages,
-    transitions: [
-      ...setTransitions,
-      Core.transition({ from: Zero, to: One, tag: "RESET" }),
-      Core.transition({ from: One, to: One, tag: "RESET" }),
-    ],
-  },
-) {}
+const CompositeActor = Core.Actor()("CompositeActor", { incoming: Messages }).statechart({
+  state: Composite,
+  transitions: [
+    ...setTransitions,
+    Core.transition({ from: Zero, to: One, tag: "RESET" }),
+    Core.transition({ from: One, to: One, tag: "RESET" }),
+  ],
+});
 
 const reducers = CompositeActor.reducers({
   RESET: () => new One(),
@@ -158,15 +153,10 @@ class EncodedMessages extends Core.MessageGroup.make(
   Core.Message.make("SET", { payload: Schema.NumberFromString }),
 ) {}
 
-class EncodedActor extends Core.Actor<EncodedActor>()(
-  "EncodedActor",
-  {},
-  {
-    state: Composite,
-    messages: EncodedMessages,
-    transitions: setTransitions,
-  },
-) {}
+const EncodedActor = Core.Actor()("EncodedActor", { incoming: EncodedMessages }).statechart({
+  state: Composite,
+  transitions: setTransitions,
+});
 
 const encodedActor = Core.createActor(
   EncodedActor.implement({
@@ -179,17 +169,14 @@ void encodedActor.send.SET("1");
 // @ts-expect-error SET takes the encoded string.
 void encodedActor.send.SET(1);
 
-const timedReset = Core.Actor()(
-  "TimedReset",
-  {},
-  {
-    state: Composite,
-    messages: Core.MessageGroup.make(Core.Message.make("RESET")),
-    transitions: [
-      Core.transition({ from: Zero, tag: "RESET", after: "30 seconds", to: [Zero, One] }),
-    ],
-  },
-);
+const timedReset = Core.Actor()("TimedReset", {
+  incoming: Core.MessageGroup.make(Core.Message.make("RESET")),
+}).statechart({
+  state: Composite,
+  transitions: [
+    Core.transition({ from: Zero, tag: "RESET", after: "30 seconds", to: [Zero, One] }),
+  ],
+});
 
 timedReset.reducers({
   // @ts-expect-error Even a state in the tree must be listed among the possible destinations.
@@ -199,18 +186,13 @@ timedReset.reducers({
 // @ts-expect-error Only the scoped adapter can own deadlines.
 Core.createActor(timedReset.implement({ reducers: { RESET: () => new One() } }));
 
-Core.Actor()(
-  "ScheduledPayload",
-  {},
-  {
-    state: Composite,
-    messages: EncodedMessages,
-    transitions: [
-      // @ts-expect-error The timer cannot supply SET's required payload.
-      Core.transition({ from: Zero, tag: "SET", after: "30 seconds", to: One }),
-    ],
-  },
-);
+Core.Actor()("ScheduledPayload", { incoming: EncodedMessages }).statechart({
+  state: Composite,
+  transitions: [
+    // @ts-expect-error The timer cannot supply SET's required payload.
+    Core.transition({ from: Zero, tag: "SET", after: "30 seconds", to: One }),
+  ],
+});
 
 // @ts-expect-error A branch needs at least one possible destination.
 Core.transition({ from: Zero, tag: "RESET", to: [] });

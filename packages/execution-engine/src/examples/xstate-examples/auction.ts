@@ -16,12 +16,11 @@ class AuctionState extends Core.State<AuctionState>()(
   { states: [Open, Closed], initial: Open },
 ) {}
 
-class Auction extends Core.Program<Auction>()("Auction", {
+class Auction extends Core.Actor<Auction>()("Auction", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("bid", { payload: Bid }),
     Core.Message.make("biddingWindow"),
   ),
-  onDone: [Closed],
 }) {}
 
 const chart = Auction.statechart({

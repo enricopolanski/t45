@@ -1,29 +1,36 @@
-import type { Statechart, TransitionEdge } from "@t45/execution-engine/core";
-import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Cause from "effect/Cause";
+import {
+  activeStates,
+  initialActorState,
+  type State,
+  type Statechart,
+  type TransitionEdge,
+} from "@t45/execution-engine/core";
 
 import { indexStatePaths } from "../model/readBlueprint.ts";
 
 /** Which actor an event is about: the programs that lead to it from the root actor. */
 export type ActorPath = string;
 export const rootActor: ActorPath = "";
-export const getChildActor = (actor: ActorPath, program: string) =>
+const getChildActor = (actor: ActorPath, program: string) =>
   actor === rootActor ? program : `${actor}/${program}`;
 
-export type ProgramStatus = "running" | "succeeded" | "failed" | "interrupted";
+/** The values of the states an actor is in, by their path as in a blueprint. */
+type Active = Readonly<Record<string, unknown>>;
 
-/** Something an actor did. States are named by their path, as in a blueprint. */
+/** Something an actor did. */
 export type TraceEvent = { readonly actor: ActorPath } & (
-  | { readonly type: "started"; readonly state: string; readonly value: unknown }
+  | { readonly type: "started"; readonly active: Active }
   | {
       readonly type: "moved";
       readonly from: string;
       readonly tag: string;
       readonly to: string;
       readonly payload: unknown;
-      readonly value: unknown;
-      readonly starts?: string;
+      readonly active: Active;
+      /** The programs the message started, by the path of their state. */
+      readonly started: Readonly<Record<string, string>>;
+      /** The program that stopped, when that's why the actor moved. */
+      readonly stopped?: string;
       /** New data in the same state, which keeps its timers and its program going. */
       readonly isUpdate: boolean;
     }
@@ -34,135 +41,118 @@ export type TraceEvent = { readonly actor: ActorPath } & (
       /** The running program that got the message instead. */
       readonly forwardedTo?: string;
     }
-  | {
-      readonly type: "programEnded";
-      readonly program: string;
-      readonly status: Exclude<ProgramStatus, "running">;
-      /** The actor has already started a program since, maybe this one again. */
-      readonly isReplaced: boolean;
-      readonly error?: string;
-    }
 );
 
-type ProgramArgs = { readonly input: unknown };
-type ProgramEffect = (args: ProgramArgs) => Effect.Effect<unknown>;
+const isChart = (implementation: unknown): implementation is Statechart =>
+  typeof implementation === "object" && implementation !== null && "reduce" in implementation;
 
 export const describeError = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-/** The first event of an actor, which the engine starts without a message. */
-export function describeStart(
-  { definition }: Statechart,
-  value: unknown,
-  actor: ActorPath = rootActor,
-): TraceEvent {
-  const { state, initial } = definition;
-  const path = indexStatePaths(state).get(initial) ?? initial.definition.id;
-  return { type: "started", actor, state: path, value };
+function readActive({ definition }: Statechart, current: unknown): Active {
+  const paths = indexStatePaths(definition.state);
+  return Object.fromEntries(
+    [...activeStates(current)].map(({ state, value }) => [
+      paths.get(state) ?? state.definition.id,
+      value,
+    ]),
+  );
 }
+
+/** The first event of an actor, which the engine starts without a message. */
+export const describeStart = (
+  chart: Statechart,
+  current: unknown,
+  actor: ActorPath = rootActor,
+): TraceEvent => ({ type: "started", actor, active: readActive(chart, current) });
 
 /**
  * The same implementation, reporting what it does. The engine calls `reduce` once per message an
- * actor takes, with the edge it followed, so wrapping it is enough to follow a running actor.
+ * actor takes, with the edges it followed, so wrapping it is enough to follow a running actor.
  */
 export function traceChart(
   chart: Statechart,
   record: (event: TraceEvent) => void,
   actor: ActorPath = rootActor,
 ): Statechart {
-  const { definition } = chart;
-  const paths = indexStatePaths(definition.state);
-  const getPath = (state: unknown) => paths.get(state) ?? definition.state.definition.id;
-  const messages = new Set<string>(definition.messages.messages.map(({ type }) => type));
-  const programs = chart.programs as Readonly<Record<string, ProgramEffect | Statechart>>;
-
-  let running: TransitionEdge["triggers"];
-  let startCount = 0;
-
-  const traceProgram =
-    (program: string, run: ProgramEffect): ProgramEffect =>
-    (args) => {
-      const start = startCount;
-      return run(args).pipe(
-        Effect.onExit((exit) =>
-          Effect.sync(() => {
-            const status = Exit.isSuccess(exit)
-              ? "succeeded"
-              : Cause.hasInterruptsOnly(exit.cause)
-                ? "interrupted"
-                : "failed";
-            record({
-              type: "programEnded",
-              actor,
-              program,
-              status,
-              isReplaced: start !== startCount,
-              ...(Exit.isFailure(exit) &&
-                status === "failed" && { error: describeError(Cause.squash(exit.cause)) }),
-            });
-          }),
-        ),
-      );
-    };
+  const paths = indexStatePaths(chart.definition.state);
+  const getPath = (state: State) => paths.get(state) ?? state.definition.id;
+  const running = new Map<State, TransitionEdge["triggers"]>();
 
   return {
     ...chart,
     ...(chart.programs && {
       programs: Object.fromEntries(
-        Object.entries(programs).map(([program, run]) => [
+        Object.entries(chart.programs).map(([program, implementation]) => [
           program,
-          typeof run === "function"
-            ? traceProgram(program, run)
-            : traceChart(run, record, getChildActor(actor, program)),
+          isChart(implementation)
+            ? traceChart(implementation, record, getChildActor(actor, program))
+            : implementation,
         ]),
       ),
     }),
-    reduce(state, tag, payload) {
-      const result = chart.reduce(state, tag, payload);
+    reduce(state, tag, payload, source) {
+      const result = chart.reduce(state, tag, payload, source);
       if (!result) {
+        // A timer that changes nothing isn't worth a step: the engine fires it, nobody sent it.
+        if (source) return result;
+        const receiver = [...activeStates(state)]
+          .map(({ state }) => running.get(state))
+          .find((program) => program?.forward?.includes(tag));
         record({
           type: "ignored",
           actor,
           tag,
           payload,
-          ...(running?.forward?.includes(tag) && { forwardedTo: running.definition.id }),
+          ...(receiver && { forwardedTo: receiver.definition.id }),
         });
         return result;
       }
-      const { rule, next } = result;
-      const starts = rule.triggers?.definition.id;
-      if (starts !== undefined) startCount++;
-      const isUpdate = rule.from === rule.to && starts === undefined && messages.has(tag);
-      if (!isUpdate) running = rule.triggers;
-      record({
-        type: "moved",
-        actor,
-        from: getPath(rule.from),
-        tag,
-        to: getPath(rule.to),
-        payload,
-        value: next,
-        ...(starts !== undefined && { starts }),
-        isUpdate,
-      });
-      const child = starts === undefined ? undefined : programs[starts];
-      if (starts !== undefined && typeof child === "object") {
-        record(
-          describeStart(child, child.definition.initial.make({}), getChildActor(actor, starts)),
-        );
+      const active = readActive(chart, result.next);
+      const started = Object.fromEntries(
+        result.steps.flatMap(({ rule: { to, triggers } }) =>
+          triggers ? [[getPath(to), triggers.definition.id]] : [],
+        ),
+      );
+      for (const { rule } of result.steps) {
+        const starts = rule.triggers?.definition.id;
+        const isUpdate = rule.from === rule.to && starts === undefined;
+        if (!isUpdate || rule.when) running.set(rule.to, rule.triggers);
+        record({
+          type: "moved",
+          actor,
+          from: getPath(rule.from),
+          tag: rule.tag,
+          to: getPath(rule.to),
+          payload,
+          active,
+          started,
+          ...(rule.when && { stopped: rule.when.program }),
+          isUpdate,
+        });
+        const child = starts === undefined ? undefined : chart.programs?.[starts];
+        if (starts !== undefined && isChart(child)) {
+          const initial = initialActorState(child.definition);
+          record(describeStart(child, initial, getChildActor(actor, starts)));
+        }
       }
       return result;
     },
   };
 }
 
-export type ActorView = {
-  readonly state: string;
+export type StateView = {
   readonly value: unknown;
-  /** When the actor entered its state, which is when its timers started. */
+  /** When the actor entered the state, which is when its timers started. */
   readonly enteredAt: number;
+  /** The program running in it. */
+  readonly program?: string;
+};
+
+export type ActorView = {
+  /** The states the actor is in, outermost first: several when they are parallel. */
+  readonly states: Readonly<Record<string, StateView>>;
   readonly lastMove?: { readonly from: string; readonly tag: string; readonly to: string };
-  readonly program?: { readonly name: string; readonly status: ProgramStatus };
 };
 
 /** One step of a run: what happened, and how every actor stood right after. */
@@ -173,31 +163,28 @@ export type Frame = {
   readonly actors: Readonly<Record<ActorPath, ActorView>>;
 };
 
-function applyEvent(view: ActorView | undefined, event: TraceEvent, at: number) {
-  if (event.type === "started") return { state: event.state, value: event.value, enteredAt: at };
-  if (!view) return undefined;
-  switch (event.type) {
-    case "ignored":
-      return view;
-    case "programEnded":
-      // An interruption is reported after the actor has already moved on.
-      return view.program?.name === event.program && !event.isReplaced
-        ? { ...view, program: { name: event.program, status: event.status } }
-        : view;
-    case "moved": {
-      const { from, tag, to, value, starts, isUpdate } = event;
-      const { program } = view;
-      return {
-        state: to,
-        value,
-        enteredAt: isUpdate ? view.enteredAt : at,
-        lastMove: { from, tag, to },
-        ...(starts !== undefined
-          ? { program: { name: starts, status: "running" as const } }
-          : isUpdate && program && { program }),
-      };
-    }
-  }
+function applyEvent(
+  view: ActorView | undefined,
+  event: TraceEvent,
+  at: number,
+): ActorView | undefined {
+  if (event.type === "ignored") return view;
+  const isMove = event.type === "moved";
+  const states = Object.entries(event.active).map(([path, value]): [string, StateView] => {
+    const known = view?.states[path];
+    const isEntered =
+      !isMove || (!event.isUpdate && (path === event.to || path.startsWith(`${event.to}/`)));
+    const program = isMove ? event.started[path] : undefined;
+    if (!known || isEntered)
+      return [path, { value, enteredAt: at, ...(program !== undefined && { program }) }];
+    const { program: stopped, ...rest } = known;
+    const hasStopped = isMove && path === event.to && event.stopped === stopped;
+    return [path, { ...(hasStopped ? rest : known), value }];
+  });
+  return {
+    states: Object.fromEntries(states),
+    ...(isMove && { lastMove: { from: event.from, tag: event.tag, to: event.to } }),
+  };
 }
 
 export function appendFrame(frames: readonly Frame[], event: TraceEvent, at: number) {

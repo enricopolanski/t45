@@ -7,10 +7,11 @@ import {
   type FieldType,
   findState,
   getChildren,
-  getProgramsOf,
   inferValue,
+  isFromProgram,
   type Payload,
-  splitByProgram,
+  stops,
+  type Trigger,
 } from "./blueprint.ts";
 
 const schemaSources = {
@@ -50,38 +51,23 @@ function writeClass(name: string, fields: readonly Field[], options?: string) {
     : `${source}\n  "${name}",\n  ${writeFields(fields)},\n${indent(options)},\n) {}`;
 }
 
-const lowerFirst = (name: string) => name.charAt(0).toLowerCase() + name.slice(1);
-
 /** The TypeScript a developer would write for this chart, with its programs left to implement. */
 export function writeSource(blueprint: Blueprint): string {
   const { name: chartName, rootName, messages, programs, transitions } = blueprint;
   const nameOf = (id: string) => findState(blueprint, id).name;
 
-  function writeNested(parent: string | null, initial: string) {
-    const children = getChildren(blueprint, parent);
-    const finals = children.filter(({ isFinal }) => parent !== null && isFinal);
-    return object([
-      `states: ${list(children.map(({ name }) => name))}`,
-      `initial: ${nameOf(initial)}`,
-      ...(finals.length > 0 ? [`onDone: ${list(finals.map(({ name }) => name))}`] : []),
-    ]);
-  }
+  const writeChildren = (parent: string | null) =>
+    list(getChildren(blueprint, parent).map(({ name }) => name));
+  const writeNested = (parent: string | null, initial: string) =>
+    object([`states: ${writeChildren(parent)}`, `initial: ${nameOf(initial)}`]);
   function writeState(state: BlueprintState): string[] {
-    const nested = state.initial === undefined ? undefined : writeNested(state.id, state.initial);
+    const regions = state.isParallel ? `{ parallel: ${writeChildren(state.id)} }` : undefined;
+    const nested = state.initial === undefined ? regions : writeNested(state.id, state.initial);
     return [
       ...getChildren(blueprint, state.id).flatMap(writeState),
       writeClass(state.name, state.fields, nested),
     ];
   }
-
-  const stateNames = new Set(blueprint.states.map(({ name }) => name));
-  const outcomes = new Map(
-    programs.flatMap((program) =>
-      program.outcomes
-        .filter(({ name }) => !stateNames.has(name))
-        .map(({ name, fields }) => [name, fields]),
-    ),
-  );
 
   const writeGroup = (names: readonly string[]) =>
     wrap(
@@ -89,107 +75,74 @@ export function writeSource(blueprint: Blueprint): string {
       names.map((name) => `messages.${name}`),
       ")",
     );
-  const writeProgram = (name: string, options: readonly string[]) =>
-    wrap(`class ${name} extends Core.Program<${name}>()("${name}", {`, options, "}) {}");
+  const writeActor = (type: "Actor" | "Program", name: string, options: readonly string[]) =>
+    wrap(`class ${name} extends Core.${type}<${name}>()("${name}", {`, options, "}) {}");
 
-  const invocations = blueprint.states.flatMap((state) =>
-    getProgramsOf(blueprint, state.id).map((program) => {
-      const routes = transitions.filter(({ from }) => from === state.id);
-      const onDone = routes.flatMap(({ on, branches }) =>
-        on.type === "outcome" && on.program === program.name && branches[0]
-          ? [[on.outcome, nameOf(branches[0].to)] as const]
+  const writeInvocation = (name: string) => {
+    const { accepts = [] } = programs.find((program) => program.name === name) ?? {};
+    if (accepts.length === 0) return name;
+    return `Core.invoke(${name}, { forward: ${list(accepts.map((message) => `"${message}"`))} })`;
+  };
+  /** Why the reducer picks each target: the questions on the way with their answers, or a list of such ways. */
+  const writeDescription = (branches: readonly Branch[]) => {
+    const targets = [...new Set(branches.map(({ to }) => to))];
+    const entries = targets.flatMap((target) => {
+      const ways = branches.flatMap(({ to, path = [] }) =>
+        to === target && path.length > 0
+          ? [
+              object(
+                path.map(
+                  ({ question, answer }) =>
+                    `${JSON.stringify(question)}: ${JSON.stringify(answer)}`,
+                ),
+              ),
+            ]
           : [],
       );
-      const onError = routes.find(({ on }) => on.type === "failure" && on.program === program.name)
-        ?.branches[0];
-      const options = [
-        ...(onDone.length > 0
-          ? [`onDone: ${object(onDone.map(([key, to]) => (key === to ? key : `${key}: ${to}`)))}`]
-          : []),
-        ...(onError ? [`onError: ${nameOf(onError.to)}`] : []),
-        ...(program.accepts.length > 0
-          ? [`forward: ${list(program.accepts.map((name) => `"${name}"`))}`]
-          : []),
-      ];
-      const name = `${lowerFirst(program.name)}In${state.name}`;
-      return {
-        state: state.id,
-        program: program.name,
-        name,
-        source: wrap(`const ${name} = Core.invoke(${program.name}, {`, options, "});"),
-      };
-    }),
-  );
-
-  const writeTransition = (transition: BlueprintTransition) => {
-    const { from, on } = transition;
-    if (on.type === "outcome" || on.type === "failure") return [];
-    return splitByProgram(transition).map((branches) => {
-      const targets = branches.map(({ to }) => nameOf(to));
-      const { to, starts } = branches[0]!;
-      const invocation = invocations.find(
-        ({ state, program }) => program === starts && state === to,
-      );
+      if (ways.length === 0) return [];
+      return [`${nameOf(target)}: ${ways.length === 1 ? ways[0]! : list(ways)}`];
+    });
+    return entries.length === 0 ? [] : [`description: ${object(entries)}`];
+  };
+  // Targets that start different programs need transitions of their own.
+  const writeTransitions = ({ from, all, on, branches }: BlueprintTransition) =>
+    [...Map.groupBy(branches, ({ starts }) => starts)].map(([starts, branches]) => {
+      const targets = [...new Set(branches.map(({ to }) => nameOf(to)))];
       return wrap(
         "Core.transition({",
         [
-          `from: ${nameOf(from)}`,
-          ...(on.type === "completion"
-            ? [`onDone: ${nameOf(on.child)}`]
+          `from: ${all ? list(all.map(nameOf)) : nameOf(from)}`,
+          ...(on.type === "stop"
+            ? [`when: ${on.program}.${on.stop}`]
             : [
                 `tag: "${on.message}"`,
                 ...(on.after === undefined ? [] : [`after: "${on.after}"`]),
               ]),
-          `to: ${targets.length === 1 ? targets[0] : list(targets)}`,
-          ...(invocation ? [`triggers: ${invocation.name}`] : []),
+          `to: ${targets.length === 1 ? targets[0]! : list(targets)}`,
+          ...writeDescription(branches),
+          ...(starts === undefined ? [] : [`triggers: ${writeInvocation(starts)}`]),
         ],
         "})",
       );
     });
-  };
 
   // The engine only takes implementations of programs that a transition starts.
-  const started = new Set(invocations.map(({ program }) => program));
-  const finals = getChildren(blueprint, null).filter(({ isFinal }) => isFinal);
+  const started = new Set(
+    transitions.flatMap(({ branches }) => branches.flatMap(({ starts }) => starts ?? [])),
+  );
+  const writeEntry = (name: string, isSame: (on: Trigger) => boolean) => {
+    const cases = transitions.filter(({ on }) => isSame(on));
+    return cases.length === 0 ? [] : [`${name}: ${writeReducer(blueprint, cases)}`];
+  };
   const reducers = [
-    ...messages.map(({ name }) => {
-      const cases = transitions.filter(({ on }) => on.type === "message" && on.message === name);
-      // The engine asks for a reducer even when only a program takes the message.
-      return `${name}: ${cases.length > 0 ? writeReducer(blueprint, cases) : "({ state }) => state"}`;
-    }),
+    ...messages.flatMap(({ name }) =>
+      writeEntry(name, (on) => on.type === "message" && on.message === name),
+    ),
     ...programs.flatMap(({ name }) => {
-      const cases = transitions.filter(
-        ({ on }) => (on.type === "outcome" || on.type === "failure") && on.program === name,
+      const entries = stops.flatMap((stop) =>
+        writeEntry(stop, (on) => on.type === "stop" && on.program === name && on.stop === stop),
       );
-      if (cases.length === 0) return [];
-      const failures = cases.filter(({ on }) => on.type === "failure");
-      const completed = Map.groupBy(
-        cases.filter(({ on }) => on.type === "outcome"),
-        ({ on }) => (on.type === "outcome" ? on.outcome : ""),
-      );
-      return [
-        `${name}: ${object([
-          ...(completed.size > 0
-            ? [
-                `onDone: ${object(
-                  [...completed].map(
-                    ([outcome, cases]) => `${outcome}: ${writeReducer(blueprint, cases)}`,
-                  ),
-                )}`,
-              ]
-            : []),
-          ...(failures.length > 0 ? [`onError: ${writeReducer(blueprint, failures)}`] : []),
-        ])}`,
-      ];
-    }),
-    ...blueprint.states.flatMap(({ id, name }) => {
-      const cases = transitions.filter(({ from, on }) => from === id && on.type === "completion");
-      if (cases.length === 0) return [];
-      const onDone = cases.map((transition) => {
-        const child = transition.on.type === "completion" ? nameOf(transition.on.child) : "";
-        return `${child}: ${writeReducer(blueprint, [transition])}`;
-      });
-      return [`${name}: ${object([`onDone: ${object(onDone)}`])}`];
+      return entries.length === 0 ? [] : [`${name}: ${object(entries)}`];
     }),
   ];
 
@@ -209,25 +162,22 @@ export function writeSource(blueprint: Blueprint): string {
         )
         .join("\n"),
     )}\n};`,
-    [...outcomes].map(([name, fields]) => writeClass(name, fields)).join("\n"),
-    ...programs.map(({ name, input, outcomes, canFail, accepts, emits }) =>
-      writeProgram(name, [
+    ...programs.map(({ name, input, accepts, emits }) =>
+      writeActor("Program", name, [
         ...(input.length > 0 ? [`input: Schema.Struct(${writeFields(input)})`] : []),
         ...(accepts.length > 0 ? [`incoming: ${writeGroup(accepts)}`] : []),
         ...(emits.length > 0 ? [`outgoing: ${writeGroup(emits)}`] : []),
-        ...(outcomes.length > 0 ? [`onDone: ${list(outcomes.map(({ name }) => name))}`] : []),
-        ...(canFail ? ["onError: Schema.Unknown"] : []),
       ]),
     ),
-    writeProgram(chartName, [
-      `incoming: ${writeGroup(messages.map(({ name }) => name))}`,
-      ...(finals.length > 0 ? [`onDone: ${list(finals.map(({ name }) => name))}`] : []),
+    writeActor("Actor", chartName, [
+      `incoming: ${writeGroup(
+        messages.map(({ name }) => name).filter((name) => !isFromProgram(blueprint, name)),
+      )}`,
     ]),
-    invocations.map(({ source }) => source).join("\n"),
     `const chart = ${chartName}.statechart({
   state: ${rootName},
   transitions: [
-${indent(transitions.flatMap(writeTransition).join(",\n"), "    ")},
+${indent(transitions.flatMap(writeTransitions).join(",\n"), "    ")},
   ],
 });`,
     `export const machine = chart.implement({
@@ -257,38 +207,46 @@ ${indent(
   return `${imports.join("\n")}\n\n${body}\n`;
 }
 
-/** One reducer serves every transition with its tag, so it may need to tell the states apart. */
+/** One reducer serves every transition with its trigger, so it may need to tell the states apart. */
 function writeReducer(blueprint: Blueprint, cases: readonly BlueprintTransition[]) {
-  const bodies = cases.map((transition) => writeResult(blueprint, transition));
-  const isShared = new Set(bodies).size === 1;
-  const body = isShared
-    ? bodies[0]!
-    : `{\n  switch (state._tag) {\n${cases
-        .map(
-          ({ from }, index) =>
-            `    case "${findState(blueprint, from).name}":\n      return ${bodies[index]};`,
-        )
-        .join("\n")}\n  }\n}`;
+  const results = cases.map((transition) => writeResult(blueprint, transition));
+  const isShared = new Set(results.map(({ statement }) => statement)).size === 1;
+  // With several states to come from, `state` is a list of them.
+  const lines = [
+    ...cases.flatMap(({ all }, index) =>
+      all ? [`if ("length" in state) ${results[index]!.statement}`] : [],
+    ),
+    "switch (state._tag) {",
+    ...cases.flatMap(({ from, all }, index) =>
+      all ? [] : [`  case "${findState(blueprint, from).name}":\n    ${results[index]!.statement}`],
+    ),
+    "}",
+  ];
+  const body = isShared ? results[0]!.statement : lines.join("\n");
   const names = ["state", "payload"].filter((name) => new RegExp(`\\b${name}\\b`).test(body));
-  return `(${names.length > 0 ? `{ ${names.join(", ")} }` : ""}) =>${
-    isShared && body.includes("\n") ? `\n${indent(body)}` : ` ${body}`
-  }`;
+  const head = `(${names.length > 0 ? `{ ${names.join(", ")} }` : ""}) =>`;
+  const value = isShared ? results[0]!.value : undefined;
+  if (value === undefined) return `${head} {\n${indent(body)}\n}`;
+  return value.includes("\n") ? `${head}\n${indent(value)}` : `${head} ${value}`;
 }
 
-function writeResult(blueprint: Blueprint, transition: BlueprintTransition) {
-  const writeBranch = ({ to, values }: Branch) => {
-    const { name, fields } = findState(blueprint, to);
-    const entries = fields.map(
-      (field) =>
-        `${field.name}: ${values[field.name] ?? inferValue(blueprint, transition, to, field)}`,
-    );
-    return entries.length === 0 ? `new ${name}()` : `new ${name}(${object(entries)})`;
-  };
-  return transition.branches
-    .map((branch, index) =>
-      index === transition.branches.length - 1
-        ? writeBranch(branch)
-        : `${branch.when ?? "false"}\n  ? ${writeBranch(branch)}\n  : `,
-    )
-    .join("");
+/** The state a transition leads to, or, when it decides between states, a reminder to write the code that decides. */
+function writeResult(
+  blueprint: Blueprint,
+  transition: BlueprintTransition,
+): { readonly value?: string; readonly statement: string } {
+  const targets = [...new Set(transition.branches.map(({ to }) => to))];
+  if (targets.length > 1) {
+    // The description says why in words; the code that decides is the developer's.
+    const names = targets.map((to) => findState(blueprint, to).name).join(", ");
+    return { statement: `throw new Error("Pick one of ${names}.");` };
+  }
+  const [{ to, values }] = transition.branches as [Branch];
+  const { name, fields } = findState(blueprint, to);
+  const entries = fields.map(
+    (field) =>
+      `${field.name}: ${values[field.name] ?? inferValue(blueprint, transition, to, field)}`,
+  );
+  const value = entries.length === 0 ? `new ${name}()` : `new ${name}(${object(entries)})`;
+  return { value, statement: `return ${value};` };
 }

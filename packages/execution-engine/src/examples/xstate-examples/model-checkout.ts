@@ -23,7 +23,7 @@ class ModelCheckoutState extends Core.State<ModelCheckoutState>()(
   { states: [Cart, Shipping, Payment, Declined, Confirmed], initial: Cart },
 ) {}
 
-class ModelCheckout extends Core.Program<ModelCheckout>()("ModelCheckout", {
+class ModelCheckout extends Core.Actor<ModelCheckout>()("ModelCheckout", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("startCheckout"),
     Core.Message.make("submitAddress", { payload: { zip: Schema.String } }),
@@ -31,7 +31,6 @@ class ModelCheckout extends Core.Program<ModelCheckout>()("ModelCheckout", {
     Core.Message.make("back"),
     Core.Message.make("retry"),
   ),
-  onDone: [Confirmed],
 }) {}
 
 const chart = ModelCheckout.statechart({

@@ -20,7 +20,7 @@ class OrderState extends Core.State<OrderState>()(
   { states: [Cart, AwaitingPayment, Paid, Shipped, Delivered, Cancelled], initial: Cart },
 ) {}
 
-class Order extends Core.Program<Order>()("Order", {
+class Order extends Core.Actor<Order>()("Order", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("ADD_ITEM"),
     Core.Message.make("CHECKOUT"),
@@ -30,7 +30,6 @@ class Order extends Core.Program<Order>()("Order", {
     Core.Message.make("DELIVER"),
     Core.Message.make("CANCEL"),
   ),
-  onDone: [Delivered, Cancelled],
 }) {}
 
 const chart = Order.statechart({

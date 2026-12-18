@@ -42,7 +42,7 @@ const playTracks = ({
 
 it.effect("one message advances every listening region and preserves an already active track", () =>
   Effect.gen(function* () {
-    class Player extends Core.Program<Player>()("Player", {
+    class Player extends Core.Actor<Player>()("Player", {
       incoming: Core.MessageGroup.make(play),
     }) {}
     const machine = Player.statechart({
@@ -81,7 +81,7 @@ it.effect("one message advances every listening region and preserves an already 
 
 it.effect("the same timer tag stays local to the region that scheduled it", () =>
   Effect.gen(function* () {
-    class Player extends Core.Program<Player>()("Player", {
+    class Player extends Core.Actor<Player>()("Player", {
       incoming: Core.MessageGroup.make(Core.Message.make("ready")),
     }) {}
     const machine = Player.statechart({
@@ -115,7 +115,7 @@ it.effect("a parent exit interrupts every program still playing", () =>
     class PlayTrack extends Core.Program<PlayTrack>()("PlayTrack", {
       input: Schema.Union([PlayingAudio, PlayingVideo]),
     }) {}
-    class Player extends Core.Program<Player>()("Player", {
+    class Player extends Core.Actor<Player>()("Player", {
       incoming: Core.MessageGroup.make(play, Core.Message.make("stop")),
     }) {}
     const started = yield* Queue.unbounded<string>();
@@ -136,9 +136,14 @@ it.effect("a parent exit interrupts every program still playing", () =>
           triggers: PlayTrack,
         }),
         Core.transition({ from: Playback, tag: "stop", to: Stopped }),
+        Core.transition({ from: Playback, when: PlayTrack.Stopped, to: Stopped }),
       ],
     }).implement({
-      reducers: { play: playTracks, stop: () => new Stopped() },
+      reducers: {
+        play: playTracks,
+        stop: () => new Stopped(),
+        PlayTrack: { Stopped: () => new Stopped() },
+      },
       programs: {
         PlayTrack: ({ input }) =>
           Effect.andThen(Queue.offer(started, input._tag), Effect.never).pipe(
@@ -161,31 +166,8 @@ it.effect("a parent exit interrupts every program still playing", () =>
   }),
 );
 
-it.effect("a parallel final waits for both regions and hands their data to the parent", () =>
+it.effect("a parallel state can wait for both regions and use their data", () =>
   Effect.gen(function* () {
-    class LoadedAudio extends Core.State<LoadedAudio>()(
-      "audio",
-      {},
-      {
-        states: [WaitingForAudio, PlayingAudio],
-        initial: WaitingForAudio,
-        onDone: [PlayingAudio],
-      },
-    ) {}
-    class LoadedVideo extends Core.State<LoadedVideo>()(
-      "video",
-      {},
-      {
-        states: [WaitingForVideo, PlayingVideo],
-        initial: WaitingForVideo,
-        onDone: [PlayingVideo],
-      },
-    ) {}
-    class Loading extends Core.State<Loading>()(
-      "loading",
-      {},
-      { parallel: [LoadedAudio, LoadedVideo] },
-    ) {}
     class Ready extends Core.State<Ready>()("ready", {
       sound: Schema.String,
       picture: Schema.String,
@@ -194,12 +176,11 @@ it.effect("a parallel final waits for both regions and hands their data to the p
       "player",
       {},
       {
-        states: [Loading, Ready],
-        initial: Loading,
-        onDone: [Loading],
+        states: [Playback, Ready],
+        initial: Playback,
       },
     ) {}
-    class Player extends Core.Program<Player>()("Player", {
+    class Player extends Core.Actor<Player>()("Player", {
       incoming: Core.MessageGroup.make(
         Core.Message.make("sound", { payload: Schema.String }),
         Core.Message.make("picture", { payload: Schema.String }),
@@ -208,27 +189,26 @@ it.effect("a parallel final waits for both regions and hands their data to the p
     const machine = Player.statechart({
       state: PlayerState,
       transitions: [
-        Core.transition({ from: WaitingForAudio, tag: "sound", to: PlayingAudio }),
-        Core.transition({ from: WaitingForVideo, tag: "picture", to: PlayingVideo }),
-        Core.transition({ from: PlayerState, onDone: Loading, to: Ready }),
+        Core.transition({ from: Playback, tag: "sound", to: [Playback, Ready] }),
+        Core.transition({ from: Playback, tag: "picture", to: [Playback, Ready] }),
       ],
     }).implement({
       reducers: {
-        sound: ({ payload }) => new PlayingAudio({ track: payload }),
-        picture: ({ payload }) => new PlayingVideo({ track: payload }),
-        player: {
-          onDone: {
-            loading: ({ state }) =>
-              new Ready({ sound: state.audio.track, picture: state.video.track }),
-          },
-        },
+        sound: ({ state, payload }) =>
+          state.video._tag === "playingVideo"
+            ? new Ready({ sound: payload, picture: state.video.track })
+            : new Playback({ ...state, audio: new PlayingAudio({ track: payload }) }),
+        picture: ({ state, payload }) =>
+          state.audio._tag === "playingAudio"
+            ? new Ready({ sound: state.audio.track, picture: payload })
+            : new Playback({ ...state, video: new PlayingVideo({ track: payload }) }),
       },
     });
     for (const actor of [Core.createActor(machine), yield* Adapter.createActor(machine)]) {
       yield* actor.send.picture("film");
       assert.deepEqual(
         yield* actor.getState(),
-        new Loading({ video: new PlayingVideo({ track: "film" }) }),
+        new Playback({ video: new PlayingVideo({ track: "film" }) }),
       );
       yield* actor.send.sound("music");
       assert.deepEqual(yield* actor.getState(), new Ready({ sound: "music", picture: "film" }));

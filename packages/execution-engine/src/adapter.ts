@@ -9,6 +9,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Inspectable from "effect/Inspectable";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -17,16 +18,19 @@ import { types } from "xstate";
 import {
   activeStates,
   type ActorState,
+  Cancelled,
   createActorHandle,
+  Ended,
+  Failed,
   initialActorState,
-  isComplete,
+  isAtEnd,
   type MessageGroup,
   type ProgramEvent,
-  outcomeTag,
   type State,
   type StateAndDescendants,
   type Statechart,
   stateConstructor,
+  stopTag,
   type TransitionEdge,
 } from "./core.ts";
 
@@ -45,7 +49,8 @@ type MachineContext = {
 type Message = ProgramEvent & {
   readonly source?: Execution;
   readonly receiver?: State;
-  readonly outcomeTarget?: State;
+  /** The engine reports that the program behind `source` stopped. */
+  readonly hasStopped?: boolean;
 };
 
 type Invocation = {
@@ -82,8 +87,8 @@ type EventHandler = (
 function scheduledMessages(state: State, transitions: readonly TransitionEdge[]) {
   // A branching reducer has several edges but must run only once per deadline.
   const deadlines = new Map<number, Set<string>>();
-  for (const { from, tag, after } of transitions) {
-    if (from !== state || after === undefined) continue;
+  for (const { from, all, tag, after } of transitions) {
+    if (!(all ?? [from]).includes(state) || after === undefined) continue;
     const delay = Duration.toMillis(after);
     const tags = deadlines.get(delay) ?? new Set<string>();
     tags.add(tag);
@@ -105,11 +110,10 @@ type StateNode = {
   readonly meta: { readonly stateId: string };
   readonly initial?: string;
   readonly always?: (args: { context: MachineContext }) => { target: string };
-  readonly type?: "final" | "parallel";
+  readonly type?: "parallel";
   readonly on?: {
     readonly move: (args: { event: Move }) => { target: string; reenter: boolean } | undefined;
   };
-  readonly onDone?: EventHandler;
   readonly after?: Record<number, EventHandler>;
   readonly states?: Record<string, StateNode>;
   readonly invoke?: { readonly src: "run"; readonly input: ReturnType<typeof invocationInput> };
@@ -126,13 +130,12 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
     return target;
   }
 
-  function compile(state: State, isLocalFinal = false, parallelParent?: State): StateNode {
+  function compile(state: State, parallelParent?: State): StateNode {
     const id = `state-${index++}`;
     const { definition } = state;
     const meta = { stateId: definition.id };
-    const target = definition.type === "compound" && !isLocalFinal ? `${id}-current` : id;
+    const target = definition.type === "compound" ? `${id}-current` : id;
     if (!targets.has(state)) targets.set(state, `#${target}`);
-    if (isLocalFinal && definition.type !== "parallel") return { id, meta, type: "final" };
 
     const after = scheduledMessages(state, transitions);
     const invocation = destinations.has(state)
@@ -148,30 +151,8 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
 
     const states: Record<string, StateNode> = {};
     definition.states.forEach((child, index) => {
-      states[`child${index}`] = compile(
-        child,
-        definition.type === "compound" && definition.onDone.includes(child),
-        definition.type === "parallel" ? state : undefined,
-      );
+      states[`child${index}`] = compile(child, definition.type === "parallel" ? state : undefined);
     });
-    const onDone: EventHandler = ({ context }, enqueue) => {
-      for (const active of activeStates(context.current.value)) {
-        const rule = transitions.find(
-          (edge) =>
-            edge.onDone === active.state &&
-            (definition.type === "parallel" ? edge.onDone === state : edge.from === state),
-        );
-        if (rule) {
-          enqueue.raise({
-            type: "process",
-            tag: rule.tag,
-            payload: active.value,
-            receiver: active.state,
-          });
-          return;
-        }
-      }
-    };
     if (definition.type === "parallel") {
       return {
         id,
@@ -181,7 +162,6 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
         states,
         after,
         ...invocation,
-        ...(isLocalFinal && { onDone }),
       };
     }
     states.current = { id: target, meta, after, ...invocation };
@@ -206,7 +186,6 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
       on,
       initial: parallelParent ? "enter" : "current",
       states,
-      ...(definition.onDone.length > 0 && { onDone }),
     };
   }
 
@@ -215,9 +194,11 @@ function compileStates(root: State, transitions: readonly TransitionEdge[]) {
 
 type Requirements<Implementation> = Implementation extends (args: never) => infer Result
   ? Effect.Services<Result>
-  : Implementation extends { readonly programs: infer Bindings }
-    ? Requirements<Bindings[keyof Bindings]>
-    : never;
+  : Implementation extends { readonly run: infer Run }
+    ? Requirements<Run>
+    : Implementation extends { readonly programs: infer Bindings }
+      ? Requirements<Bindings[keyof Bindings]>
+      : never;
 
 type ProgramArgs = {
   input: unknown;
@@ -226,26 +207,57 @@ type ProgramArgs = {
 };
 
 type Run<E, R> = (args: ProgramArgs) => Effect.Effect<unknown, E, R>;
+type Implementation<E, R> = Run<E, R> | { readonly run: Run<E, R> } | Statechart;
+
+/** The regions whose state differs between two values of the same parallel state. */
+function* movedRegions(before: unknown, after: unknown): Generator<{ from: State; to: unknown }> {
+  const from = stateConstructor(before) as State;
+  if (from !== stateConstructor(after)) yield { from, to: after };
+  else if (from.definition.type === "parallel") {
+    for (const { definition } of from.definition.states) {
+      const region = (value: unknown) => (value as Record<string, unknown>)[definition.id];
+      yield* movedRegions(region(before), region(after));
+    }
+  }
+}
 
 function payloadChecks(group: MessageGroup) {
   return new Map(group.messages.map(({ type, payload }) => [type, Schema.is(payload)]));
 }
 
+/** Whether a program declares this message. One with the wrong payload is its own failure. */
+function checkDeclared(declared: ReturnType<typeof payloadChecks>, { tag, payload }: ProgramEvent) {
+  const check = declared.get(tag);
+  if (check && !check(payload)) throw new Error(`Invalid program message "${tag}".`);
+  return check !== undefined;
+}
+
+/** Only what the program declares, not everything its state has. */
+function inputFrom({ definition: { input } }: Execution["program"], state: unknown) {
+  if (!input) return undefined;
+  const declared = Schema.toType(input) as Schema.Codec<unknown>;
+  return Schema.decodeUnknownSync(declared)(state);
+}
+
+function errorText(error: unknown): string {
+  // `Effect.try` and `Effect.tryPromise` wrap what was thrown.
+  if (Cause.isUnknownError(error)) return errorText(error.cause);
+  if (error instanceof Error) return error.message || error.name;
+  return typeof error === "string" ? error : Inspectable.toStringUnknown(error);
+}
+
 function runProgram<E, R>(
-  implementation: Run<E, R> | Statechart | undefined,
-  accepts: ReturnType<typeof payloadChecks>,
+  implementation: Implementation<E, R> | undefined,
   { execution, send }: Invocation,
 ) {
   const { program, input, inbox } = execution;
   const { id, outgoing } = program.definition;
   if (!implementation) return Effect.die(`Missing implementation for program "${id}".`);
   const receive = Queue.take(inbox);
-  const publish = ({ tag, payload }: ProgramEvent) => {
-    // Program emissions may only address the parent's declared messages.
-    const check = accepts.get(tag);
-    if (!check) return;
-    if (!check(payload)) throw new Error(`Invalid program message "${tag}".`);
-    send({ tag, payload, source: execution });
+  // The parent only hears the messages this program declares, and how it stopped.
+  const declared = payloadChecks(outgoing ?? { messages: [] });
+  const publish = (event: ProgramEvent) => {
+    if (checkDeclared(declared, event)) send({ ...event, source: execution });
   };
   const emit =
     outgoing &&
@@ -256,50 +268,47 @@ function runProgram<E, R>(
       ]),
     );
 
-  return Effect.suspend(() =>
-    typeof implementation === "function"
-      ? implementation({ input, receive, emit })
-      : runStatechart<R>(implementation, input, receive, publish),
-  ).pipe(
+  const report = (state: State, payload: unknown) =>
+    Effect.sync(() =>
+      send({
+        tag: stopTag(id, state),
+        payload,
+        source: execution,
+        receiver: execution.state,
+        hasStopped: true,
+      }),
+    );
+  const work = Effect.suspend((): Effect.Effect<unknown, E | string, R> => {
+    if (typeof implementation === "function") return implementation({ input, receive, emit });
+    if ("run" in implementation) return implementation.run({ input, receive, emit });
+    return runStatechart<R>(implementation, input, receive, { declared, publish });
+  });
+  return work.pipe(
     Effect.matchCauseEffect({
-      onSuccess: (payload) =>
-        Effect.sync(() => {
-          if (!program.onDone) return;
-          const terminal = program.definition.onDone?.find(
-            (state) => state === stateConstructor(payload),
-          );
-          if (!terminal) throw new Error(`Program "${id}" returned an undeclared terminal state.`);
-          const key = terminal.definition.id;
-          const outcomeTarget = program.onDone[key];
-          if (outcomeTarget)
-            send({ tag: outcomeTag(id, key), payload, source: execution, outcomeTarget });
-        }),
+      onSuccess: () => report(Ended, new Ended()),
       onFailure: (cause) => {
-        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
-        const payload = Cause.squash(cause);
-        const { onError } = program.definition;
-        if (!onError || !Schema.is(onError)(payload)) return Effect.die(payload);
-        const outcomeTarget = program.onError;
-        return Effect.sync(() => {
-          if (outcomeTarget)
-            send({ tag: outcomeTag(id), payload, source: execution, outcomeTarget });
-        });
+        if (Cause.hasInterruptsOnly(cause)) return report(Cancelled, new Cancelled());
+        return report(Failed, new Failed({ error: errorText(Cause.squash(cause)) }));
       },
     }),
-    Effect.ensuring(Queue.shutdown(inbox)),
   );
 }
+
+type Parent = {
+  readonly declared: ReturnType<typeof payloadChecks>;
+  readonly publish: (event: ProgramEvent) => void;
+};
 
 function startActor<R, Current = unknown>(
   chart: Statechart,
   initial: unknown,
   input: unknown,
-  publish?: (event: ProgramEvent) => void,
+  parent?: Parent,
 ) {
   return Effect.gen(function* () {
     const { definition, reduce } = chart;
+    const declared = parent?.declared;
     const runSync = Effect.runSyncWith(yield* Effect.context());
-    const accepts = payloadChecks(definition.messages);
     const forwarded = new Map<Execution["program"], ReturnType<typeof payloadChecks>>();
     for (const { triggers } of definition.transitions) {
       if (triggers?.forward && triggers.definition.incoming) {
@@ -307,17 +316,11 @@ function startActor<R, Current = unknown>(
       }
     }
     const { tree, targetOf } = compileStates(definition.state, definition.transitions);
-    const isFinished = (value: unknown) =>
-      definition.onDone?.some(
-        (terminal) => terminal === stateConstructor(value) && isComplete(terminal, value),
-      );
     const programs = chart.programs as
-      | Readonly<Record<string, Run<unknown, R> | Statechart>>
+      | Readonly<Record<string, Implementation<unknown, R>>>
       | undefined;
     const run = createEffectLogic<void, never, Invocation | undefined, R>(({ input }) =>
-      input
-        ? runProgram(programs?.[input.execution.program.definition.id], accepts, input)
-        : Effect.void,
+      input ? runProgram(programs?.[input.execution.program.definition.id], input) : Effect.void,
     );
     const machine = setupEffect({
       schemas: {
@@ -334,9 +337,8 @@ function startActor<R, Current = unknown>(
       context: { current: { value: initial }, executions: new Map<State, Execution>() },
       initial: "starting",
       states: {
-        starting: { always: { target: isFinished(initial) ? "#finished" : targetOf(initial) } },
+        starting: { always: { target: targetOf(initial) } },
         domain: tree,
-        finished: { id: "finished", type: "final" },
       },
       on: {
         process: ({ context, event }, enqueue) => {
@@ -351,38 +353,33 @@ function startActor<R, Current = unknown>(
             }
             enqueue.emit({ type: "forward", inbox: execution.inbox, message: { tag, payload } });
           }
-          const receiver = event.outcomeTarget ? source?.state : event.receiver;
-          const result = reduce(context.current.value, tag, payload, receiver);
+          const { value } = context.current;
+          const result = reduce(value, tag, payload, event.receiver);
           if (!result) return;
           const { next, steps, emitted } = result;
-          if (event.outcomeTarget && result.rule.to !== event.outcomeTarget) {
-            throw new Error(`Unexpected destination for "${tag}".`);
+          if (emitted && declared) {
+            checkDeclared(declared, emitted);
+            enqueue.emit({ type: "publish", ...emitted });
           }
-          if (emitted) enqueue.emit({ type: "publish", ...emitted });
-          if (isFinished(next)) {
-            return {
-              target: ".finished",
-              context: { current: { value: next }, executions: new Map<State, Execution>() },
-            };
-          }
-
           const executions = new Map(context.executions);
+          if (source && event.hasStopped) executions.delete(source.state);
           for (const { rule, next: destination } of steps) {
-            // A data update keeps the existing invocation alive.
-            if (rule.from === rule.to && !rule.triggers && !event.outcomeTarget) continue;
+            // A data update keeps the existing invocation alive, except in regions it moves.
+            if (rule.from === rule.to && !rule.triggers) {
+              const before = [...activeStates(value)].find(({ state }) => state === rule.from);
+              for (const { from, to } of movedRegions(before?.value, destination)) {
+                enqueue.raise({ type: "move", from, target: targetOf(to), reenter: false });
+              }
+              continue;
+            }
             executions.delete(rule.from);
+            executions.delete(rule.to);
             const program = rule.triggers;
             if (program) {
-              const inputSchema = program.definition.input;
-              if (inputSchema && !Schema.is(inputSchema)(destination)) {
-                throw new Error(
-                  `State "${rule.to.definition.id}" does not satisfy the program input.`,
-                );
-              }
               executions.set(rule.to, {
                 state: rule.to,
                 program,
-                input: inputSchema ? destination : undefined,
+                input: inputFrom(program, destination),
                 inbox: runSync(Queue.unbounded<ProgramEvent>()),
               });
             }
@@ -404,7 +401,7 @@ function startActor<R, Current = unknown>(
 
     const actor = yield* createEffectActor(machine);
     actor.on("forward", ({ inbox, message }) => Queue.offerUnsafe(inbox, message));
-    if (publish) actor.on("publish", ({ tag, payload }) => publish({ tag, payload }));
+    if (parent) actor.on("publish", ({ tag, payload }) => parent.publish({ tag, payload }));
     const dispatch = (tag: string, payload: unknown) =>
       sendAndAwait(actor, { type: "process", tag, payload }).pipe(Effect.orDie, Effect.asVoid);
     if (definition.start !== undefined && actor.getSnapshot().status === "active") {
@@ -427,7 +424,17 @@ function startActor<R, Current = unknown>(
         );
       },
       dispatch,
-      finished: waitFor(actor, (snapshot) => snapshot.status === "done").pipe(
+      ended: waitFor(
+        actor,
+        ({ context, status }) =>
+          // A crashed chart keeps its last state, which may look like an end.
+          status === "active" &&
+          isAtEnd(
+            definition,
+            context.current.value,
+            [...context.executions.values()].map(({ program }) => program),
+          ),
+      ).pipe(
         Effect.catch((error) =>
           Effect.die(error.snapshot.status === "error" ? error.snapshot.error : error),
         ),
@@ -441,19 +448,16 @@ function runStatechart<R>(
   chart: Statechart,
   input: unknown,
   receive: Effect.Effect<ProgramEvent>,
-  publish: (event: ProgramEvent) => void,
-): Effect.Effect<unknown, never, R> {
+  parent: Parent,
+): Effect.Effect<unknown, string, R> {
   return Effect.scoped(
     Effect.gen(function* () {
-      const actor = yield* startActor<R>(
-        chart,
-        initialActorState(chart.definition),
-        input,
-        publish,
-      );
+      const actor = yield* startActor<R>(chart, initialActorState(chart.definition), input, parent);
       const deliver = Effect.flatMap(receive, ({ tag, payload }) => actor.dispatch(tag, payload));
-      yield* Effect.raceFirst(actor.finished, Effect.forever(deliver));
-      return yield* actor.getState();
+      yield* Effect.raceFirst(actor.ended, Effect.forever(deliver));
+      // A program written as a chart fails by going to `Failed`, as code does by failing.
+      const last = yield* actor.getState();
+      if (stateConstructor(last) === Failed) return yield* Effect.fail((last as Failed).error);
     }),
   );
 }

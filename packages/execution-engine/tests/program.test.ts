@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { Context, Deferred, Effect, Fiber, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
 import * as Adapter from "../src/adapter.ts";
 import * as Core from "../src/core.ts";
 
@@ -15,39 +15,35 @@ class Workflow extends Core.State<Workflow>()(
 ) {}
 
 const finding = Core.Message.make("FINDING", { payload: Schema.Number });
+class Search extends Core.Capability<Search, { readonly count: (topic: string) => number }>()(
+  "@t45/execution-engine/tests/program.test/Search",
+  { needs: [] },
+) {}
+
 class Research extends Core.Program<Research>()("Research", {
   input: Schema.Struct({ topic: Schema.String }),
   outgoing: Core.MessageGroup.make(finding),
 }) {}
 
-class WorkflowActor extends Core.Actor<WorkflowActor>()(
-  "WorkflowActor",
-  {},
-  {
-    state: Workflow,
-    messages: Core.MessageGroup.make(
-      Core.Message.make("START"),
-      finding,
-      Core.Message.make("STOP"),
-    ),
-    transitions: [
-      Core.transition({ from: Idle, to: Running, tag: "START", triggers: Research }),
-      Core.transition({ from: Running, to: Running, tag: "FINDING" }),
-      Core.transition({ from: Running, to: Idle, tag: "STOP" }),
-    ],
-  },
-) {}
+const WorkflowActor = Core.Actor()("WorkflowActor", {
+  incoming: Core.MessageGroup.make(Core.Message.make("START"), finding, Core.Message.make("STOP")),
+}).statechart({
+  state: Workflow,
+  transitions: [
+    Core.transition({ from: Idle, to: Running, tag: "START", triggers: Research }),
+    Core.transition({ from: Running, to: Running, tag: "FINDING" }),
+    Core.transition({ from: Running, to: Idle, tag: "STOP" }),
+    Core.transition({ from: Running, to: Idle, when: Research.Stopped }),
+  ],
+});
 
 const reducers = WorkflowActor.reducers({
   START: () => new Running({ topic: "energy", count: 0 }),
   FINDING: ({ state, payload }) =>
     new Running({ topic: state.topic, count: state.count + payload }),
   STOP: () => new Idle(),
+  Research: { Stopped: () => new Idle() },
 });
-
-class Search extends Context.Service<Search, { readonly count: (topic: string) => number }>()(
-  "@t45/execution-engine/tests/program.test/Search",
-) {}
 
 it.effect("streams the current state and progress updates, skipping ignored messages", () =>
   Effect.gen(function* () {
@@ -80,18 +76,21 @@ it.effect("keeps the program running through progress updates and interrupts it 
     const interrupted = yield* Deferred.make<void>();
     let starts = 0;
     const programs = WorkflowActor.programs({
-      Research: ({ input, emit }) =>
-        Effect.gen(function* () {
-          starts++;
-          const search = yield* Search;
-          yield* emit.FINDING(search.count(input.topic));
-          yield* Deferred.succeed(emitted, undefined);
-          return yield* Effect.never;
-        }).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
+      Research: Research.implement({
+        capabilities: [Search],
+        run: ({ input, emit }) =>
+          Effect.gen(function* () {
+            starts++;
+            const search = yield* Search;
+            yield* emit.FINDING(search.count(input.topic));
+            yield* Deferred.succeed(emitted, undefined);
+            return yield* Effect.never;
+          }).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
+      }),
     });
-    const actor = yield* Adapter.createActor(WorkflowActor.implement({ reducers, programs })).pipe(
-      Effect.provideService(Search, { count: (topic) => topic.length }),
-    );
+    const actor = yield* Adapter.createActor(
+      WorkflowActor.implement({ reducers, programs: programs }),
+    ).pipe(Effect.provideService(Search, { count: (topic) => topic.length }));
     const readState = actor.getState();
     yield* actor.send.START();
     yield* Deferred.await(emitted);
@@ -117,11 +116,29 @@ it.effect("interrupts a running program when its actor scope closes", () =>
     });
     yield* Effect.scoped(
       Effect.gen(function* () {
-        const actor = yield* Adapter.createActor(WorkflowActor.implement({ reducers, programs }));
+        const actor = yield* Adapter.createActor(
+          WorkflowActor.implement({ reducers, programs: programs }),
+        );
         yield* actor.send.START();
         yield* Deferred.await(started);
       }),
     );
     assert.isTrue(yield* Deferred.isDone(interrupted));
+  }),
+);
+
+it.effect("gives a program the input it declares, not the whole state", () =>
+  Effect.gen(function* () {
+    const received = yield* Deferred.make<unknown>();
+    const actor = yield* Adapter.createActor(
+      WorkflowActor.implement({
+        reducers,
+        programs: {
+          Research: ({ input }) => Deferred.succeed(received, input).pipe(Effect.asVoid),
+        },
+      }),
+    );
+    yield* actor.send.START();
+    assert.deepEqual(yield* Deferred.await(received), { topic: "energy" });
   }),
 );

@@ -11,9 +11,8 @@ class ReviewState extends Core.State<ReviewState>()(
   { states: [Pending, Approved], initial: Pending },
 ) {}
 
-class Review extends Core.Program<Review>()("Review", {
+class Review extends Core.Actor<Review>()("Review", {
   incoming: Core.MessageGroup.make(Core.Message.make("APPROVE")),
-  onDone: [Approved],
 }) {}
 
 const chart = Review.statechart({

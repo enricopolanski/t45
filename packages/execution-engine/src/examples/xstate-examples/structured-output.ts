@@ -47,19 +47,10 @@ class Validate extends Core.Program<Validate>()("Validate", {
   outgoing: Core.MessageGroup.make(
     Core.Message.make("valid", { payload: { task: Task } }),
     Core.Message.make("invalid"),
-    Core.Message.make("giveUp"),
   ),
 }) {}
 
-class StructuredOutput extends Core.Program<StructuredOutput>()("StructuredOutput", {
-  incoming: Core.MessageGroup.make(
-    Core.Message.make("generated", { payload: { raw: Schema.Unknown } }),
-    Core.Message.make("invalid"),
-    Core.Message.make("valid", { payload: { task: Task } }),
-    Core.Message.make("giveUp"),
-  ),
-  onDone: [Succeeded, Failed],
-}) {}
+class StructuredOutput extends Core.Actor<StructuredOutput>()("StructuredOutput", {}) {}
 
 const chart = StructuredOutput.statechart({
   state: StructuredOutputState,
@@ -67,9 +58,11 @@ const chart = StructuredOutput.statechart({
   transitions: [
     Core.transition({ from: Starting, tag: "begin", to: Generating, triggers: Generate }),
     Core.transition({ from: Generating, tag: "generated", to: Validating, triggers: Validate }),
+    Core.transition({ from: Generating, when: Generate.Stopped, to: Failed }),
     Core.transition({ from: Validating, tag: "invalid", to: Generating, triggers: Generate }),
+    Core.transition({ from: Validating, tag: "invalid", to: Failed }),
     Core.transition({ from: Validating, tag: "valid", to: Succeeded }),
-    Core.transition({ from: Validating, tag: "giveUp", to: Failed }),
+    Core.transition({ from: Validating, when: Validate.Stopped, to: Failed }),
   ],
 });
 
@@ -85,14 +78,27 @@ export const machine = chart.implement({
         attempt: state.attempt,
         raw: payload.raw,
       }),
-    invalid: ({ state }) =>
-      new Generating({
-        spec: state.spec,
-        alwaysInvalid: state.alwaysInvalid,
-        attempt: state.attempt + 1,
-      }),
+    Generate: {
+      Stopped: ({ state, payload }) =>
+        new Failed({
+          attempt: state.attempt + 1,
+          feedback: payload._tag === "Failed" ? payload.error : payload._tag,
+        }),
+    },
+    invalid: ({ state }) => {
+      const attempt = state.attempt + 1;
+      return attempt >= 3
+        ? new Failed({ attempt, feedback: "Invalid task" })
+        : new Generating({ spec: state.spec, alwaysInvalid: state.alwaysInvalid, attempt });
+    },
     valid: ({ state, payload }) => new Succeeded({ task: payload.task, attempt: state.attempt }),
-    giveUp: ({ state }) => new Failed({ attempt: state.attempt + 1, feedback: "Invalid task" }),
+    Validate: {
+      Stopped: ({ state, payload }) =>
+        new Failed({
+          attempt: state.attempt + 1,
+          feedback: payload._tag === "Failed" ? payload.error : payload._tag,
+        }),
+    },
   },
   programs: {
     Generate: ({ input, emit }) => {
@@ -105,9 +111,7 @@ export const machine = chart.implement({
             : { title, priority: "high", tags: ["agent", "xstate"] };
       return Effect.andThen(Effect.sleep(120), emit.generated({ raw }));
     },
-    Validate: ({ input, emit }) => {
-      if (isTask(input.raw)) return emit.valid({ task: input.raw });
-      return input.attempt >= 2 ? emit.giveUp() : emit.invalid();
-    },
+    Validate: ({ input, emit }) =>
+      isTask(input.raw) ? emit.valid({ task: input.raw }) : emit.invalid(),
   },
 });

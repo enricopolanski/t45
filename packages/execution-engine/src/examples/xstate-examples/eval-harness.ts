@@ -17,7 +17,7 @@ class EvalHarnessState extends Core.State<EvalHarnessState>()(
   { states: [Idle, Clarifying, Retrieving, Answering, Done], initial: Idle },
 ) {}
 
-class EvalHarness extends Core.Program<EvalHarness>()("EvalHarness", {
+class EvalHarness extends Core.Actor<EvalHarness>()("EvalHarness", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("ask", { payload: { question: Schema.String } }),
     Core.Message.make("clarify"),
@@ -25,7 +25,6 @@ class EvalHarness extends Core.Program<EvalHarness>()("EvalHarness", {
     Core.Message.make("answer"),
     Core.Message.make("abort"),
   ),
-  onDone: [Done],
 }) {}
 
 const chart = EvalHarness.statechart({

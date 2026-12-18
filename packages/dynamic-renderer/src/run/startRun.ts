@@ -1,10 +1,10 @@
 import { createActor } from "@t45/execution-engine/adapter";
-import type { Statechart } from "@t45/execution-engine/core";
+import { isAtEnd, type Statechart } from "@t45/execution-engine/core";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import type { Blueprint } from "../model/blueprint.ts";
@@ -38,15 +38,16 @@ export function startRun(chart: Statechart, options: RunOptions): ActorRun {
       initial: initial as never,
     });
     send = actor.send as Send;
-    // `changes` ends the same way for a crash, so ask the actor how it ended.
-    yield* Stream.runDrain(actor.changes);
-    yield* actor
+    const programs = definition.transitions.flatMap(({ triggers }) => triggers ?? []);
+    const end = yield* actor.changes.pipe(
+      Stream.filter((state) => isAtEnd(definition, state, programs)),
+      Stream.runHead,
+    );
+    if (Option.isSome(end)) return;
+    // Nothing but a crash stops an actor before that, and only the actor knows why.
+    return yield* actor
       .waitFor(...([] as unknown as [never]))
-      .pipe(
-        Effect.catch(({ snapshot }) =>
-          snapshot.status === "error" ? Effect.die(snapshot.error) : Effect.void,
-        ),
-      );
+      .pipe(Effect.catch(({ snapshot }) => Effect.die(snapshot.error)));
   }).pipe(Effect.scoped, Effect.provideContext(options.services ?? Context.empty()));
 
   const stop = Effect.runCallback(run as Effect.Effect<void>, {
@@ -68,32 +69,39 @@ export function startRun(chart: Statechart, options: RunOptions): ActorRun {
   };
 }
 
-class ProgramFailure extends Data.TaggedError("ProgramFailure")<{ readonly message: string }> {}
-
 /** A program of a drafted chart has no code yet, so whoever watches the run plays its part. */
 export type ProgramControls = {
-  readonly complete: (outcome: string, fields: object) => void;
+  readonly program: string;
+  readonly end: () => void;
   readonly fail: (message: string) => void;
   readonly emit: (tag: string, payload: unknown) => void;
 };
 
 export function compileDraft(
   blueprint: Blueprint,
-  setControls: (program: string, controls: ProgramControls | undefined) => void,
+  setControls: (run: number, controls: ProgramControls | undefined) => void,
+  /** Whoever watches the run also answers the questions that have no code yet. */
+  getAnswer: (question: string) => string | undefined,
 ) {
+  // The same program can run in several regions at once.
+  let runs = 0;
   return compileBlueprint(
     blueprint,
-    (program, makeOutcome) =>
-      ({ emit }: { emit?: Send }) =>
-        Effect.callback<unknown, ProgramFailure>((resume) => {
-          setControls(program, {
-            complete: (outcome, fields) => resume(Effect.sync(() => makeOutcome(outcome, fields))),
-            fail: (message) => resume(Effect.fail(new ProgramFailure({ message }))),
+    (program) =>
+      ({ emit }: { emit?: Send }) => {
+        const run = ++runs;
+        return Effect.callback<void, string>((resume) => {
+          setControls(run, {
+            program,
+            end: () => resume(Effect.void),
+            fail: (message) => resume(Effect.fail(message)),
             emit: (tag, payload) => {
               const publish = emit?.[tag];
               if (publish) Effect.runFork(publish(payload));
             },
           });
-        }).pipe(Effect.ensuring(Effect.sync(() => setControls(program, undefined)))),
+        }).pipe(Effect.ensuring(Effect.sync(() => setControls(run, undefined))));
+      },
+    getAnswer,
   );
 }

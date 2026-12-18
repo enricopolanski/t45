@@ -9,7 +9,7 @@ class ToggleState extends Core.State<ToggleState>()(
   { states: [Inactive, Active], initial: Inactive },
 ) {}
 
-class Toggle extends Core.Program<Toggle>()("Toggle", {
+class Toggle extends Core.Actor<Toggle>()("Toggle", {
   incoming: Core.MessageGroup.make(Core.Message.make("toggle")),
 }) {}
 

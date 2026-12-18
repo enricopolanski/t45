@@ -1,4 +1,3 @@
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -14,7 +13,10 @@ class Submitting extends Core.State<Submitting>()("submitting", { name: Schema.S
 export class Polling extends Core.State<Polling>()("polling", fields) {}
 class Checking extends Core.State<Checking>()("checking", fields) {}
 export class Succeeded extends Core.State<Succeeded>()("succeeded", fields) {}
-class Failed extends Core.State<Failed>()("failed", fields) {}
+class Failed extends Core.State<Failed>()("failed", {
+  ...fields,
+  jobId: Schema.NullOr(Schema.String),
+}) {}
 
 class PollingState extends Core.State<PollingState>()(
   "PollingState",
@@ -22,40 +24,64 @@ class PollingState extends Core.State<PollingState>()(
   { states: [Starting, Submitting, Polling, Checking, Succeeded, Failed], initial: Starting },
 ) {}
 
-class SubmitJob extends Core.Program<SubmitJob>()("SubmitJob", {
-  input: Submitting,
-  onDone: [Polling],
-}) {}
-
-class GetJobStatus extends Core.Program<GetJobStatus>()("GetJobStatus", {
-  input: Checking,
-  onDone: [Polling, Succeeded, Failed],
-}) {}
-
-const submit = Core.invoke(SubmitJob, { onDone: { polling: Polling } });
-
-const check = Core.invoke(GetJobStatus, {
-  onDone: { polling: Polling, succeeded: Succeeded, failed: Failed },
-});
-export class Jobs extends Context.Service<
+export class Jobs extends Core.Capability<
   Jobs,
   {
     submit: (name: string) => Effect.Effect<string>;
     status: (id: string) => Effect.Effect<Checking["status"]>;
   }
->()("@t45/execution-engine/examples/xstate-examples/polling/Jobs") {}
+>()("@t45/execution-engine/examples/xstate-examples/polling/Jobs", { needs: [] }) {}
 
-class PollJob extends Core.Program<PollJob>()("PollJob", {
+class SubmitJob extends Core.Program<SubmitJob>()("SubmitJob", {
+  input: Submitting,
+  outgoing: Core.MessageGroup.make(
+    Core.Message.make("submitted", { payload: { jobId: Schema.String } }),
+  ),
+}) {}
+
+const submitJob = SubmitJob.implement({
+  capabilities: [Jobs],
+  run: ({ input, emit }) =>
+    Jobs.use((api) => api.submit(input.name)).pipe(
+      Effect.flatMap((jobId) => emit.submitted({ jobId })),
+    ),
+});
+
+class GetJobStatus extends Core.Program<GetJobStatus>()("GetJobStatus", {
+  input: Checking,
+  outgoing: Core.MessageGroup.make(
+    Core.Message.make("checked", { payload: { status: fields.status } }),
+  ),
+}) {}
+
+const getJobStatus = GetJobStatus.implement({
+  capabilities: [Jobs],
+  run: ({ input, emit }) =>
+    Jobs.use((api) => api.status(input.jobId)).pipe(
+      Effect.flatMap((status) => emit.checked({ status })),
+    ),
+});
+
+class PollJob extends Core.Actor<PollJob>()("PollJob", {
   incoming: Core.MessageGroup.make(Core.Message.make("poll")),
-  onDone: [Succeeded, Failed],
 }) {}
 
 const chart = PollJob.statechart({
   state: PollingState,
   start: "begin",
   transitions: [
-    Core.transition({ from: Starting, tag: "begin", to: Submitting, triggers: submit }),
-    Core.transition({ from: Polling, tag: "poll", to: Checking, after: 500, triggers: check }),
+    Core.transition({ from: Starting, tag: "begin", to: Submitting, triggers: SubmitJob }),
+    Core.transition({ from: Submitting, tag: "submitted", to: Polling }),
+    Core.transition({ from: Submitting, when: SubmitJob.Stopped, to: Failed }),
+    Core.transition({
+      from: Polling,
+      tag: "poll",
+      to: Checking,
+      after: 500,
+      triggers: GetJobStatus,
+    }),
+    Core.transition({ from: Checking, tag: "checked", to: [Polling, Succeeded, Failed] }),
+    Core.transition({ from: Checking, when: GetJobStatus.Stopped, to: Polling }),
   ],
 });
 
@@ -65,28 +91,18 @@ export const machine = chart.implement({
     begin: ({ state }) => new Submitting({ name: state.name }),
     poll: ({ state }) =>
       new Checking({ jobId: state.jobId, polls: state.polls, status: state.status }),
-    SubmitJob: { onDone: { polling: ({ payload }) => payload } },
+    submitted: ({ payload }) => new Polling({ ...payload, polls: 0, status: "pending" }),
+    checked: ({ state, payload: { status } }) => {
+      const data = { jobId: state.jobId, polls: state.polls + 1, status };
+      if (status === "failed") return new Failed(data);
+      if (status === "succeeded") return new Succeeded(data);
+      return new Polling(data);
+    },
+    SubmitJob: { Stopped: () => new Failed({ jobId: null, polls: 0, status: "failed" }) },
     GetJobStatus: {
-      onDone: {
-        polling: ({ payload }) => payload,
-        succeeded: ({ payload }) => payload,
-        failed: ({ payload }) => payload,
-      },
+      Stopped: ({ state }) =>
+        new Polling({ jobId: state.jobId, polls: state.polls, status: state.status }),
     },
   },
-  programs: {
-    SubmitJob: ({ input }) =>
-      Jobs.use((api) => api.submit(input.name)).pipe(
-        Effect.map((jobId) => new Polling({ jobId, polls: 0, status: "pending" })),
-      ),
-    GetJobStatus: ({ input }) =>
-      Jobs.use((api) => api.status(input.jobId)).pipe(
-        Effect.map((status) => {
-          const data = { jobId: input.jobId, polls: input.polls + 1, status };
-          if (status === "failed") return new Failed(data);
-          if (status === "succeeded") return new Succeeded(data);
-          return new Polling(data);
-        }),
-      ),
-  },
+  programs: { SubmitJob: submitJob, GetJobStatus: getJobStatus },
 });

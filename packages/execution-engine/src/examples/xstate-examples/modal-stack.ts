@@ -8,7 +8,7 @@ const Entry = Schema.Struct({
 });
 class Modals extends Core.State<Modals>()("modals", { stack: Schema.Array(Entry) }) {}
 
-class ModalStack extends Core.Program<ModalStack>()("ModalStack", {
+class ModalStack extends Core.Actor<ModalStack>()("ModalStack", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("open", { payload: Entry }),
     Core.Message.make("close"),

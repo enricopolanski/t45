@@ -26,59 +26,76 @@ export class Settled extends Core.State<Settled>()("settled", {
   reminders: Schema.Number,
 }) {}
 class Expired extends Core.State<Expired>()("expired", { reminders: Schema.Number }) {}
+/** The notice or the decision didn't get through, so a person has to look at the request. */
+class Broken extends Core.State<Broken>()("broken", {
+  request: Schema.String,
+  reminders: Schema.Number,
+}) {}
 
 class LongApprovalState extends Core.State<LongApprovalState>()(
   "LongApprovalState",
   {},
   {
-    states: [Starting, Notifying, AwaitingDecision, LastChance, Recording, Settled, Expired],
+    states: [
+      Starting,
+      Notifying,
+      AwaitingDecision,
+      LastChance,
+      Recording,
+      Settled,
+      Expired,
+      Broken,
+    ],
     initial: Starting,
   },
 ) {}
 
-class Notify extends Core.Program<Notify>()("Notify", {
-  input: Notifying,
-  onDone: [AwaitingDecision, LastChance],
-}) {}
+class Notify extends Core.Program<Notify>()("Notify", { input: Notifying }) {}
 
 class RecordDecision extends Core.Program<RecordDecision>()("RecordDecision", {
   input: Recording,
-  onDone: [Settled],
 }) {}
 
-const notify = Core.invoke(Notify, {
-  onDone: { awaitingDecision: AwaitingDecision, lastChance: LastChance },
-});
-
-const record = Core.invoke(RecordDecision, { onDone: { settled: Settled } });
-
-class LongApproval extends Core.Program<LongApproval>()("LongApproval", {
+class LongApproval extends Core.Actor<LongApproval>()("LongApproval", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("approve"),
     Core.Message.make("reject", { payload: { reason: Schema.String } }),
     Core.Message.make("reminder"),
     Core.Message.make("expire"),
   ),
-  onDone: [Settled, Expired],
 }) {}
 
 const chart = LongApproval.statechart({
   state: LongApprovalState,
   start: "begin",
   transitions: [
-    Core.transition({ from: Starting, tag: "begin", to: Notifying, triggers: notify }),
-    Core.transition({ from: AwaitingDecision, tag: "approve", to: Recording, triggers: record }),
-    Core.transition({ from: AwaitingDecision, tag: "reject", to: Recording, triggers: record }),
+    Core.transition({ from: Starting, tag: "begin", to: Notifying, triggers: Notify }),
+    Core.transition({ from: Notifying, when: Notify.Ended, to: [AwaitingDecision, LastChance] }),
+    Core.transition({ from: Notifying, when: Notify.Stopped, to: Broken }),
+    Core.transition({
+      from: AwaitingDecision,
+      tag: "approve",
+      to: Recording,
+      triggers: RecordDecision,
+    }),
+    Core.transition({
+      from: AwaitingDecision,
+      tag: "reject",
+      to: Recording,
+      triggers: RecordDecision,
+    }),
     Core.transition({
       from: AwaitingDecision,
       tag: "reminder",
       to: Notifying,
       after: 700,
-      triggers: notify,
+      triggers: Notify,
     }),
     Core.transition({ from: LastChance, tag: "expire", to: Expired, after: 700 }),
-    Core.transition({ from: LastChance, tag: "approve", to: Recording, triggers: record }),
-    Core.transition({ from: LastChance, tag: "reject", to: Recording, triggers: record }),
+    Core.transition({ from: LastChance, tag: "approve", to: Recording, triggers: RecordDecision }),
+    Core.transition({ from: LastChance, tag: "reject", to: Recording, triggers: RecordDecision }),
+    Core.transition({ from: Recording, when: RecordDecision.Ended, to: Settled }),
+    Core.transition({ from: Recording, when: RecordDecision.Stopped, to: Broken }),
   ],
 });
 
@@ -98,22 +115,19 @@ export const machine = chart.implement({
       new Notifying({ request: state.request, reminders: state.reminders + 1 }),
     expire: ({ state }) => new Expired({ reminders: state.reminders }),
     Notify: {
-      onDone: { awaitingDecision: ({ payload }) => payload, lastChance: ({ payload }) => payload },
+      Ended: ({ state: { request, reminders } }) =>
+        reminders === 2
+          ? new LastChance({ request, reminders })
+          : new AwaitingDecision({ request, reminders }),
+      Stopped: ({ state }) => new Broken({ request: state.request, reminders: state.reminders }),
     },
-    RecordDecision: { onDone: { settled: ({ payload }) => payload } },
+    RecordDecision: {
+      Ended: ({ state }) => new Settled({ outcome: state.decision, reminders: state.reminders }),
+      Stopped: ({ state }) => new Broken({ request: state.request, reminders: state.reminders }),
+    },
   },
   programs: {
-    Notify: ({ input }) =>
-      Effect.as(
-        Effect.sleep(100),
-        input.reminders === 2
-          ? new LastChance({ request: input.request, reminders: input.reminders })
-          : new AwaitingDecision({ request: input.request, reminders: input.reminders }),
-      ),
-    RecordDecision: ({ input }) =>
-      Effect.as(
-        Effect.sleep(100),
-        new Settled({ outcome: input.decision, reminders: input.reminders }),
-      ),
+    Notify: () => Effect.sleep(100),
+    RecordDecision: () => Effect.sleep(100),
   },
 });

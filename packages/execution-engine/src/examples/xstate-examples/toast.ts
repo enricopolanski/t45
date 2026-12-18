@@ -21,14 +21,13 @@ class ToastState extends Core.State<ToastState>()(
   { states: [Showing, Paused, Dismissed], initial: Showing },
 ) {}
 
-class Toast extends Core.Program<Toast>()("Toast", {
+class Toast extends Core.Actor<Toast>()("Toast", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("pause"),
     Core.Message.make("resume"),
     Core.Message.make("dismiss"),
     Core.Message.make("autoDismiss"),
   ),
-  onDone: [Dismissed],
 }) {}
 
 const chart = Toast.statechart({

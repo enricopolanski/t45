@@ -35,13 +35,9 @@ class SignupState extends Core.State<SignupState>()(
 
 class CreateAccount extends Core.Program<CreateAccount>()("CreateAccount", {
   input: Submitting,
-  onDone: [Done],
-  onError: Schema.String,
 }) {}
 
-const create = Core.invoke(CreateAccount, { onDone: { done: Done }, onError: SubmitFailed });
-
-class Signup extends Core.Program<Signup>()("Signup", {
+class Signup extends Core.Actor<Signup>()("Signup", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("setEmail", { payload: { value: Schema.String } }),
     Core.Message.make("setPassword", { payload: { value: Schema.String } }),
@@ -52,7 +48,6 @@ class Signup extends Core.Program<Signup>()("Signup", {
     Core.Message.make("submit"),
     Core.Message.make("retry"),
   ),
-  onDone: [Done],
 }) {}
 
 const chart = Signup.statechart({
@@ -67,8 +62,15 @@ const chart = Signup.statechart({
     Core.transition({ from: Profile, tag: "back", to: Account }),
     Core.transition({ from: Confirm, tag: "back", to: Profile }),
     Core.transition({ from: SubmitFailed, tag: "back", to: Confirm }),
-    Core.transition({ from: Confirm, tag: "submit", to: Submitting, triggers: create }),
-    Core.transition({ from: SubmitFailed, tag: "retry", to: Submitting, triggers: create }),
+    Core.transition({ from: Confirm, tag: "submit", to: Submitting, triggers: CreateAccount }),
+    Core.transition({ from: Submitting, when: CreateAccount.Ended, to: Done }),
+    Core.transition({ from: Submitting, when: CreateAccount.Stopped, to: SubmitFailed }),
+    Core.transition({
+      from: SubmitFailed,
+      tag: "retry",
+      to: Submitting,
+      triggers: CreateAccount,
+    }),
   ],
 });
 
@@ -106,8 +108,12 @@ export const machine = chart.implement({
     submit: ({ state }) => submit(state),
     retry: ({ state }) => submit(state),
     CreateAccount: {
-      onDone: { done: ({ payload }) => payload },
-      onError: ({ state, payload }) => new SubmitFailed({ ...form(state), error: payload }),
+      Ended: ({ state }) => new Done(form(state)),
+      Stopped: ({ state, payload }) =>
+        new SubmitFailed({
+          ...form(state),
+          error: payload._tag === "Failed" ? payload.error : payload._tag,
+        }),
     },
   },
   programs: {
@@ -116,7 +122,7 @@ export const machine = chart.implement({
         Effect.sleep(900),
         input.attempts === 1
           ? Effect.fail("The signup service is temporarily unavailable.")
-          : Effect.succeed(new Done(form(input))),
+          : Effect.void,
       ),
   },
 });

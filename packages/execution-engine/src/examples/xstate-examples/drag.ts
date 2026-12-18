@@ -19,7 +19,7 @@ class DragState extends Core.State<DragState>()(
   { states: [Idle, Pressed, Dragging], initial: Idle },
 ) {}
 
-class Drag extends Core.Program<Drag>()("Drag", {
+class Drag extends Core.Actor<Drag>()("Drag", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("POINTER_DOWN", { payload: { index: Schema.Number, y: Schema.Number } }),
     Core.Message.make("POINTER_MOVE", { payload: { y: Schema.Number } }),

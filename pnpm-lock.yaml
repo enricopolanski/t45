@@ -471,9 +471,18 @@ importers:
 
   packages/dynamic-renderer:
     dependencies:
-      '@dagrejs/dagre':
-        specifier: ^3.1.4
-        version: 3.1.4
+      '@pierre/theme':
+        specifier: 1.1.0
+        version: 1.1.0
+      '@shikijs/core':
+        specifier: 4.2.0
+        version: 4.2.0
+      '@shikijs/engine-oniguruma':
+        specifier: 4.2.0
+        version: 4.2.0
+      '@shikijs/langs':
+        specifier: 4.2.0
+        version: 4.2.0
       '@t45/execution-engine':
         specifier: workspace:*
         version: link:../execution-engine
@@ -483,6 +492,9 @@ importers:
       effect:
         specifier: 4.0.6
         version: 4.0.6
+      elkjs:
+        specifier: 0.11.1
+        version: 0.11.1
       lucide-react:
         specifier: ^0.564.0
         version: 0.564.0(react@19.2.6)
@@ -523,9 +535,6 @@ importers:
 
   packages/execution-engine:
     dependencies:
-      '@effect/platform-node':
-        specifier: 4.0.6
-        version: 4.0.6(effect@4.0.6)(redis@6.2.1(@opentelemetry/api@1.9.0))
       '@xstate/effect':
         specifier: 1.0.0-beta.5
         version: 1.0.0-beta.5(@oxlint/plugins@1.79.0)(effect@4.0.6)(xstate@6.0.0-beta.12)
@@ -5158,6 +5167,9 @@ packages:
 
   electron-to-chromium@1.5.430:
     resolution: {integrity: sha512-e1QEj72Y4zd8RlNZVmoTg+iCOSVwpk05IOiiQwdrkwCSVlZfPthevErhE+nckGd2YbsXfp1SkisznhGVIXP2NQ==}
+
+  elkjs@0.11.1:
+    resolution: {integrity: sha512-zxxR9k+rx5ktMwT/FwyLdPCrq7xN6e4VGGHH8hA01vVYKjTFik7nHOxBnAYtrgYUB1RpAiLvA1/U2YraWxyKKg==}
 
   emoji-regex@10.6.0:
     resolution: {integrity: sha512-toUI84YS5YmxW219erniWD0CIVOo46xGKColeNQRgOzDorgBi1v4D71/OFzgD9GO2UGKIv1C3Sp8DAn0+j5w7A==}
@@ -12209,6 +12221,8 @@ snapshots:
   effect@4.0.6: {}
 
   electron-to-chromium@1.5.430: {}
+
+  elkjs@0.11.1: {}
 
   emoji-regex@10.6.0: {}
 

@@ -14,7 +14,6 @@ class Uploading extends Core.State<Uploading>()("uploading", {
   documentId: Schema.String,
   draft: Schema.String,
 }) {}
-class Stored extends Core.State<Stored>()("stored", { publication: Publication }) {}
 class Published extends Core.State<Published>()("published", { publication: Publication }) {}
 class Rejected extends Core.State<Rejected>()("rejected", {
   draft: Schema.String,
@@ -23,7 +22,7 @@ class Rejected extends Core.State<Rejected>()("rejected", {
 class Publishing extends Core.State<Publishing>()(
   "publishing",
   {},
-  { states: [Uploading, Stored], initial: Uploading, onDone: [Stored] },
+  { states: [Uploading], initial: Uploading },
 ) {}
 class StateSchemasState extends Core.State<StateSchemasState>()(
   "review",
@@ -31,14 +30,13 @@ class StateSchemasState extends Core.State<StateSchemasState>()(
   { states: [Drafting, Reviewing, Publishing, Published, Rejected], initial: Drafting },
 ) {}
 
-class StateSchemas extends Core.Program<StateSchemas>()("StateSchemas", {
+class StateSchemas extends Core.Actor<StateSchemas>()("StateSchemas", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("submit", { payload: { draft: Schema.String, reviewer: Schema.String } }),
     Core.Message.make("approve"),
     Core.Message.make("reject", { payload: { reason: Schema.String } }),
     Core.Message.make("store"),
   ),
-  onDone: [Published, Rejected],
 }) {}
 
 const chart = StateSchemas.statechart({
@@ -47,8 +45,7 @@ const chart = StateSchemas.statechart({
     Core.transition({ from: Drafting, tag: "submit", to: Reviewing }),
     Core.transition({ from: Reviewing, tag: "approve", to: Uploading }),
     Core.transition({ from: Reviewing, tag: "reject", to: Rejected }),
-    Core.transition({ from: Uploading, tag: "store", to: Stored, after: 10 }),
-    Core.transition({ from: Publishing, onDone: Stored, to: Published }),
+    Core.transition({ from: Uploading, tag: "store", to: Published, after: 10 }),
   ],
 });
 
@@ -61,11 +58,8 @@ export const machine = chart.implement({
     reject: ({ state, payload }) =>
       new Rejected({ draft: state.draft, rejectionReason: payload.reason }),
     store: ({ state }) =>
-      new Stored({
+      new Published({
         publication: { url: "https://example.test/" + state.documentId, publishedAt: 0 },
       }),
-    publishing: {
-      onDone: { stored: ({ state }) => new Published({ publication: state.publication }) },
-    },
   },
 });

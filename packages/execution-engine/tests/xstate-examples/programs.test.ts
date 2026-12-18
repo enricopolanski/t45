@@ -77,7 +77,7 @@ it.effect("upload completes at the byte limit", () =>
   }),
 );
 
-it.effect("state-schemas completes publishing through its final child", () =>
+it.effect("state-schemas publishes once the upload is stored", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(StateSchemas.machine, {
       initial: StateSchemas.initial,
@@ -155,7 +155,7 @@ it.effect("friend cancels an in-flight save and accepts the next edit", () =>
   }),
 );
 
-it.effect("review-audit records the reviewer in a background effect", () =>
+it.effect("review-audit goes on once the reviewer has been recorded", () =>
   Effect.gen(function* () {
     const receipt = yield* Deferred.make<string>();
     const actor = yield* Adapter.createActor(ReviewAudit.machine, {
@@ -166,7 +166,10 @@ it.effect("review-audit records the reviewer in a background effect", () =>
       }),
     );
     yield* actor.send.APPROVE({ reviewer: "Jo" });
-    assert.deepInclude(yield* actor.getState(), { _tag: "approved", reviewer: "Jo" });
+    assert.deepEqual(
+      yield* actor.waitFor(ReviewAudit.Recorded),
+      new ReviewAudit.Recorded({ reviewer: "Jo" }),
+    );
     assert.equal(yield* Deferred.await(receipt), "Jo");
   }),
 );

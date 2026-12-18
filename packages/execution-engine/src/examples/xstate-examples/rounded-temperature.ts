@@ -7,7 +7,7 @@ class Reading extends Core.State<Reading>()("reading", {
   fahrenheit: Schema.UndefinedOr(Schema.Number),
 }) {}
 
-class RoundedTemperature extends Core.Program<RoundedTemperature>()("RoundedTemperature", {
+class RoundedTemperature extends Core.Actor<RoundedTemperature>()("RoundedTemperature", {
   incoming: Core.MessageGroup.make(
     Core.Message.make("changeC", { payload: { value: Schema.String } }),
     Core.Message.make("changeF", { payload: { value: Schema.String } }),

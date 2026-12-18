@@ -11,7 +11,7 @@ class CountedToggleState extends Core.State<CountedToggleState>()(
   { states: [Off, On], initial: Off },
 ) {}
 
-class CountedToggle extends Core.Program<CountedToggle>()("CountedToggle", {
+class CountedToggle extends Core.Actor<CountedToggle>()("CountedToggle", {
   incoming: Core.MessageGroup.make(Core.Message.make("toggle")),
 }) {}
 

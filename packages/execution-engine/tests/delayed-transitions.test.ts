@@ -18,7 +18,7 @@ class Approval extends Core.State<Approval>()(
 ) {}
 
 const check = Core.Message.make("CHECK_STATUS");
-class Deadline extends Core.Program<Deadline>()("Deadline", {
+class Deadline extends Core.Actor<Deadline>()("Deadline", {
   incoming: Core.MessageGroup.make(check, Core.Message.make("EXTEND"), Core.Message.make("REOPEN")),
 }) {}
 
@@ -72,7 +72,10 @@ it.effect(
       yield* actor.send.EXTEND();
       yield* TestClock.adjust("15 seconds");
       assert.deepEqual(yield* actor.getState(), new Pending({ extended: false }));
-      assert.equal(toMermaid(deadline).match(/CHECK_STATUS after 30 seconds/g)?.length, 2);
+      // One line at the deadline, to a diamond with a line to each destination.
+      const diagram = toMermaid(deadline);
+      const [, choice] = diagram.match(/--> (c\d+) : CHECK_STATUS after 30 seconds/) ?? [];
+      assert.equal(diagram.match(new RegExp(`${choice} --> `, "g"))?.length, 2);
     }),
 );
 
@@ -97,29 +100,28 @@ class CheckStatus extends Core.Program<CheckStatus>()("CheckStatus", {
 
 it.effect("a deadline can start a program whose response determines the next state", () =>
   Effect.gen(function* () {
-    const chart = Core.Actor()(
-      "ApprovalCheck",
-      {},
-      {
-        state: Approval,
-        messages: Core.MessageGroup.make(check, status),
-        transitions: [
-          Core.transition({
-            from: Pending,
-            tag: "CHECK_STATUS",
-            after: "30 seconds",
-            to: Checking,
-            triggers: CheckStatus,
-          }),
-          Core.transition({ from: Checking, tag: "STATUS", to: [Pending, Expired] }),
-        ],
-      },
-    );
+    const chart = Core.Actor()("ApprovalCheck", {
+      incoming: Core.MessageGroup.make(check),
+    }).statechart({
+      state: Approval,
+      transitions: [
+        Core.transition({
+          from: Pending,
+          tag: "CHECK_STATUS",
+          after: "30 seconds",
+          to: Checking,
+          triggers: CheckStatus,
+        }),
+        Core.transition({ from: Checking, tag: "STATUS", to: [Pending, Expired] }),
+        Core.transition({ from: Checking, when: CheckStatus.Stopped, to: Expired }),
+      ],
+    });
     const implementation = chart.implement({
       reducers: {
         CHECK_STATUS: () => new Checking(),
         STATUS: ({ payload: expired }) =>
           expired ? new Expired() : new Pending({ extended: false }),
+        CheckStatus: { Stopped: () => new Expired() },
       },
       programs: { CheckStatus: ({ emit }) => emit.STATUS(true) },
     });
