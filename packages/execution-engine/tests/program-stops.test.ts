@@ -63,9 +63,9 @@ const started = (run: Core.Code<typeof CheckLinks.definition, never>["run"]) =>
 it.effect("a program that answers and then ends leaves the answer in place", () =>
   Effect.gen(function* () {
     const actor = yield* started(({ emit }) => emit.CHECKED({ dead: 1 }));
-    yield* actor.waitFor(Checked);
+    yield* actor.states.pipe(Core.waitFor(Checked));
     yield* TestClock.adjust(1000);
-    assert.deepEqual(yield* actor.getState(), new Checked({ dead: 1 }));
+    assert.deepEqual(yield* actor.state, new Checked({ dead: 1 }));
   }),
 );
 
@@ -74,30 +74,39 @@ it.effect("a program that fails after its answer changes nothing", () =>
     const actor = yield* started(({ emit }) =>
       Effect.andThen(emit.CHECKED({ dead: 1 }), Effect.fail("too late")),
     );
-    yield* actor.waitFor(Checked);
+    yield* actor.states.pipe(Core.waitFor(Checked));
     yield* TestClock.adjust(1000);
-    assert.deepEqual(yield* actor.getState(), new Checked({ dead: 1 }));
+    assert.deepEqual(yield* actor.state, new Checked({ dead: 1 }));
   }),
 );
 
 it.effect("Stopped covers a program that ends without an answer", () =>
   Effect.gen(function* () {
     const actor = yield* started(() => Effect.void);
-    assert.deepEqual(yield* actor.waitFor(NotChecked), new NotChecked({ why: "Ended" }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(NotChecked)),
+      new NotChecked({ why: "Ended" }),
+    );
   }),
 );
 
 it.effect("Stopped covers a program that interrupts itself", () =>
   Effect.gen(function* () {
     const actor = yield* started(() => Effect.interrupt);
-    assert.deepEqual(yield* actor.waitFor(NotChecked), new NotChecked({ why: "Cancelled" }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(NotChecked)),
+      new NotChecked({ why: "Cancelled" }),
+    );
   }),
 );
 
 it.effect("a transition for one stop goes before the one for Stopped", () =>
   Effect.gen(function* () {
     const actor = yield* started(() => Effect.fail("offline"));
-    assert.deepEqual(yield* actor.waitFor(NotChecked), new NotChecked({ why: "offline" }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(NotChecked)),
+      new NotChecked({ why: "offline" }),
+    );
   }),
 );
 
@@ -109,7 +118,7 @@ it.effect("leaving the state stops the program, and the parent isn't told it was
     );
     yield* actor.send.CANCEL();
     yield* Deferred.await(interrupted);
-    assert.deepEqual(yield* actor.getState(), new Draft());
+    assert.deepEqual(yield* actor.state, new Draft());
   }),
 );
 
@@ -124,9 +133,9 @@ it.effect("starting the program again ignores how the old one stopped", () =>
     );
     yield* actor.send.CHECK();
     yield* Deferred.await(interrupted);
-    assert.deepEqual(yield* actor.getState(), new Checking({ notes: 0 }));
+    assert.deepEqual(yield* actor.state, new Checking({ notes: 0 }));
     yield* TestClock.adjust(100);
-    assert.deepEqual(yield* actor.waitFor(Checked), new Checked({ dead: 2 }));
+    assert.deepEqual(yield* actor.states.pipe(Core.waitFor(Checked)), new Checked({ dead: 2 }));
   }),
 );
 
@@ -135,10 +144,12 @@ it.effect("updating the state's data keeps the program running", () =>
     const actor = yield* started(({ emit }) =>
       Effect.andThen(Effect.sleep(100), emit.CHECKED({ dead: 1 })),
     );
-    yield* actor.send.NOTE();
-    assert.deepEqual(yield* actor.getState(), new Checking({ notes: 1 }));
+    assert.deepEqual(
+      yield* actor.send.NOTE(),
+      new Core.Accepted({ state: new Checking({ notes: 1 }) }),
+    );
     yield* TestClock.adjust(100);
-    assert.deepEqual(yield* actor.waitFor(Checked), new Checked({ dead: 1 }));
+    assert.deepEqual(yield* actor.states.pipe(Core.waitFor(Checked)), new Checked({ dead: 1 }));
   }),
 );
 
@@ -201,8 +212,8 @@ it.effect("only the region whose program failed hears about it", () =>
       }),
     );
     yield* actor.send.GO();
-    yield* actor.waitFor(left.Broken);
-    const both = yield* actor.getState();
+    yield* actor.states.pipe(Core.waitFor(left.Broken));
+    const both = yield* actor.state;
     assert.equal(both._tag, "Both");
     assert.equal(both._tag === "Both" && both.right._tag, "rightBusy");
   }),
@@ -237,7 +248,7 @@ it.effect("a parallel state can react for all its regions", () =>
     );
     yield* actor.send.GO();
     yield* TestClock.adjust(10);
-    yield* actor.waitFor(GaveUp);
+    yield* actor.states.pipe(Core.waitFor(GaveUp));
     yield* Deferred.await(interrupted);
   }),
 );
@@ -296,10 +307,12 @@ it.effect("a region moved by its parallel state gets the timers of its new state
           },
         }),
     );
-    yield* actor.send.CALL();
-    assert.equal((yield* actor.getState()).phone._tag, "Ringing");
+    assert.deepEqual(
+      yield* actor.send.CALL(),
+      new Core.Accepted({ state: new Desk({ phone: new Ringing() }) }),
+    );
     yield* TestClock.adjust(100);
-    yield* actor.waitFor(Missed);
+    yield* actor.states.pipe(Core.waitFor(Missed));
   }),
 );
 
@@ -324,7 +337,10 @@ it.effect("a chart that goes to Failed fails its program, as code does by failin
         chart.implement({ reducers, programs: { CheckLinks: program } }),
       );
       yield* actor.send.CHECK();
-      assert.deepEqual(yield* actor.waitFor(NotChecked), new NotChecked({ why: "offline" }));
+      assert.deepEqual(
+        yield* actor.states.pipe(Core.waitFor(NotChecked)),
+        new NotChecked({ why: "offline" }),
+      );
     }
   }),
 );
@@ -371,9 +387,12 @@ it.effect("a chart ends once the program in its last state has stopped", () =>
     );
     yield* actor.send.CHECK();
     yield* TestClock.adjust(99);
-    assert.deepEqual(yield* actor.getState(), new Checking({ notes: 0 }));
+    assert.deepEqual(yield* actor.state, new Checking({ notes: 0 }));
     yield* TestClock.adjust(1);
-    assert.deepEqual(yield* actor.waitFor(NotChecked), new NotChecked({ why: "Ended" }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(NotChecked)),
+      new NotChecked({ why: "Ended" }),
+    );
     assert.isTrue(audited);
   }),
 );
@@ -430,7 +449,7 @@ it.effect("what a program says reaches every active state with a transition for 
     yield* actor.send.GO();
     yield* TestClock.adjust(20);
     assert.deepEqual(
-      yield* actor.getState(),
+      yield* actor.state,
       new Pair({ first: new Answered({ by: 1 }), second: new AnsweredToo({ by: 1 }) }),
     );
   }),
@@ -460,7 +479,7 @@ it.effect("a timer of a state already left does nothing", () =>
         }),
     );
     yield* TestClock.adjust(10);
-    assert.deepEqual(yield* actor.getState(), new Desk({ phone: new Ringing() }));
+    assert.deepEqual(yield* actor.state, new Desk({ phone: new Ringing() }));
   }),
 );
 
@@ -506,7 +525,7 @@ it.effect("a program with an invalid message is Failed, written as code or as a 
       );
       yield* actor.send.GO();
       assert.deepEqual(
-        yield* actor.waitFor(NotChecked),
+        yield* actor.states.pipe(Core.waitFor(NotChecked)),
         new NotChecked({ why: 'Invalid program message "COUNTED".' }),
       );
     }
@@ -517,13 +536,19 @@ it.effect("a failure without a text still says what it was", () =>
   Effect.gen(function* () {
     class Offline extends Data.TaggedError("Offline")<{ readonly host: string }> {}
     const tagged = yield* started(() => Effect.fail(new Offline({ host: "a" })));
-    assert.deepEqual(yield* tagged.waitFor(NotChecked), new NotChecked({ why: "Offline" }));
+    assert.deepEqual(
+      yield* tagged.states.pipe(Core.waitFor(NotChecked)),
+      new NotChecked({ why: "Offline" }),
+    );
     const plain = yield* started(() => Effect.fail({ code: 503 }));
-    assert.include((yield* plain.waitFor(NotChecked)).why, "503");
+    assert.include((yield* plain.states.pipe(Core.waitFor(NotChecked))).why, "503");
     const thrown = yield* started(() =>
       Effect.asVoid(Effect.tryPromise(() => Promise.reject(new Error("Not found")))),
     );
-    assert.deepEqual(yield* thrown.waitFor(NotChecked), new NotChecked({ why: "Not found" }));
+    assert.deepEqual(
+      yield* thrown.states.pipe(Core.waitFor(NotChecked)),
+      new NotChecked({ why: "Not found" }),
+    );
   }),
 );
 
@@ -659,7 +684,7 @@ it.effect("entering a state again without starting its program stops the program
     yield* actor.send.RESET();
     yield* Deferred.await(interrupted);
     yield* TestClock.adjust(10);
-    assert.deepEqual(yield* actor.getState(), new Both());
+    assert.deepEqual(yield* actor.state, new Both());
     assert.equal(runs, 1);
   }),
 );

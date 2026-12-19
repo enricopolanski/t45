@@ -1,10 +1,9 @@
 import { createActor } from "@t45/execution-engine/adapter";
-import { isAtEnd, type Statechart } from "@t45/execution-engine/core";
+import { isAtEnd, type Reply, type Statechart } from "@t45/execution-engine/core";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import type { Blueprint } from "../model/blueprint.ts";
@@ -20,12 +19,13 @@ export type RunOptions = {
 };
 
 export type ActorRun = {
-  /** Resolves to what's wrong with the payload, if anything. */
+  /** Resolves to why the actor refused the message, if it did. */
   readonly send: (tag: string, payload: unknown) => Promise<string | undefined>;
   readonly stop: () => void;
 };
 
-type Send = Readonly<Record<string, (payload: unknown) => Effect.Effect<void>>>;
+type Send = Readonly<Record<string, (payload: unknown) => Effect.Effect<Reply>>>;
+type Emit = Readonly<Record<string, (payload: unknown) => Effect.Effect<void>>>;
 
 /** Runs an implementation with the engine's own adapter and reports everything it does. */
 export function startRun(chart: Statechart, options: RunOptions): ActorRun {
@@ -39,15 +39,11 @@ export function startRun(chart: Statechart, options: RunOptions): ActorRun {
     });
     send = actor.send as Send;
     const programs = definition.transitions.flatMap(({ triggers }) => triggers ?? []);
-    const end = yield* actor.changes.pipe(
+    // The states fail with the actor's error if it crashes before its end.
+    yield* actor.states.pipe(
       Stream.filter((state) => isAtEnd(definition, state, programs)),
       Stream.runHead,
     );
-    if (Option.isSome(end)) return;
-    // Nothing but a crash stops an actor before that, and only the actor knows why.
-    return yield* actor
-      .waitFor(...([] as unknown as [never]))
-      .pipe(Effect.catch(({ snapshot }) => Effect.die(snapshot.error)));
   }).pipe(Effect.scoped, Effect.provideContext(options.services ?? Context.empty()));
 
   const stop = Effect.runCallback(run as Effect.Effect<void>, {
@@ -64,7 +60,8 @@ export function startRun(chart: Statechart, options: RunOptions): ActorRun {
       const deliver = send[tag];
       if (!deliver) return `The actor doesn't take ${tag}.`;
       const exit = await Effect.runPromiseExit(deliver(payload));
-      return Exit.isSuccess(exit) ? undefined : describeError(Cause.squash(exit.cause));
+      if (Exit.isFailure(exit)) return describeError(Cause.squash(exit.cause));
+      return exit.value._tag === "Refused" ? exit.value.reason : undefined;
     },
   };
 }
@@ -88,7 +85,7 @@ export function compileDraft(
   return compileBlueprint(
     blueprint,
     (program) =>
-      ({ emit }: { emit?: Send }) => {
+      ({ emit }: { emit?: Emit }) => {
         const run = ++runs;
         return Effect.callback<void, string>((resume) => {
           setControls(run, {

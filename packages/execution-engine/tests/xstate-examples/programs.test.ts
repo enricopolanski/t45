@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Adapter from "../../src/adapter.ts";
+import * as Core from "../../src/core.ts";
 import * as Feed from "../../src/examples/xstate-examples/feed.ts";
 import * as Fetch from "../../src/examples/xstate-examples/fetch.ts";
 import * as FileUpload from "../../src/examples/xstate-examples/file-upload.ts";
@@ -22,9 +23,9 @@ it.effect("review-deadline expires at thirty seconds", () =>
       initial: ReviewDeadline.initial,
     });
     yield* TestClock.adjust(29999);
-    assert.deepInclude(yield* actor.getState(), { _tag: "pending" });
+    assert.deepInclude(yield* actor.state, { _tag: "pending" });
     yield* TestClock.adjust(1);
-    assert.deepInclude(yield* actor.getState(), { _tag: "expired" });
+    assert.deepInclude(yield* actor.state, { _tag: "expired" });
   }),
 );
 
@@ -33,8 +34,10 @@ it.effect("review-deadline accepts approval before expiry", () =>
     const actor = yield* Adapter.createActor(ReviewDeadline.machine, {
       initial: ReviewDeadline.initial,
     });
-    yield* actor.send.APPROVE();
-    assert.deepInclude(yield* actor.getState(), { _tag: "approved" });
+    assert.deepNestedInclude(yield* actor.send.APPROVE(), {
+      _tag: "Accepted",
+      "state._tag": "approved",
+    });
   }),
 );
 
@@ -48,10 +51,10 @@ it.effect("fetch retries a failed greeting automatically", () =>
       }),
     );
     yield* actor.send.FETCH();
-    yield* actor.waitFor(Fetch.Failure);
+    yield* actor.states.pipe(Core.waitFor(Fetch.Failure));
     yield* TestClock.adjust(1000);
-    yield* actor.waitFor(Fetch.Success);
-    assert.deepInclude(yield* actor.getState(), {
+    yield* actor.states.pipe(Core.waitFor(Fetch.Success));
+    assert.deepInclude(yield* actor.state, {
       _tag: "success",
       data: { greeting: "Hello, World!" },
     });
@@ -63,8 +66,11 @@ it.effect("upload cancels after a partial upload", () =>
     const actor = yield* Adapter.createActor(Upload.machine, { initial: Upload.initial });
     yield* actor.send.start();
     yield* TestClock.adjust(100);
-    yield* actor.send.cancel();
-    assert.deepInclude(yield* actor.getState(), { _tag: "cancelled", sent: 512 });
+    assert.deepNestedInclude(yield* actor.send.cancel(), {
+      _tag: "Accepted",
+      "state._tag": "cancelled",
+      "state.sent": 512,
+    });
   }),
 );
 
@@ -73,7 +79,7 @@ it.effect("upload completes at the byte limit", () =>
     const actor = yield* Adapter.createActor(Upload.machine, { initial: Upload.initial });
     yield* actor.send.start();
     yield* TestClock.adjust(200);
-    assert.deepInclude(yield* actor.getState(), { _tag: "complete", sent: 1024 });
+    assert.deepInclude(yield* actor.state, { _tag: "complete", sent: 1024 });
   }),
 );
 
@@ -83,10 +89,12 @@ it.effect("state-schemas publishes once the upload is stored", () =>
       initial: StateSchemas.initial,
     });
     yield* actor.send.submit({ draft: "text", reviewer: "Sam" });
-    yield* actor.send.approve();
-    assert.deepInclude(yield* actor.getState(), { _tag: "uploading" });
+    assert.deepNestedInclude(yield* actor.send.approve(), {
+      _tag: "Accepted",
+      "state._tag": "uploading",
+    });
     yield* TestClock.adjust(10);
-    assert.deepInclude(yield* actor.getState(), {
+    assert.deepInclude(yield* actor.state, {
       _tag: "published",
       publication: { url: "https://example.test/doc_42", publishedAt: 0 },
     });
@@ -111,12 +119,12 @@ it.effect("feed retries the same page and appends once", () =>
       }),
     );
     yield* actor.send.LOAD_MORE();
-    yield* actor.waitFor(Feed.Idle);
+    yield* actor.states.pipe(Core.waitFor(Feed.Idle));
     yield* actor.send.LOAD_MORE();
-    yield* actor.waitFor(Feed.ErrorPage);
+    yield* actor.states.pipe(Core.waitFor(Feed.ErrorPage));
     yield* actor.send.RETRY();
-    yield* actor.waitFor(Feed.End);
-    assert.deepInclude(yield* actor.getState(), {
+    yield* actor.states.pipe(Core.waitFor(Feed.End));
+    assert.deepInclude(yield* actor.state, {
       _tag: "end",
       page: 3,
       items: [
@@ -131,10 +139,10 @@ it.effect("file-upload restarts after transport failure", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(FileUpload.machine, { initial: FileUpload.initial });
     yield* TestClock.adjust(1000);
-    assert.deepInclude(yield* actor.getState(), { _tag: "failed", progress: 40 });
+    assert.deepInclude(yield* actor.state, { _tag: "failed", progress: 40 });
     yield* actor.send.RETRY();
     yield* TestClock.adjust(2000);
-    assert.deepInclude(yield* actor.getState(), { _tag: "done", progress: 100, willFail: false });
+    assert.deepInclude(yield* actor.state, { _tag: "done", progress: 100, willFail: false });
   }),
 );
 
@@ -144,14 +152,17 @@ it.effect("friend cancels an in-flight save and accepts the next edit", () =>
     yield* actor.send.EDIT();
     yield* actor.send.SET_NAME({ value: "Sam" });
     yield* actor.send.SAVE();
-    yield* actor.send.CANCEL();
-    assert.deepInclude(yield* actor.getState(), { _tag: "reading", name: "Ada" });
+    assert.deepNestedInclude(yield* actor.send.CANCEL(), {
+      _tag: "Accepted",
+      "state._tag": "reading",
+      "state.name": "Ada",
+    });
     yield* actor.send.EDIT();
     yield* actor.send.SET_NAME({ value: "Jo" });
     yield* actor.send.SAVE();
     yield* TestClock.adjust(1000);
-    yield* actor.waitFor(Friend.Reading);
-    assert.deepInclude(yield* actor.getState(), { _tag: "reading", name: "Jo", prevName: "Jo" });
+    yield* actor.states.pipe(Core.waitFor(Friend.Reading));
+    assert.deepInclude(yield* actor.state, { _tag: "reading", name: "Jo", prevName: "Jo" });
   }),
 );
 
@@ -167,7 +178,7 @@ it.effect("review-audit goes on once the reviewer has been recorded", () =>
     );
     yield* actor.send.APPROVE({ reviewer: "Jo" });
     assert.deepEqual(
-      yield* actor.waitFor(ReviewAudit.Recorded),
+      yield* actor.states.pipe(Core.waitFor(ReviewAudit.Recorded)),
       new ReviewAudit.Recorded({ reviewer: "Jo" }),
     );
     assert.equal(yield* Deferred.await(receipt), "Jo");
@@ -177,16 +188,22 @@ it.effect("review-audit goes on once the reviewer has been recorded", () =>
 it.effect("matching preserves the approved state refinement", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Matching.machine, { initial: Matching.initial });
-    yield* actor.send.APPROVE();
-    assert.deepInclude(yield* actor.getState(), { _tag: "approved", reviewer: "Ada" });
+    assert.deepNestedInclude(yield* actor.send.APPROVE(), {
+      _tag: "Accepted",
+      "state._tag": "approved",
+      "state.reviewer": "Ada",
+    });
   }),
 );
 
 it.effect("review finishes with approval output", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Review.machine, { initial: Review.initial });
-    yield* actor.send.APPROVE();
-    assert.deepInclude(yield* actor.getState(), { _tag: "approved", approved: true });
+    assert.deepNestedInclude(yield* actor.send.APPROVE(), {
+      _tag: "Accepted",
+      "state._tag": "approved",
+      "state.approved": true,
+    });
   }),
 );
 
@@ -196,7 +213,10 @@ it.effect("review-status leaves the approved state active", () =>
       initial: ReviewStatus.initial,
     });
     yield* actor.send.APPROVE();
-    yield* actor.send.APPROVE();
-    assert.deepInclude(yield* actor.getState(), { _tag: "approved" });
+    assert.deepEqual(
+      yield* actor.send.APPROVE(),
+      new Core.Refused({ reason: '"approved" has no transition for "APPROVE".' }),
+    );
+    assert.deepInclude(yield* actor.state, { _tag: "approved" });
   }),
 );

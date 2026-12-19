@@ -14,20 +14,28 @@ import * as Toggle from "../../src/examples/xstate-examples/toggle.ts";
 it.effect("toggle alternates between inactive and active", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Toggle.machine, { initial: Toggle.initial });
-    yield* actor.send.toggle();
-    assert.deepInclude(yield* actor.getState(), { _tag: "active" });
-    yield* actor.send.toggle();
-    assert.deepInclude(yield* actor.getState(), { _tag: "inactive" });
+    assert.deepNestedInclude(yield* actor.send.toggle(), {
+      _tag: "Accepted",
+      "state._tag": "active",
+    });
+    assert.deepNestedInclude(yield* actor.send.toggle(), {
+      _tag: "Accepted",
+      "state._tag": "inactive",
+    });
   }),
 );
 
 it.effect("help closes the help panel after a second toggle", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Help.machine, { initial: Help.initial });
-    yield* actor.send.toggle();
-    assert.deepInclude(yield* actor.getState(), { _tag: "shown" });
-    yield* actor.send.toggle();
-    assert.deepInclude(yield* actor.getState(), { _tag: "hidden" });
+    assert.deepNestedInclude(yield* actor.send.toggle(), {
+      _tag: "Accepted",
+      "state._tag": "shown",
+    });
+    assert.deepNestedInclude(yield* actor.send.toggle(), {
+      _tag: "Accepted",
+      "state._tag": "hidden",
+    });
   }),
 );
 
@@ -38,18 +46,27 @@ it.effect("counted-toggle counts entries into on only", () =>
     });
     yield* actor.send.toggle();
     yield* actor.send.toggle();
-    yield* actor.send.toggle();
-    assert.deepInclude(yield* actor.getState(), { _tag: "on", onCount: 2 });
+    assert.deepNestedInclude(yield* actor.send.toggle(), {
+      _tag: "Accepted",
+      "state._tag": "on",
+      "state.onCount": 2,
+    });
   }),
 );
 
 it.effect("counter allows negative counts", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Counter.machine, { initial: Counter.initial });
-    yield* actor.send.decrement();
-    assert.deepInclude(yield* actor.getState(), { _tag: "counter", count: -1 });
-    yield* actor.send.increment();
-    assert.deepInclude(yield* actor.getState(), { _tag: "counter", count: 0 });
+    assert.deepNestedInclude(yield* actor.send.decrement(), {
+      _tag: "Accepted",
+      "state._tag": "counter",
+      "state.count": -1,
+    });
+    assert.deepNestedInclude(yield* actor.send.increment(), {
+      _tag: "Accepted",
+      "state._tag": "counter",
+      "state.count": 0,
+    });
   }),
 );
 
@@ -57,8 +74,11 @@ it.effect("gui-counter accumulates increments", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(GuiCounter.machine, { initial: GuiCounter.initial });
     yield* actor.send.INCREMENT();
-    yield* actor.send.INCREMENT();
-    assert.deepInclude(yield* actor.getState(), { _tag: "counter", count: 2 });
+    assert.deepNestedInclude(yield* actor.send.INCREMENT(), {
+      _tag: "Accepted",
+      "state._tag": "counter",
+      "state.count": 2,
+    });
   }),
 );
 
@@ -68,10 +88,10 @@ it.effect("modal-stack unwinds nested modals one level at a time", () =>
     yield* actor.send.close();
     yield* actor.send.open({ modal: "sheet", returnFocusTo: "button" });
     yield* actor.send.open({ modal: "confirm", returnFocusTo: null });
-    yield* actor.send.close();
-    assert.deepInclude(yield* actor.getState(), {
-      _tag: "modals",
-      stack: [{ modal: "sheet", returnFocusTo: "button" }],
+    assert.deepNestedInclude(yield* actor.send.close(), {
+      _tag: "Accepted",
+      "state._tag": "modals",
+      "state.stack": [{ modal: "sheet", returnFocusTo: "button" }],
     });
   }),
 );
@@ -80,14 +100,16 @@ it.effect("drag applies the drag threshold and reorders on drop", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Drag.machine, { initial: Drag.initial });
     yield* actor.send.POINTER_DOWN({ index: 0, y: 40 });
-    yield* actor.send.POINTER_MOVE({ y: 44 });
-    assert.deepInclude(yield* actor.getState(), { _tag: "pressed" });
+    assert.deepNestedInclude(yield* actor.send.POINTER_MOVE({ y: 44 }), {
+      _tag: "Accepted",
+      "state._tag": "pressed",
+    });
     yield* actor.send.POINTER_MOVE({ y: 45 });
     yield* actor.send.POINTER_OVER({ index: 2 });
-    yield* actor.send.POINTER_UP();
-    assert.deepInclude(yield* actor.getState(), {
-      _tag: "idle",
-      items: ["Write a machine", "Ship it", "Read the docs", "Take a break"],
+    assert.deepNestedInclude(yield* actor.send.POINTER_UP(), {
+      _tag: "Accepted",
+      "state._tag": "idle",
+      "state.items": ["Write a machine", "Ship it", "Read the docs", "Take a break"],
     });
   }),
 );
@@ -98,13 +120,19 @@ it.effect("history distinguishes deep and shallow restoration", () =>
     yield* actor.send.selectTab({ tab: "advanced" });
     yield* actor.send.selectSection({ section: "experiments" });
     yield* actor.send.close();
-    yield* actor.send.openDeep();
-    assert.deepInclude(yield* actor.getState(), { _tag: "experiments" });
+    assert.deepNestedInclude(yield* actor.send.openDeep(), {
+      _tag: "Accepted",
+      "state._tag": "experiments",
+    });
     yield* actor.send.close();
-    yield* actor.send.openShallow();
-    assert.deepInclude(yield* actor.getState(), { _tag: "network" });
+    assert.deepNestedInclude(yield* actor.send.openShallow(), {
+      _tag: "Accepted",
+      "state._tag": "network",
+    });
     yield* actor.send.close();
-    yield* actor.send.open();
-    assert.deepInclude(yield* actor.getState(), { _tag: "general" });
+    assert.deepNestedInclude(yield* actor.send.open(), {
+      _tag: "Accepted",
+      "state._tag": "general",
+    });
   }),
 );

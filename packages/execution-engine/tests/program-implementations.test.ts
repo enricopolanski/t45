@@ -23,12 +23,14 @@ it.effect("a state with no outgoing transitions leaves the actor active", () =>
       transitions: [Core.transition({ from: Draft, tag: "PUBLISH", to: Published })],
     }).implement({ reducers: { PUBLISH: () => new Published() } });
     const actor = yield* Adapter.createActor(document);
-    yield* actor.send.PUBLISH();
-    assert.deepEqual(yield* actor.getState(), new Published());
+    assert.deepEqual(yield* actor.send.PUBLISH(), new Core.Accepted({ state: new Published() }));
 
-    // The actor still acknowledges the message even though no transition applies.
-    yield* actor.send.PUBLISH();
-    assert.deepEqual(yield* actor.getState(), new Published());
+    // The actor still answers the message: no transition applies, so it's refused.
+    assert.deepEqual(
+      yield* actor.send.PUBLISH(),
+      new Core.Refused({ reason: '"Published" has no transition for "PUBLISH".' }),
+    );
+    assert.deepEqual(yield* actor.state, new Published());
   }),
 );
 
@@ -107,7 +109,7 @@ it.effect("the parent can't tell a program written as code from one written as a
         const actor = yield* Adapter.createActor(document);
         yield* actor.send.PUBLISH();
         assert.deepEqual(
-          yield* actor.waitFor(Published, Rejected, Failed),
+          yield* actor.states.pipe(Core.waitFor(Published, Rejected, Failed)),
           decision._tag === "Approved" ? new Published() : new Rejected({ reason }),
         );
       }
@@ -136,7 +138,10 @@ it.effect("a program that crashes is Failed, written as code or as a chart", () 
     ]) {
       const actor = yield* Adapter.createActor(document);
       yield* actor.send.PUBLISH();
-      assert.deepEqual(yield* actor.waitFor(Failed), new Failed({ error: "Review crashed" }));
+      assert.deepEqual(
+        yield* actor.states.pipe(Core.waitFor(Failed)),
+        new Failed({ error: "Review crashed" }),
+      );
     }
   }),
 );
@@ -180,7 +185,8 @@ it.effect("a program written as a chart gets the messages forwarded to it", () =
       });
     const actor = yield* Adapter.createActor(contract);
     yield* actor.send.PUBLISH();
-    yield* actor.send.APPROVE();
-    yield* actor.waitFor(Published);
+    // The contract has no transition for it, but passing it on to the program is taking it.
+    assert.deepEqual(yield* actor.send.APPROVE(), new Core.Accepted({ state: new Reviewing() }));
+    yield* actor.states.pipe(Core.waitFor(Published));
   }),
 );

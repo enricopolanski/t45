@@ -139,12 +139,12 @@ it.effect.each([
     const [first] = order;
     if (first) {
       yield* Deferred.succeed(isDone[first], undefined);
-      yield* actor.waitFor(ended[first]);
-      assert.equal((yield* actor.getState())._tag, "Checking");
+      yield* actor.states.pipe(Core.waitFor(ended[first]));
+      assert.equal((yield* actor.state)._tag, "Checking");
     }
     yield* Deferred.succeed(isDone.links, undefined);
     yield* Deferred.succeed(isDone.spelling, undefined);
-    assert.deepEqual(yield* actor.waitFor(Checked), checked);
+    assert.deepEqual(yield* actor.states.pipe(Core.waitFor(Checked)), checked);
   }),
 );
 
@@ -163,15 +163,18 @@ it.effect("waits when one program fails, and goes on once it has been run again"
         },
       }),
     );
-    yield* actor.waitFor(LinkCheckFailed);
+    yield* actor.states.pipe(Core.waitFor(LinkCheckFailed));
     yield* Deferred.succeed(isLinkCheckDown, undefined);
-    yield* actor.waitFor(SpellingChecked);
+    yield* actor.states.pipe(Core.waitFor(SpellingChecked));
     // Nobody can go past the check by sending the message themselves.
-    yield* actor.send.FINISH();
+    assert.deepEqual(
+      yield* actor.send.FINISH(),
+      new Core.Refused({ reason: '"Checking" has no transition for "FINISH".' }),
+    );
     yield* TestClock.adjust(1000);
-    assert.equal((yield* actor.getState())._tag, "Checking");
+    assert.equal((yield* actor.state)._tag, "Checking");
     yield* actor.send.CHECK_LINKS();
-    assert.deepEqual(yield* actor.waitFor(Checked), checked);
+    assert.deepEqual(yield* actor.states.pipe(Core.waitFor(Checked)), checked);
   }),
 );
 

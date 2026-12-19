@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { Deferred, Effect } from "effect";
 
 import * as Adapter from "../src/adapter.ts";
+import * as Core from "../src/core.ts";
 import {
   approval,
   AwaitingApproval,
@@ -31,9 +32,15 @@ it.effect("RETRY starts a fresh deployment for the release that failed", () =>
     );
 
     yield* actor.send.APPROVE();
-    assert.deepEqual(yield* actor.waitFor(Failed), new Failed({ release, reason: "Unavailable" }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(Failed)),
+      new Failed({ release, reason: "Unavailable" }),
+    );
     yield* actor.send.RETRY();
-    assert.deepEqual(yield* actor.waitFor(Deployed), new Deployed({ release, url }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(Deployed)),
+      new Deployed({ release, url }),
+    );
     assert.deepEqual(attempts, [release, release]);
   }),
 );
@@ -58,6 +65,6 @@ it.effect("CANCEL interrupts the active deployment", () =>
     yield* Deferred.await(started);
     yield* actor.send.CANCEL();
     yield* Deferred.await(interrupted);
-    assert.deepEqual(yield* actor.getState(), new Cancelled({ release }));
+    assert.deepEqual(yield* actor.state, new Cancelled({ release }));
   }),
 );

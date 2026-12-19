@@ -7,20 +7,22 @@ Charts hold the business logic and decide what happens next. Programs execute th
 ### Requirements
 
 1. A chart's state changes only when the chart receives a message. People, programs, timers and other charts can send messages, but none of them can write the state.
-2. An actor declares which messages it accepts, and from whom. It refuses everything else, and any message its current state has no transition for. A refused message changes nothing.
+2. An actor declares which messages it accepts, and from whom. It ignores everything else, and any message its current state has no transition for. A refused message changes nothing.
 3. Every message carries the version its sender worked with. A message from another version is refused, even if its name and data still fit.
 4. Every state carries the version that produced it. An actor only starts from a state of its own version.
 5. Deploying T45's code stops all running actors and their programs. Their last saved state is kept.
 6. Changing an agent or an automation in T45 stops nothing. Running actors finish on the version they started with, and new ones start on the new version.
 7. A program is an actor that can stop in four ways: it ended, failed, was cancelled or got lost. The engine reports which, because it outlives the program.
 8. Others see only a program's input, its messages and how it stopped. Its capabilities, and any states of its own, belong to its implementation.
+9. Everything reaches an actor through its mailbox, and every message gets a reply. People, programs, timers and other charts have no other way to read or change it.
+10. A message is a command or a query. A command can change the state. A command's reply says whether it was accepted: if so, with the state after it, and if not, why. A query changes nothing and answers with the state. Every actor answers the same two queries: its current state, and its states as they change.
 
 ### Choices
 
 - **Charts run on the server,** including a chart that another chart starts. They have to survive restarts, and people need to see where each one is.
 - **All other programs run on the runner.** They can be slow, need a browser or a shell, or contain code written by users, so they stay off the server.
 - **Reducers are plain functions.** They take a state and a message and return the next state. They do no work, so we can test a chart without running any program.
-- **Messages are commands, not requests.** The sender gets no answer from the chart. A program never reads the chart's state: it gets what it needs as input when it starts.
+- **Everything goes through the mailbox.** A direct handle only works in the process that holds the actor, while a message works the same after a restart. Queries are the same for every actor because the state's type is already declared. A program still never reads the chart's state: it gets what it needs as input when it starts.
 - **A program can have several implementations.** Each is written as code or as a chart, and the parent can use any of them without changing. A search, for example, could read T45's collections or browse the web.
 - **A chart and its programs share one version.** Checking a message's name and data isn't enough, because its meaning can change. Say a program sends `INCREMENT` and the chart adds 1. If a new version of the chart adds 10, an old program's `INCREMENT` still fits, but the count comes out wrong.
 - **A new version never runs an old state.** If the two are compatible, the state could be migrated to the new version, depending on the specific business case.
@@ -50,7 +52,7 @@ On the server, every run has a relay. The chart talks to the relay as if the pro
 
 1. A program only runs in a place that has everything it needs. If there is no such place, it fails.
 2. Every start of a program is a run with its own id, chosen by the server. If the server repeats the request for a run, the runner doesn't start it again.
-3. A run goes on while the server is down. When the server is back, it receives everything the run reported in the meantime.
+3. A run dies with the server. When the server is back, the chart is told the run was lost.
 4. The server can stop a run at any time, which also frees the place it ran in.
 5. The server can send messages to a running program.
 
@@ -84,11 +86,11 @@ When a program stops, for whatever reason, the chart is told and decides what to
 ### Requirements
 
 1. After a restart, every chart goes on from its last saved state, if that state has the chart's version. A timer that ran out in the meantime goes off then.
-2. A message that arrives twice is handled once.
+2. Every command carries an id chosen by its sender. A command whose id was already handled isn't handled again, and gets the same reply.
 3. A chart has to say what happens when a program it started stops: ended, failed, cancelled or lost. Without that, the chart isn't valid.
 4. A lost program is never started again automatically. Only the chart can do that.
-5. After every message, the message, the new state and the programs to start or stop are saved together, or none of them are.
-6. The history shows every message the chart received, in order, and the state after each one. Messages that weren't accepted are in it too.
+5. After every command, the command, the new state and the programs to start or stop are saved together, or none of them are.
+6. The history shows every command the chart received, in order, and the state after each one. Commands that weren't accepted are in it too.
 
 ### Choices
 
@@ -115,6 +117,10 @@ People draw charts in T45's UI and explain the rules in comments. Developers tur
 
 - **Permissions.** T45 checks who may send a message before it reaches the chart, as it does today.
 
+## Open points
+
+- **Runs could survive the server.** On the server, a run is only a relay, so a restarted server could reconnect to a run that kept going. It costs little, but a program waiting for an answer would wait until the server is back.
+
 ## Actor definitions and hosting
 
 An actor definition combines a state tree, a message contract, and handlers. The contract types both sends and handlers. Each handler receives the current state and a decoded payload, then returns an Effect that yields the next state. An actor instance owns its current state. [Execution engine core](../../packages/execution-engine/src/core.ts)
@@ -123,15 +129,13 @@ Use Effect layers to supply the services an actor needs, such as a runner client
 
 ## Human interaction
 
-An actor can represent the workflow's point of contact with a person. On `REQUEST_APPROVAL`, its handler can post a T45 notification or comment. When the person responds, T45 forwards the action with the authenticated user ID and the request ID. The actor matches the response to the open request and reports the decision to the workflow. Read queries such as `GET_PENDING_APPROVALS` can return typed results while preserving the actor's state.
+An actor can represent the workflow's point of contact with a person. On `REQUEST_APPROVAL`, its handler can post a T45 notification or comment. When the person responds, T45 forwards the action with the authenticated user ID and the request ID. The actor matches the response to the open request and reports the decision to the workflow.
 
 # Tests
 
 ## Charts and programs
 
 > 1. A chart's state changes only when the chart receives a message. People, programs, timers and other charts can send messages, but none of them can write the state.
-
-### Prove that messages change the state.
 
 WHEN
 
@@ -144,3 +148,157 @@ WHEN
 THEN
 
 - states are different before and after sending the messages
+
+SCENARIO:
+Different actors increasing/resetting a shared counter.
+
+> 2. An actor declares which messages it accepts, and from whom. It ignores everything else, and any message its current state has no transition for. A refused message changes nothing.
+
+WHEN
+
+- An actor receives a message it supports
+
+THEN
+
+- the state changes
+
+WHEN
+
+- An actor receives an unsupported message
+
+THEN
+
+- the state does not change
+
+SCENARIO
+
+A counter actor receives increment: changes. It receives pass: nothing changes.
+
+> 3. Every message carries the version its sender worked with. A message from another version is refused, even if its name and data still fit.
+
+WHEN
+
+- An `v1` actor receives a `v1` message
+
+THEN
+
+- The it works
+
+WHEN
+
+- A `v1` actor receives a `v0` message
+
+THEN
+
+- It doesn't work
+
+> 4. Every state carries the version that produced it. An actor only starts from a state of its own version.
+
+WHEN
+
+- I re-start an actor by setting its state
+
+AND
+
+- The state carries a version supported by the actor
+
+THEN
+
+- Restarting the actor is possible
+
+ELSE
+
+- It fails at runtime
+
+> 5. Deploying T45's code stops all running actors and their programs. Their last saved state is kept.
+
+WHEN
+
+- An actor is in a state whose program is running on the runner
+- T45's code is deployed
+
+THEN
+
+- The actor is stopped and handles no more messages
+- The runner stops the program's run, and its message never arrives
+- The saved state is the one the actor had just before the deploy
+
+SCENARIO
+
+The document check is in `Checking` while CheckLinks runs, and T45's code is deployed: the run is stopped, `DEAD_LINK` never arrives, and the saved state is still `Checking`.
+
+> 6. Changing an agent or an automation in T45 stops nothing. Running actors finish on the version they started with, and new ones start on the new version.
+
+WHEN
+
+- An actor started on `v1` is running a program
+- The automation is changed in T45, which makes `v2`
+
+THEN
+
+- The `v1` actor and its program keep running, and the actor finishes on `v1`
+- A new actor starts on `v2`
+
+SCENARIO
+
+A counter whose `v1` adds 1 on `INCREMENT` and whose `v2` adds 10. After the change, an `INCREMENT` to the old actor adds 1, and one to a new actor adds 10.
+
+> 7. A program is an actor that can stop in four ways: it ended, failed, was cancelled or got lost. The engine reports which, because it outlives the program.
+
+WHEN
+
+- A program ends, fails, is cancelled, or the place it runs in dies
+
+THEN
+
+- The chart is told which: ended, failed, cancelled or lost
+- The engine reports it, even when the program can no longer report anything
+
+SCENARIO
+
+The document check's CheckLinks finishes, throws, is stopped by the chart, or has its worker killed, and the chart moves to a different state for each.
+
+> 8. Others see only a program's input, its messages and how it stopped. Its capabilities, and any states of its own, belong to its implementation.
+
+WHEN
+
+- A chart starts a program that has two implementations: one with its own states and a browser, and one with neither
+
+THEN
+
+- The chart works the same with either, without changing
+- All the chart sees is the input it gave, the messages it got and how the program stopped
+
+SCENARIO
+
+The search from the Choices section reads T45's collections or browses the web: the parent chart sends the same input, gets the same `FOUND` message and ends in the same state either way.
+
+> **All other programs run on the runner.** They can be slow, need a browser or a shell, or contain code written by users, so they stay off the server.
+
+WHEN
+
+- A chart starts a program, written either as code or as a chart
+
+THEN
+
+- Every piece of code runs on the runner: the program itself if it's code, or the programs the child chart starts if it's a chart
+- Only charts stay on the server
+
+SCENARIO
+
+The search from the Choices section: the implementation that reads T45's collections is code and runs on the runner, while the one that browses the web is a chart that stays on the server, and the agent it coordinates runs on the runner.
+
+> **Reducers are plain functions.** They take a state and a message and return the next state. They do no work, so we can test a chart without running any program.
+
+WHEN
+
+- A chart's reducer is called with a state and a message, with no actor, runner or program running
+
+THEN
+
+- It returns the next state
+- The same state and message always give the same next state, and nothing else happens
+
+SCENARIO
+
+The counter's `INCREMENT` reducer, called with a count of 1, returns 2 every time, and no actor exists.

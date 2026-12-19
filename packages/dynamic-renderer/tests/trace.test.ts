@@ -1,6 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as Adapter from "@t45/execution-engine/adapter";
-import { initialActorState } from "@t45/execution-engine/core";
+import { initialActorState, waitFor } from "@t45/execution-engine/core";
 import * as ParallelChecks from "@t45/execution-engine/examples/xstate-examples/parallel-checks";
 import * as Effect from "effect/Effect";
 
@@ -32,7 +32,7 @@ it.effect("a trace follows an actor and the child chart its program runs", () =>
     yield* actor.send.COMMENT("Fix the title");
     yield* actor.send.RESUBMIT();
     yield* actor.send.APPROVE();
-    yield* actor.waitFor(Accepted);
+    yield* actor.states.pipe(waitFor(Accepted));
 
     const moves = frames.flatMap(({ event }) =>
       event.type === "moved" ? [`${event.actor}: ${event.tag} → ${event.to}`] : [],

@@ -110,7 +110,7 @@ const approvalProgram = Effect.gen(function* () {
   });
 
   yield* actor.send.APPROVE();
-  yield* Console.log(yield* actor.waitFor(Deployed, Failed));
+  yield* Console.log(yield* actor.states.pipe(Core.waitFor(Deployed, Failed)));
 });
 
 const succeedingProgram = approvalProgram.pipe(

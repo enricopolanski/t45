@@ -139,8 +139,10 @@ it("refuses words for a state the transition can't go to", () => {
 it.effect("still goes where the reducer says", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(machine, { initial: new Waiting() });
-    yield* actor.send.CHECK({ n: 12 });
-    assert.deepEqual(yield* actor.getState(), new Nah({ n: 12 }));
+    assert.deepEqual(
+      yield* actor.send.CHECK({ n: 12 }),
+      new Core.Accepted({ state: new Nah({ n: 12 }) }),
+    );
   }),
 );
 

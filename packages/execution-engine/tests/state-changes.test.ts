@@ -29,12 +29,14 @@ it.effect("a person or another system sends a message", () =>
         .implement({ reducers: { APPROVE: () => new Approved() } }),
     );
     yield* TestClock.adjust("1 day");
-    assert.deepEqual(yield* actor.getState(), new Waiting());
-    yield* actor.send.APPROVE();
-    assert.deepEqual(yield* actor.getState(), new Approved());
-    // No transition takes it here, so nothing changes.
-    yield* actor.send.APPROVE();
-    assert.deepEqual(yield* actor.getState(), new Approved());
+    assert.deepEqual(yield* actor.state, new Waiting());
+    assert.deepEqual(yield* actor.send.APPROVE(), new Core.Accepted({ state: new Approved() }));
+    // No transition takes it here, so it's refused and nothing changes.
+    assert.deepEqual(
+      yield* actor.send.APPROVE(),
+      new Core.Refused({ reason: '"Approved" has no transition for "APPROVE".' }),
+    );
+    assert.deepEqual(yield* actor.state, new Approved());
   }),
 );
 
@@ -52,9 +54,9 @@ it.effect("a timer sends a message", () =>
         .implement({ reducers: { APPROVE: () => new Approved() } }),
     );
     yield* TestClock.adjust(999);
-    assert.deepEqual(yield* actor.getState(), new Waiting());
+    assert.deepEqual(yield* actor.state, new Waiting());
     yield* TestClock.adjust(1);
-    assert.deepEqual(yield* actor.waitFor(Approved), new Approved());
+    assert.deepEqual(yield* actor.states.pipe(Core.waitFor(Approved)), new Approved());
   }),
 );
 
@@ -112,9 +114,9 @@ it.effect.each([
       }),
     );
     yield* TestClock.adjust(999);
-    assert.deepEqual(yield* actor.getState(), new Waiting());
+    assert.deepEqual(yield* actor.state, new Waiting());
     yield* TestClock.adjust(1);
-    assert.deepEqual(yield* actor.waitFor(Approved), new Approved());
+    assert.deepEqual(yield* actor.states.pipe(Core.waitFor(Approved)), new Approved());
   }),
 );
 

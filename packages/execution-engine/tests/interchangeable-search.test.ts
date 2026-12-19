@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import * as Adapter from "../src/adapter.ts";
+import * as Core from "../src/core.ts";
 import {
   Browser,
   Collections,
@@ -17,7 +18,7 @@ const ask = (titles: readonly string[], isOffline: boolean) =>
     Effect.gen(function* () {
       const actor = yield* Adapter.createActor(question);
       yield* actor.send.ASK({ topic });
-      return yield* actor.waitFor(Researched, Incomplete);
+      return yield* actor.states.pipe(Core.waitFor(Researched, Incomplete));
     }),
   ).pipe(
     Effect.provideService(Collections, {

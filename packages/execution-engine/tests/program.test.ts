@@ -52,14 +52,17 @@ it.effect("streams the current state and progress updates, skipping ignored mess
     );
     yield* actor.send.START();
     const subscribed = yield* Deferred.make<void>();
-    const history = yield* actor.changes.pipe(
+    const history = yield* actor.states.pipe(
       Stream.tap(() => Deferred.succeed(subscribed, undefined)),
       Stream.take(3),
       Stream.runCollect,
       Effect.forkChild,
     );
     yield* Deferred.await(subscribed);
-    yield* actor.send.START();
+    assert.deepEqual(
+      yield* actor.send.START(),
+      new Core.Refused({ reason: '"Running" has no transition for "START".' }),
+    );
     yield* actor.send.FINDING(3);
     yield* actor.send.STOP();
     assert.deepEqual(yield* Fiber.join(history), [
@@ -91,16 +94,17 @@ it.effect("keeps the program running through progress updates and interrupts it 
     const actor = yield* Adapter.createActor(
       WorkflowActor.implement({ reducers, programs: programs }),
     ).pipe(Effect.provideService(Search, { count: (topic) => topic.length }));
-    const readState = actor.getState();
     yield* actor.send.START();
     yield* Deferred.await(emitted);
-    yield* actor.send.FINDING(1);
-    assert.deepEqual(yield* readState, new Running({ topic: "energy", count: 7 }));
+    assert.deepEqual(
+      yield* actor.send.FINDING(1),
+      new Core.Accepted({ state: new Running({ topic: "energy", count: 7 }) }),
+    );
     assert.equal(starts, 1);
     assert.isFalse(yield* Deferred.isDone(interrupted));
     yield* actor.send.STOP();
     yield* Deferred.await(interrupted);
-    assert.deepEqual(yield* readState, new Idle());
+    assert.deepEqual(yield* actor.state, new Idle());
   }),
 );
 

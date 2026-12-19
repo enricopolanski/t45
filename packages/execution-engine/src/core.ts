@@ -22,10 +22,14 @@ For each message, specify what the receiving actor should do in each relevant st
 */
 
 import * as Context from "effect/Context";
+import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 export type State<Id extends string = string> = Schema.Top &
   (abstract new (...args: never[]) => unknown) & {
@@ -598,10 +602,23 @@ type ProgramBindings<T extends Rules, Programs> = [TriggeredProgram<T>] extends 
   ? { readonly programs?: never }
   : { readonly programs: Programs };
 
-type ActorSend<Messages extends MessageGroup> = {
+/** A command's reply: accepted, with the state after it, or refused, and why. */
+export class Accepted<Current = unknown> extends Data.TaggedClass("Accepted")<{
+  readonly state: Current;
+}> {}
+export class Refused extends Data.TaggedClass("Refused")<{ readonly reason: string }> {}
+export type Reply<Current = unknown> = Accepted<Current> | Refused;
+
+/** Why a command the current state has no transition for is refused. */
+export function noTransition(tag: string, current: unknown) {
+  const { id } = (stateConstructor(current) as State).definition;
+  return new Refused({ reason: `"${id}" has no transition for "${tag}".` });
+}
+
+type ActorSend<Messages extends MessageGroup, Current> = {
   readonly [M in Messages["messages"][number] as M["type"]]: (
     payload: M["payload"]["Encoded"],
-  ) => Effect.Effect<void, Schema.SchemaError, M["payload"]["DecodingServices"]>;
+  ) => Effect.Effect<Reply<Current>, never, M["payload"]["DecodingServices"]>;
 };
 
 export function stateConstructor(value: unknown): unknown {
@@ -1014,22 +1031,52 @@ export function initialActorState<Root extends State>(
   return initial;
 }
 
+/**
+ * Everything reaches an actor through its mailbox. Commands are `send`, and every actor answers
+ * the same two queries: its current `state`, and its `states` as they change.
+ */
 export function createActorHandle<Messages extends MessageGroup, Current>(
   messages: Messages,
-  getState: () => Effect.Effect<Current>,
-  dispatch: (tag: string, payload: unknown) => Effect.Effect<void>,
+  queries: { readonly state: Effect.Effect<Current>; readonly states: Stream.Stream<Current> },
+  command: (tag: string, payload: unknown) => Effect.Effect<Reply<Current>>,
 ) {
   const send = Object.fromEntries(
     messages.messages.map(({ type, payload }: Messages["messages"][number]) => {
       const decode = Schema.decodeUnknownEffect<Messages["messages"][number]["payload"]>(payload);
       return [
         type,
-        (input: unknown) => Effect.flatMap(decode(input), (value) => dispatch(type, value)),
+        (input: unknown) =>
+          decode(input).pipe(
+            Effect.matchEffect({
+              onFailure: (error) => Effect.succeed(new Refused({ reason: error.message })),
+              onSuccess: (value) => command(type, value),
+            }),
+          ),
       ];
     }),
-  ) as ActorSend<Messages>;
+  ) as ActorSend<Messages, Current>;
 
-  return { send, getState };
+  return { send, ...queries };
+}
+
+/** Waits in a stream of states for one of `targets`, also inside a parallel state. */
+export function waitFor<const Targets extends readonly [State, ...State[]]>(...targets: Targets) {
+  const match = (current: unknown) =>
+    [...activeStates(current)].find(({ state }) => targets.includes(state))?.value as
+      | Targets[number]["Type"]
+      | undefined;
+  const names = targets.map(({ definition }) => `"${definition.id}"`).join(" or ");
+  return <E, R>(states: Stream.Stream<unknown, E, R>) =>
+    states.pipe(
+      Stream.map(match),
+      Stream.filter(Predicate.isNotUndefined),
+      Stream.runHead,
+      Effect.flatMap((found) =>
+        Option.isSome(found)
+          ? Effect.succeed(found.value)
+          : Effect.die(new Error(`The actor stopped before reaching ${names}.`)),
+      ),
+    );
 }
 
 // Timers, programs and private start events need the scoped adapter.
@@ -1046,17 +1093,21 @@ export function createActor<
   options?: { readonly initial?: NoInfer<ActorState<Chart["definition"]["state"]>> },
 ) {
   type Current = ActorState<Chart["definition"]["state"]>;
-  const current = Ref.makeUnsafe<Current>(
-    initialActorState(implementation.definition, options?.initial),
+  const current = Effect.runSync(
+    SubscriptionRef.make<Current>(initialActorState(implementation.definition, options?.initial)),
   );
   return createActorHandle(
     implementation.definition.messages as Chart["definition"]["messages"],
-    () => Ref.get(current),
+    {
+      state: SubscriptionRef.get(current),
+      states: Stream.changes(SubscriptionRef.changes(current)),
+    },
     (tag, payload) =>
-      Ref.update(
-        current,
-        (state) => (implementation.reduce(state, tag, payload)?.next as Current) ?? state,
-      ),
+      SubscriptionRef.modify(current, (state): [Reply<Current>, Current] => {
+        const next = implementation.reduce(state, tag, payload)?.next as Current | undefined;
+        if (next === undefined) return [noTransition(tag, state), state];
+        return [new Accepted({ state: next }), next];
+      }),
   );
 }
 

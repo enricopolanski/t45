@@ -11,10 +11,14 @@ it.effect("onboarding creates the account after verification", () =>
     const email = "alice@example.com";
     for (const actor of [Core.createActor(onboarding), yield* Adapter.createActor(onboarding)]) {
       yield* actor.send.START();
-      yield* actor.send.VERIFY(email);
-      assert.deepEqual(yield* actor.getState(), new CreatingAccount({ email }));
-      yield* actor.send.ACCOUNT_CREATED();
-      assert.deepEqual(yield* actor.getState(), new Completed({ email }));
+      assert.deepEqual(
+        yield* actor.send.VERIFY(email),
+        new Core.Accepted({ state: new CreatingAccount({ email }) }),
+      );
+      assert.deepEqual(
+        yield* actor.send.ACCOUNT_CREATED(),
+        new Core.Accepted({ state: new Completed({ email }) }),
+      );
     }
   }),
 );
@@ -24,8 +28,10 @@ it.effect("rejection ends onboarding with the reason from verification", () =>
     const reason = "Invalid signature";
     const actor = yield* Adapter.createActor(onboarding);
     yield* actor.send.START();
-    yield* actor.send.REJECT(reason);
-    assert.deepEqual(yield* actor.getState(), new Cancelled({ reason }));
+    assert.deepEqual(
+      yield* actor.send.REJECT(reason),
+      new Core.Accepted({ state: new Cancelled({ reason }) }),
+    );
   }),
 );
 

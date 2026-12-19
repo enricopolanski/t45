@@ -53,11 +53,14 @@ it.effect("one message advances every listening region and preserves an already 
       ],
     }).implement({ reducers: { play: playTracks } });
     for (const actor of [Core.createActor(machine), yield* Adapter.createActor(machine)]) {
-      assert.deepEqual(yield* actor.getState(), new Playback());
+      assert.deepEqual(yield* actor.state, new Playback());
       yield* actor.send.play("intro");
-      yield* actor.send.play("ignored");
       assert.deepEqual(
-        yield* actor.getState(),
+        yield* actor.send.play("ignored"),
+        new Core.Refused({ reason: '"playback" has no transition for "play".' }),
+      );
+      assert.deepEqual(
+        yield* actor.state,
         new Playback({
           audio: new PlayingAudio({ track: "intro" }),
           video: new PlayingVideo({ track: "intro" }),
@@ -67,13 +70,14 @@ it.effect("one message advances every listening region and preserves an already 
     const audio = new PlayingAudio({ track: "music" });
     const initial = new Playback({ audio });
     const actor = yield* Adapter.createActor(machine, { initial });
-    assert.deepEqual(yield* actor.waitFor(PlayingAudio), audio);
-    yield* actor.send.play("film");
+    assert.deepEqual(yield* actor.states.pipe(Core.waitFor(PlayingAudio)), audio);
     assert.deepEqual(
-      yield* actor.getState(),
-      new Playback({
-        audio,
-        video: new PlayingVideo({ track: "film" }),
+      yield* actor.send.play("film"),
+      new Core.Accepted({
+        state: new Playback({
+          audio,
+          video: new PlayingVideo({ track: "film" }),
+        }),
       }),
     );
   }),
@@ -94,11 +98,14 @@ it.effect("the same timer tag stays local to the region that scheduled it", () =
     const actor = yield* Adapter.createActor(machine);
     yield* TestClock.adjust(10);
     assert.deepEqual(
-      yield* actor.getState(),
+      yield* actor.state,
       new Playback({ audio: new PlayingAudio({ track: "intro" }) }),
     );
     yield* TestClock.adjust(10);
-    assert.deepEqual(yield* actor.waitFor(PlayingVideo), new PlayingVideo({ track: "intro" }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(PlayingVideo)),
+      new PlayingVideo({ track: "intro" }),
+    );
   }),
 );
 
@@ -162,7 +169,7 @@ it.effect("a parent exit interrupts every program still playing", () =>
       [yield* Queue.take(interrupted), yield* Queue.take(interrupted)],
       ["playingAudio", "playingVideo"],
     );
-    assert.deepEqual(yield* actor.getState(), new Stopped());
+    assert.deepEqual(yield* actor.state, new Stopped());
   }),
 );
 
@@ -205,13 +212,14 @@ it.effect("a parallel state can wait for both regions and use their data", () =>
       },
     });
     for (const actor of [Core.createActor(machine), yield* Adapter.createActor(machine)]) {
-      yield* actor.send.picture("film");
       assert.deepEqual(
-        yield* actor.getState(),
-        new Playback({ video: new PlayingVideo({ track: "film" }) }),
+        yield* actor.send.picture("film"),
+        new Core.Accepted({ state: new Playback({ video: new PlayingVideo({ track: "film" }) }) }),
       );
-      yield* actor.send.sound("music");
-      assert.deepEqual(yield* actor.getState(), new Ready({ sound: "music", picture: "film" }));
+      assert.deepEqual(
+        yield* actor.send.sound("music"),
+        new Core.Accepted({ state: new Ready({ sound: "music", picture: "film" }) }),
+      );
     }
   }),
 );

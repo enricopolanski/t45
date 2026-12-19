@@ -52,9 +52,12 @@ function openApproval() {
 it.effect("waitFor matches the current state or the first requested state reached later", () =>
   Effect.gen(function* () {
     const actor = yield* openApproval();
-    assert.deepEqual(yield* actor.waitFor(Expired, Pending), new Pending({ extended: false }));
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(Expired, Pending)),
+      new Pending({ extended: false }),
+    );
 
-    const outcome = yield* Effect.forkChild(actor.waitFor(Checking, Expired), {
+    const outcome = yield* Effect.forkChild(actor.states.pipe(Core.waitFor(Checking, Expired)), {
       startImmediately: true,
     });
     yield* TestClock.adjust("30 seconds");
@@ -71,7 +74,7 @@ it.effect(
       yield* TestClock.adjust("15 seconds");
       yield* actor.send.EXTEND();
       yield* TestClock.adjust("15 seconds");
-      assert.deepEqual(yield* actor.getState(), new Pending({ extended: false }));
+      assert.deepEqual(yield* actor.state, new Pending({ extended: false }));
       // One line at the deadline, to a diamond with a line to each destination.
       const diagram = toMermaid(deadline);
       const [, choice] = diagram.match(/--> (c\d+) : CHECK_STATUS after 30 seconds/) ?? [];
@@ -83,13 +86,12 @@ it.effect("manual expiration cancels the old deadline and reopening starts a fre
   Effect.gen(function* () {
     const actor = yield* openApproval();
     yield* TestClock.adjust("10 seconds");
-    yield* actor.send.CHECK_STATUS();
-    assert.deepEqual(yield* actor.getState(), new Expired());
+    assert.deepEqual(yield* actor.send.CHECK_STATUS(), new Core.Accepted({ state: new Expired() }));
     yield* actor.send.REOPEN();
     yield* TestClock.adjust("20 seconds");
-    assert.deepEqual(yield* actor.getState(), new Pending({ extended: false }));
+    assert.deepEqual(yield* actor.state, new Pending({ extended: false }));
     yield* TestClock.adjust("10 seconds");
-    assert.deepEqual(yield* actor.getState(), new Expired());
+    assert.deepEqual(yield* actor.state, new Expired());
   }),
 );
 
@@ -129,6 +131,6 @@ it.effect("a deadline can start a program whose response determines the next sta
       initial: new Pending({ extended: false }),
     });
     yield* TestClock.adjust("30 seconds");
-    assert.deepEqual(yield* actor.getState(), new Expired());
+    assert.deepEqual(yield* actor.state, new Expired());
   }),
 );

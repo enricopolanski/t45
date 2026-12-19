@@ -212,12 +212,9 @@ void (create satisfies Effect.Effect<unknown, never, Scope.Scope | Archive>);
 Core.createActor(withArchive);
 
 declare const actor: Effect.Success<typeof create>;
-const outcome = actor.waitFor(Idle, Running);
-void (outcome satisfies Effect.Effect<Idle | Running, unknown>);
+const outcome = actor.states.pipe(Core.waitFor(Idle, Running));
+void (outcome satisfies Effect.Effect<Idle | Running>);
 // @ts-expect-error Both requested states are possible.
-void (outcome satisfies Effect.Effect<Idle, unknown>);
+void (outcome satisfies Effect.Effect<Idle>);
 // @ts-expect-error At least one state is required.
-void actor.waitFor();
-class Unrelated extends Core.State<Unrelated>()("Unrelated", {}) {}
-// @ts-expect-error Every requested state must belong to this actor.
-void actor.waitFor(Idle, Unrelated);
+void Core.waitFor();

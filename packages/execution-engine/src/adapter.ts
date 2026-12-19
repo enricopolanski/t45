@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import { types } from "xstate";
 
 import {
+  Accepted,
   activeStates,
   type ActorState,
   Cancelled,
@@ -25,9 +26,10 @@ import {
   initialActorState,
   isAtEnd,
   type MessageGroup,
+  noTransition,
   type ProgramEvent,
+  type Reply,
   type State,
-  type StateAndDescendants,
   type Statechart,
   stateConstructor,
   stopTag,
@@ -51,6 +53,8 @@ type Message = ProgramEvent & {
   readonly receiver?: State;
   /** The engine reports that the program behind `source` stopped. */
   readonly hasStopped?: boolean;
+  /** A command from outside learns whether the chart took it. */
+  readonly receipt?: { isAccepted: boolean };
 };
 
 type Invocation = {
@@ -352,10 +356,13 @@ function startActor<R, Current = unknown>(
               throw new Error(`Invalid forwarded message "${tag}".`);
             }
             enqueue.emit({ type: "forward", inbox: execution.inbox, message: { tag, payload } });
+            // Passing a command on to the program that takes it is taking it.
+            if (event.receipt) event.receipt.isAccepted = true;
           }
           const { value } = context.current;
           const result = reduce(value, tag, payload, event.receiver);
           if (!result) return;
+          if (event.receipt) event.receipt.isAccepted = true;
           const { next, steps, emitted } = result;
           if (emitted && declared) {
             checkDeclared(declared, emitted);
@@ -403,26 +410,32 @@ function startActor<R, Current = unknown>(
     actor.on("forward", ({ inbox, message }) => Queue.offerUnsafe(inbox, message));
     if (parent) actor.on("publish", ({ tag, payload }) => parent.publish({ tag, payload }));
     const dispatch = (tag: string, payload: unknown) =>
-      sendAndAwait(actor, { type: "process", tag, payload }).pipe(Effect.orDie, Effect.asVoid);
+      Effect.gen(function* () {
+        const receipt = { isAccepted: false };
+        const { context, status, error } = yield* sendAndAwait(actor, {
+          type: "process",
+          tag,
+          payload,
+          receipt,
+        }).pipe(Effect.orDie);
+        if (status === "error") return yield* Effect.die(error);
+        const { value } = context.current;
+        return receipt.isAccepted
+          ? new Accepted({ state: value as Current })
+          : noTransition(tag, value);
+      }) as Effect.Effect<Reply<Current>>;
     if (definition.start !== undefined && actor.getSnapshot().status === "active") {
       yield* dispatch(definition.start, input);
     }
     return {
-      getState: () => Effect.sync(() => actor.getSnapshot().context.current.value as Current),
-      changes: snapshots(actor).pipe(
-        Stream.map((snapshot) => snapshot.context.current.value as Current),
+      state: Effect.sync(() => actor.getSnapshot().context.current.value as Current),
+      // A chart that crashed fails whoever watches it, with its error.
+      states: snapshots(actor).pipe(
+        Stream.mapEffect(({ context, status, error }) =>
+          status === "error" ? Effect.die(error) : Effect.succeed(context.current.value as Current),
+        ),
         Stream.changes,
       ),
-      waitForState: <Targets extends readonly State[]>(targets: Targets) => {
-        function match({ context }: { context: MachineContext }) {
-          for (const { state, value } of activeStates(context.current.value)) {
-            if (targets.includes(state)) return value;
-          }
-        }
-        return waitFor(actor, (snapshot) => match(snapshot) !== undefined).pipe(
-          Effect.map((snapshot) => match(snapshot) as Targets[number]["Type"]),
-        );
-      },
       dispatch,
       ended: waitFor(
         actor,
@@ -456,7 +469,7 @@ function runStatechart<R>(
       const deliver = Effect.flatMap(receive, ({ tag, payload }) => actor.dispatch(tag, payload));
       yield* Effect.raceFirst(actor.ended, Effect.forever(deliver));
       // A program written as a chart fails by going to `Failed`, as code does by failing.
-      const last = yield* actor.getState();
+      const last = yield* actor.state;
       if (stateConstructor(last) === Failed) return yield* Effect.fail((last as Failed).error);
     }),
   );
@@ -473,7 +486,6 @@ export function createActor<const Chart extends Statechart>(
     : [options?: ActorOptions<Chart> & { readonly input?: never }]
 ) {
   type Current = ActorState<Chart["definition"]["state"]>;
-  type Member = StateAndDescendants<Chart["definition"]["state"]>;
   return Effect.gen(function* () {
     const initial = initialActorState(implementation.definition, options?.initial);
     const actor = yield* startActor<Requirements<Chart>, Current>(
@@ -481,22 +493,10 @@ export function createActor<const Chart extends Statechart>(
       initial,
       options?.input,
     );
-    const handle = createActorHandle(
+    return createActorHandle(
       implementation.definition.messages as Chart["definition"]["messages"],
-      actor.getState,
+      { state: actor.state, states: actor.states },
       actor.dispatch,
     );
-    return {
-      ...handle,
-      /** Emits the current state on subscription, then each change until the actor stops. */
-      changes: actor.changes,
-      /**
-       * For tests and external integrations. Returns the first matching state, including the current one.
-       * Use transitions and child invocations for workflow decisions so they remain visible in the chart.
-       */
-      waitFor<const Targets extends readonly [Member, ...Member[]]>(...targets: Targets) {
-        return actor.waitForState(targets);
-      },
-    };
   });
 }

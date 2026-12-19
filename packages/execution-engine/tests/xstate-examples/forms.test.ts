@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Adapter from "../../src/adapter.ts";
+import * as Core from "../../src/core.ts";
 import * as Authentication from "../../src/examples/xstate-examples/authentication.ts";
 import * as Crud from "../../src/examples/xstate-examples/crud.ts";
 import * as Editor from "../../src/examples/xstate-examples/editor.ts";
@@ -17,12 +18,21 @@ import * as Temperature from "../../src/examples/xstate-examples/temperature.ts"
 it.effect("temperature keeps typed text and converts the opposite field", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Temperature.machine, { initial: Temperature.initial });
-    yield* actor.send.CELSIUS({ value: "0" });
-    assert.deepInclude(yield* actor.getState(), { _tag: "reading", tempF: 32 });
-    yield* actor.send.FAHRENHEIT({ value: "212" });
-    assert.deepInclude(yield* actor.getState(), { _tag: "reading", tempC: 100 });
-    yield* actor.send.CELSIUS({ value: "" });
-    assert.deepInclude(yield* actor.getState(), { _tag: "reading", tempF: "" });
+    assert.deepNestedInclude(yield* actor.send.CELSIUS({ value: "0" }), {
+      _tag: "Accepted",
+      "state._tag": "reading",
+      "state.tempF": 32,
+    });
+    assert.deepNestedInclude(yield* actor.send.FAHRENHEIT({ value: "212" }), {
+      _tag: "Accepted",
+      "state._tag": "reading",
+      "state.tempC": 100,
+    });
+    assert.deepNestedInclude(yield* actor.send.CELSIUS({ value: "" }), {
+      _tag: "Accepted",
+      "state._tag": "reading",
+      "state.tempF": "",
+    });
   }),
 );
 
@@ -32,29 +42,46 @@ it.effect("rounded-temperature rounds conversions and ignores invalid input", ()
       initial: RoundedTemperature.initial,
     });
     yield* actor.send.changeC({ value: "21" });
-    yield* actor.send.changeF({ value: "oops" });
-    assert.deepInclude(yield* actor.getState(), { _tag: "reading", celsius: 21, fahrenheit: 70 });
-    yield* actor.send.changeF({ value: "32" });
-    assert.deepInclude(yield* actor.getState(), { _tag: "reading", celsius: 0 });
+    assert.deepNestedInclude(yield* actor.send.changeF({ value: "oops" }), {
+      _tag: "Accepted",
+      "state._tag": "reading",
+      "state.celsius": 21,
+      "state.fahrenheit": 70,
+    });
+    assert.deepNestedInclude(yield* actor.send.changeF({ value: "32" }), {
+      _tag: "Accepted",
+      "state._tag": "reading",
+      "state.celsius": 0,
+    });
   }),
 );
 
 it.effect("form validates both steps and preserves input on back", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Form.machine, { initial: Form.initial });
-    yield* actor.send.NEXT();
-    assert.deepInclude(yield* actor.getState(), { _tag: "name", error: "name is required" });
+    assert.deepNestedInclude(yield* actor.send.NEXT(), {
+      _tag: "Accepted",
+      "state._tag": "name",
+      "state.error": "name is required",
+    });
     yield* actor.send.FILL({ value: "Alex" });
     yield* actor.send.NEXT();
     yield* actor.send.FILL({ value: "bad" });
-    yield* actor.send.NEXT();
-    assert.deepInclude(yield* actor.getState(), { _tag: "email", error: "email is invalid" });
+    assert.deepNestedInclude(yield* actor.send.NEXT(), {
+      _tag: "Accepted",
+      "state._tag": "email",
+      "state.error": "email is invalid",
+    });
     yield* actor.send.FILL({ value: "a@b" });
     yield* actor.send.NEXT();
     yield* actor.send.BACK();
     yield* actor.send.NEXT();
-    yield* actor.send.NEXT();
-    assert.deepInclude(yield* actor.getState(), { _tag: "done", name: "Alex", email: "a@b" });
+    assert.deepNestedInclude(yield* actor.send.NEXT(), {
+      _tag: "Accepted",
+      "state._tag": "done",
+      "state.name": "Alex",
+      "state.email": "a@b",
+    });
   }),
 );
 
@@ -64,11 +91,11 @@ it.effect("crud edits and deletes only the selected entry", () =>
     yield* actor.send.select({ id: "entry-1" });
     yield* actor.send.name({ value: "Anne" });
     yield* actor.send.update();
-    yield* actor.send.delete();
-    assert.deepInclude(yield* actor.getState(), {
-      _tag: "directory",
-      selectedId: null,
-      entries: [
+    assert.deepNestedInclude(yield* actor.send.delete(), {
+      _tag: "Accepted",
+      "state._tag": "directory",
+      "state.selectedId": null,
+      "state.entries": [
         { id: "entry-0", name: "Hans", surname: "Emil" },
         { id: "entry-2", name: "Roman", surname: "Tisch" },
       ],
@@ -83,13 +110,19 @@ it.effect("editor coalesces a typing burst and restores it with redo", () =>
     yield* TestClock.adjust(500);
     yield* actor.send.type({ value: "ab" });
     yield* TestClock.adjust(500);
-    assert.deepInclude(yield* actor.getState(), { _tag: "editing" });
+    assert.deepInclude(yield* actor.state, { _tag: "editing" });
     yield* TestClock.adjust(200);
     yield* actor.send.type({ value: "abc" });
-    yield* actor.send.undo();
-    assert.deepInclude(yield* actor.getState(), { _tag: "idle", present: "ab" });
-    yield* actor.send.redo();
-    assert.deepInclude(yield* actor.getState(), { _tag: "idle", present: "abc" });
+    assert.deepNestedInclude(yield* actor.send.undo(), {
+      _tag: "Accepted",
+      "state._tag": "idle",
+      "state.present": "ab",
+    });
+    assert.deepNestedInclude(yield* actor.send.redo(), {
+      _tag: "Accepted",
+      "state._tag": "idle",
+      "state.present": "abc",
+    });
   }),
 );
 
@@ -101,15 +134,17 @@ it.effect("feedback ignores incomplete submissions and retries after failure", (
         submit: () => (++calls === 1 ? Effect.fail("offline") : Effect.succeed("ok")),
       }),
     );
-    yield* actor.send.submit();
-    assert.deepInclude(yield* actor.getState(), { _tag: "editing" });
+    assert.deepNestedInclude(yield* actor.send.submit(), {
+      _tag: "Accepted",
+      "state._tag": "editing",
+    });
     yield* actor.send.rate({ rating: 4 });
     yield* actor.send.comment({ comment: "useful" });
     yield* actor.send.submit();
-    yield* actor.waitFor(Feedback.Failed);
+    yield* actor.states.pipe(Core.waitFor(Feedback.Failed));
     yield* TestClock.adjust(3000);
-    yield* actor.waitFor(Feedback.Submitted);
-    assert.deepInclude(yield* actor.getState(), { _tag: "submitted", id: "ok" });
+    yield* actor.states.pipe(Core.waitFor(Feedback.Submitted));
+    assert.deepInclude(yield* actor.state, { _tag: "submitted", id: "ok" });
   }),
 );
 
@@ -120,8 +155,8 @@ it.effect("migration submits complete feedback once", () =>
     yield* actor.send.comment({ comment: "nice" });
     yield* actor.send.submit();
     yield* TestClock.adjust(50);
-    yield* actor.waitFor(Migration.Submitted);
-    assert.deepInclude(yield* actor.getState(), { _tag: "submitted", id: "fb-5" });
+    yield* actor.states.pipe(Core.waitFor(Migration.Submitted));
+    assert.deepInclude(yield* actor.state, { _tag: "submitted", id: "fb-5" });
   }),
 );
 
@@ -136,33 +171,40 @@ it.effect("authentication expires on failed refresh and lets the user retry", ()
       }),
     );
     yield* actor.send.submit({ email: "a@example.com", password: "demo" });
-    yield* actor.waitFor(Authentication.Idle);
+    yield* actor.states.pipe(Core.waitFor(Authentication.Idle));
     yield* TestClock.adjust(4000);
-    yield* actor.waitFor(Authentication.SessionExpired);
-    yield* actor.send.retry();
-    assert.deepInclude(yield* actor.getState(), { _tag: "loggedOut", error: "expired" });
+    yield* actor.states.pipe(Core.waitFor(Authentication.SessionExpired));
+    assert.deepNestedInclude(yield* actor.send.retry(), {
+      _tag: "Accepted",
+      "state._tag": "loggedOut",
+      "state.error": "expired",
+    });
   }),
 );
 
 it.effect("signup validates each step and retries a failed signup", () =>
   Effect.gen(function* () {
     const actor = yield* Adapter.createActor(Signup.machine, { initial: Signup.initial });
-    yield* actor.send.next();
-    assert.deepInclude(yield* actor.getState(), { _tag: "account" });
+    assert.deepNestedInclude(yield* actor.send.next(), {
+      _tag: "Accepted",
+      "state._tag": "account",
+    });
     yield* actor.send.setEmail({ value: "user@example.com" });
     yield* actor.send.setPassword({ value: "example!" });
-    yield* actor.send.next();
-    assert.deepInclude(yield* actor.getState(), { _tag: "profile" });
+    assert.deepNestedInclude(yield* actor.send.next(), {
+      _tag: "Accepted",
+      "state._tag": "profile",
+    });
     yield* actor.send.setName({ value: "Ada" });
     yield* actor.send.setRole({ value: "developer" });
     yield* actor.send.next();
     yield* actor.send.submit();
     yield* TestClock.adjust(900);
-    yield* actor.waitFor(Signup.SubmitFailed);
+    yield* actor.states.pipe(Core.waitFor(Signup.SubmitFailed));
     yield* actor.send.retry();
     yield* TestClock.adjust(900);
-    yield* actor.waitFor(Signup.Done);
-    assert.deepInclude(yield* actor.getState(), { _tag: "done", attempts: 2, error: null });
+    yield* actor.states.pipe(Core.waitFor(Signup.Done));
+    assert.deepInclude(yield* actor.state, { _tag: "done", attempts: 2, error: null });
   }),
 );
 
@@ -175,9 +217,12 @@ it.effect("search cancels a stale query and wraps selection", () =>
     yield* actor.send.QUERY_CHANGED({ query: "actor" });
     yield* TestClock.adjust(300);
     yield* TestClock.adjust(600);
-    yield* actor.waitFor(Search.Results);
+    yield* actor.states.pipe(Core.waitFor(Search.Results));
     yield* actor.send.HIGHLIGHT_PREV();
-    yield* actor.send.CHOOSE();
-    assert.deepInclude(yield* actor.getState(), { _tag: "chosen", selected: "invoked actor" });
+    assert.deepNestedInclude(yield* actor.send.CHOOSE(), {
+      _tag: "Accepted",
+      "state._tag": "chosen",
+      "state.selected": "invoked actor",
+    });
   }),
 );

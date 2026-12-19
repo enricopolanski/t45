@@ -81,7 +81,7 @@ export const machine = chart.implement({
               const actor = yield* Adapter.createActor(provision, {
                 initial: new StartOrder({ order }),
               });
-              const outcome = yield* actor.waitFor(Provisioned, Failed);
+              const outcome = yield* actor.states.pipe(Core.waitFor(Provisioned, Failed));
               const status =
                 outcome._tag === "failed" ? "failed: " + outcome.problem : "provisioned";
               yield* emit.itemSettled({ result: { id: order.id, status } });

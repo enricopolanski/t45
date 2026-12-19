@@ -65,7 +65,10 @@ function startPublishing(generatePdf: Core.Code<typeof GeneratePdf.definition, n
     const document = DocumentActor.implement({ reducers, programs: { GeneratePdf: generatePdf } });
     const actor = yield* Adapter.createActor(document);
     yield* actor.send.APPROVE();
-    return { actor, outcome: actor.waitFor(Published, Rejected, Failed, Cancelled) };
+    return {
+      actor,
+      outcome: actor.states.pipe(Core.waitFor(Published, Rejected, Failed, Cancelled)),
+    };
   });
 }
 
