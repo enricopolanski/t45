@@ -1,0 +1,343 @@
+import { assert, it } from "@effect/vitest";
+import * as Core from "@t45/execution-engine/core";
+import { onboarding } from "@t45/execution-engine/examples/onboarding";
+import { approval } from "@t45/execution-engine/examples/pure-reducers";
+import { trafficLight } from "@t45/execution-engine/examples/traffic-light";
+import * as ParallelChecks from "@t45/execution-engine/examples/xstate-examples/parallel-checks";
+import * as TrafficLight from "@t45/execution-engine/examples/xstate-examples/traffic-light";
+import { toMermaid } from "@t45/execution-engine/visualizer/sketch";
+import * as NodeModule from "node:module";
+import * as Schema from "effect/Schema";
+
+import { publication } from "../src/examples/publication.ts";
+import { type Blueprint, findState } from "../src/model/blueprint.ts";
+import { compileBlueprint } from "../src/model/compileBlueprint.ts";
+import {
+  addProgram,
+  addState,
+  connect,
+  findTrigger,
+  makeBlueprint,
+  makeBranch,
+  removeState,
+  setProgramOf,
+  updateMessage,
+  updateProgram,
+  updateState,
+  updateTransition,
+} from "../src/model/editBlueprint.ts";
+import { findProblems } from "../src/model/findProblems.ts";
+import { readBlueprint } from "../src/model/readBlueprint.ts";
+import { writeSource } from "../src/model/writeSource.ts";
+
+it.each([
+  { chart: approval },
+  { chart: trafficLight },
+  { chart: onboarding },
+  { chart: publication },
+])("a chart read from code compiles back to the same graph", ({ chart }) => {
+  const blueprint = readBlueprint(chart.definition);
+  assert.deepEqual(findProblems(blueprint), []);
+  const compiled = compileBlueprint(blueprint);
+  assert.equal(toMermaid(compiled), toMermaid(chart));
+  assert.deepEqual(readBlueprint(compiled.definition), blueprint);
+});
+
+it.each([{ chart: ParallelChecks.machine }, { chart: TrafficLight.machine }])(
+  "parallel states, and transitions that wait for several of them, survive a copy",
+  ({ chart }) => {
+    const blueprint = readBlueprint(chart.definition);
+    assert.deepEqual(readBlueprint(compileBlueprint(blueprint).definition), blueprint);
+  },
+);
+
+it("renaming a state, a message or a program keeps everything that uses it", () => {
+  const blueprint = readBlueprint(approval.definition);
+  const deployed = updateState(blueprint, "Deployed", { name: "Live" });
+  const renamed = updateProgram(updateMessage(deployed, "RETRY", { name: "AGAIN" }), "Deploy", {
+    name: "Ship",
+  });
+  assert.deepEqual(findProblems(renamed), []);
+  assert.equal(
+    toMermaid(compileBlueprint(renamed)),
+    toMermaid(approval)
+      .replaceAll("RETRY", "AGAIN")
+      .replaceAll("Deployed", "Live")
+      .replaceAll(/\bDeploy\b/g, "Ship"),
+  );
+});
+
+/** The first step sends a message to Working, whose program leads to the end when it ends, or back. */
+function makeWorkingDraft() {
+  const draft = makeBlueprint("Job");
+  const [idle, done] = draft.states.map(({ id }) => id) as [string, string];
+  const { blueprint, id: working } = addState(draft, null);
+  const added = addProgram(connect(blueprint, idle, undefined, working).blueprint);
+  const started = setProgramOf(added.blueprint, working, added.name);
+  const ended = findTrigger(started, working, "Program.Ended");
+  const stopped = findTrigger(started, working, "Program.Stopped");
+  const ending = connect(started, working, ended, done).blueprint;
+  return {
+    idle,
+    done,
+    working,
+    blueprint: connect(ending, working, stopped, idle).blueprint,
+  };
+}
+
+/** The states a message leads to, each with the program the engine starts there. */
+const readTargets = (blueprint: Blueprint, message: string) =>
+  compileBlueprint(blueprint).definition.transitions.flatMap(({ tag, to, triggers }) =>
+    tag === message ? [`${to.definition.id} ${triggers?.definition.id ?? "-"}`] : [],
+  );
+
+it("a wire starts the program of the state it leads to, unless it comes from that state", () => {
+  const { idle, done, working, blueprint } = makeWorkingDraft();
+  const looped = connect(blueprint, working, undefined, working).blueprint;
+  assert.deepEqual(readTargets(looped, "SOMETHING_HAPPENS3"), ["NewStep -"]);
+
+  const next = blueprint.transitions.find(
+    ({ from, on }) => from === idle && on.type === "message" && on.message === "SOMETHING_HAPPENS2",
+  )!;
+  const branched = updateTransition(blueprint, next.id, {
+    branches: [
+      {
+        ...makeBranch(blueprint, idle, done),
+        path: [{ question: "Is there nothing to do?", answer: "yes" }],
+      },
+      { ...next.branches[0]!, path: [{ question: "Is there nothing to do?", answer: "no" }] },
+    ],
+  });
+  assert.deepEqual(findProblems(branched), []);
+  assert.deepEqual(readTargets(branched, "SOMETHING_HAPPENS2"), ["Finished -", "NewStep Program"]);
+
+  const finish = findTrigger(blueprint, idle, "SOMETHING_HAPPENS");
+  const retargeted = connect(blueprint, idle, finish, working).blueprint;
+  assert.deepEqual(readTargets(retargeted, "SOMETHING_HAPPENS"), ["NewStep Program"]);
+});
+
+it("the first state inside another one takes over its wires", () => {
+  const { working, blueprint } = makeWorkingDraft();
+  const nested = addState(blueprint, working).blueprint;
+  assert.deepEqual(findProblems(nested), []);
+  assert.deepEqual(readTargets(nested, "SOMETHING_HAPPENS2"), ["NewStep2 Program"]);
+  assert.isFalse(nested.transitions.some(({ from }) => from === working));
+});
+
+it("a message that gets another one's name becomes that message", () => {
+  const { blueprint } = makeWorkingDraft();
+  const { blueprint: wired } = connect(
+    blueprint,
+    blueprint.states[2]!.id,
+    undefined,
+    blueprint.states[1]!.id,
+  );
+  const merged = updateMessage(wired, "SOMETHING_HAPPENS3", { name: "SOMETHING_HAPPENS" });
+  assert.deepEqual(findProblems(merged), []);
+  assert.deepEqual(readTargets(merged, "SOMETHING_HAPPENS"), ["Finished -", "Finished -"]);
+});
+
+class Idle extends Core.State<Idle>()("Idle", {}) {}
+class LeftRunning extends Core.State<LeftRunning>()("LeftRunning", {}) {}
+class LeftDone extends Core.State<LeftDone>()("LeftDone", {}) {}
+class Left extends Core.State<Left>()(
+  "Left",
+  {},
+  { states: [LeftRunning, LeftDone], initial: LeftRunning },
+) {}
+class RightRunning extends Core.State<RightRunning>()("RightRunning", {}) {}
+class RightDone extends Core.State<RightDone>()("RightDone", {}) {}
+class Right extends Core.State<Right>()(
+  "Right",
+  {},
+  { states: [RightRunning, RightDone], initial: RightRunning },
+) {}
+class Both extends Core.State<Both>()("Both", {}, { parallel: [Left, Right] }) {}
+class Root extends Core.State<Root>()("Root", {}, { states: [Idle, Both], initial: Idle }) {}
+class Race extends Core.Program<Race>()("Race", {}) {}
+
+it("a chart whose regions are its outermost states can be edited", () => {
+  const GO = Core.MessageGroup.make(Core.Message.make("GO"), Core.Message.make("RESET"));
+  const { definition } = Core.Actor()("Player", { incoming: GO }).statechart({
+    state: Both,
+    transitions: [
+      Core.transition({ from: LeftRunning, tag: "GO", to: LeftDone }),
+      Core.transition({ from: RightRunning, tag: "GO", to: RightDone }),
+      Core.transition({ from: Both, tag: "RESET", to: Both }),
+    ],
+  });
+  const blueprint = readBlueprint(definition);
+  assert.deepEqual(findProblems(blueprint), []);
+  assert.isTrue(findState(blueprint, "Both").isParallel);
+  assert.deepEqual(readTargets(blueprint, "RESET"), ["Both -"]);
+});
+
+it("a parallel state keeps its wires for programs that run inside it", () => {
+  const { definition } = Core.Actor()("Racer", {
+    incoming: Core.MessageGroup.make(Core.Message.make("GO")),
+  }).statechart({
+    state: Root,
+    transitions: [
+      Core.transition({ from: Idle, tag: "GO", to: Both }),
+      Core.transition({ from: LeftDone, tag: "GO", to: LeftRunning, triggers: Race }),
+      Core.transition({ from: RightDone, tag: "GO", to: RightRunning, triggers: Race }),
+      Core.transition({ from: Both, when: Race.Stopped, to: Idle }),
+    ],
+  });
+  const renamed = updateState(readBlueprint(definition), "Idle", { name: "Waiting" });
+  assert.deepEqual(findProblems(renamed), []);
+  assert.deepEqual(readTargets(renamed, "Race.Stopped"), ["Waiting -"]);
+});
+
+it("states that no longer run at once are entered through the first of them", () => {
+  const { blueprint, idle, working } = makeWorkingDraft();
+  const inside = addState(addState(blueprint, working).blueprint, working).blueprint;
+  const together = updateState(inside, working, { isParallel: true });
+  const finish = findTrigger(together, idle, "SOMETHING_HAPPENS");
+  const entered = connect(together, idle, finish, working).blueprint;
+  assert.deepEqual(
+    readTargets(updateState(entered, working, { isParallel: false }), "SOMETHING_HAPPENS"),
+    ["NewStep2 -"],
+  );
+});
+
+it("a transition that waits for several states waits for those that are left", () => {
+  const blueprint = readBlueprint(ParallelChecks.machine.definition);
+  const join = blueprint.transitions.find(({ all }) => all);
+  const [gone, ...left] = join!.all!;
+  const region = findState(blueprint, gone!).parent!;
+  const remaining = removeState(blueprint, region).transitions.find(({ id }) => id === join!.id);
+  assert.deepEqual(remaining?.all, left);
+});
+
+it("a region can't start in a state that needs data", () => {
+  const { blueprint, working } = makeWorkingDraft();
+  const { blueprint: one, id: first } = addState(blueprint, working);
+  const both = updateState(addState(one, working).blueprint, working, { isParallel: true });
+  const typed = updateState(both, first, { fields: [{ name: "page", type: "number" }] });
+  assert.deepInclude(findProblems(typed), {
+    message: "NewStep2 starts together with the others, so it can't have fields.",
+    state: first,
+  });
+});
+
+it("a field isn't filled from one with the same name but another type", () => {
+  const draft = makeBlueprint("Job");
+  const done = draft.states[1]!.id;
+  const counted = updateState(
+    updateMessage(draft, "SOMETHING_HAPPENS", { payload: [{ name: "pages", type: "string" }] }),
+    done,
+    { fields: [{ name: "pages", type: "number" }] },
+  );
+  const { reduce, definition } = compileBlueprint(counted);
+  const { next } = reduce(definition.initial.make({}), "SOMETHING_HAPPENS", { pages: "two" })!;
+  assert.deepInclude(next as object, { pages: 0 });
+});
+
+it("a name that's a word of the language isn't a name for a state", () => {
+  const draft = makeBlueprint("Job");
+  const named = updateState(draft, draft.states[0]!.id, { name: "new" });
+  assert.deepEqual(findProblems(named), [{ message: `"new" isn't a valid name in code.` }]);
+});
+
+/** Runs the code of a chart, as if a developer had pasted it into a file. */
+function load(source: string) {
+  const body = NodeModule.stripTypeScriptTypes(source)
+    .replaceAll(/^import .*$/gm, "")
+    .replace("export const machine =", "return");
+  return new Function("Core", "Schema", body)(Core, Schema) as Core.Statechart;
+}
+
+it("the code written for a chart does what the chart does", () => {
+  assert.equal(
+    toMermaid(load(writeSource(readBlueprint(publication.definition)))),
+    toMermaid(publication),
+  );
+
+  // SAVE leaves one region, and also both of them together.
+  const { definition } = Core.Actor()("Saver", {
+    incoming: Core.MessageGroup.make(Core.Message.make("GO"), Core.Message.make("SAVE")),
+  }).statechart({
+    state: Root,
+    transitions: [
+      Core.transition({ from: Idle, tag: "GO", to: Both }),
+      Core.transition({ from: LeftRunning, tag: "SAVE", to: LeftDone }),
+      Core.transition({ from: RightRunning, tag: "SAVE", to: RightDone }),
+      Core.transition({ from: [LeftDone, RightDone], tag: "SAVE", to: Idle }),
+    ],
+  });
+  const blueprint = readBlueprint(definition);
+  for (const { definition, reduce } of [
+    compileBlueprint(blueprint),
+    load(writeSource(blueprint)),
+  ]) {
+    let state: unknown = definition.initial.make({});
+    const names = ["GO", "SAVE", "SAVE"].map((tag) => {
+      state = reduce(state, tag, undefined)?.next;
+      return [...Core.activeStates(state)].map(({ state }) => state.definition.id).join(" ");
+    });
+    assert.deepEqual(names, ["Both LeftRunning RightRunning", "Both LeftDone RightDone", "Idle"]);
+  }
+});
+
+class Waiting extends Core.State<Waiting>()("Waiting", {}) {}
+class Okay extends Core.State<Okay>()("Okay", {}) {}
+class Nah extends Core.State<Nah>()("Nah", {}) {}
+class Wrong extends Core.State<Wrong>()("Wrong", {}) {}
+class Checking extends Core.State<Checking>()(
+  "Checking",
+  {},
+  { states: [Waiting, Okay, Nah, Wrong], initial: Waiting },
+) {}
+class Paying extends Core.Program<Paying>()("Paying", {}) {}
+
+it("the questions and answers of a decision survive a copy and the code written for it", () => {
+  const { definition } = Core.Actor()("Check", {
+    incoming: Core.MessageGroup.make(Core.Message.make("CHECK", { payload: Schema.Number })),
+  }).statechart({
+    state: Checking,
+    transitions: [
+      Core.transition({
+        from: Waiting,
+        tag: "CHECK",
+        to: [Okay, Nah],
+        description: {
+          Okay: { "Is it bigger than 10?": "yes", "Is it odd?": "yes" },
+          Nah: { "Is it bigger than 10?": "yes", "Is it odd?": "no" },
+        },
+      }),
+      // Both reasons lead to a state whose program the transition starts.
+      Core.transition({
+        from: Waiting,
+        tag: "CHECK",
+        to: Wrong,
+        description: {
+          Wrong: [{ "Is it bigger than 10?": "no" }, { "Is it bigger than 10?": "not a number" }],
+        },
+        triggers: Paying,
+      }),
+      Core.transition({ from: Wrong, when: Paying.Stopped, to: Waiting }),
+    ],
+  });
+  const blueprint = readBlueprint(definition);
+  assert.deepEqual(findProblems(blueprint), []);
+  assert.deepEqual(
+    blueprint.transitions[0]!.branches.map(({ path }) => path),
+    [
+      [
+        { question: "Is it bigger than 10?", answer: "yes" },
+        { question: "Is it odd?", answer: "yes" },
+      ],
+      [
+        { question: "Is it bigger than 10?", answer: "yes" },
+        { question: "Is it odd?", answer: "no" },
+      ],
+      [{ question: "Is it bigger than 10?", answer: "no" }],
+      [{ question: "Is it bigger than 10?", answer: "not a number" }],
+    ],
+  );
+  const graph = toMermaid({ definition });
+  for (const chart of [compileBlueprint(blueprint), load(writeSource(blueprint))])
+    assert.equal(toMermaid(chart), graph);
+  assert.deepEqual(readBlueprint(compileBlueprint(blueprint).definition), blueprint);
+});
