@@ -41,6 +41,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { makeAccess as makeProjectAccess } from "../workflows/ProjectAssistant.ts";
 import { ProjectRepository } from "../workflows/ProjectRepository.ts";
 import * as AgentRepository from "../agents/AgentRepository.ts";
+import { ChartAutomationRepository } from "../automations/ChartAutomationRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import * as AttachmentRepository from "../attachments/AttachmentRepository.ts";
@@ -166,6 +167,18 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
           selected.some((capability) => capability.requiredContext?.includes("projectId")),
         ),
       );
+  /** Whether `member` can chat with the agent, and it has tools for the statechart they chat on. */
+  const editsCharts =
+    (member: Member) =>
+    (agent: Pick<Agent, "id" | "status" | "isConversational" | "creatorUserId" | "isPublished">) =>
+      canChatWithMembers(agent) && canUse(agent, member.userId)
+        ? Effect.map(capabilities.listRequiredContextsForAgents([agent.id]), (contexts) =>
+            (contexts.get(agent.id) ?? []).some((required) =>
+              required.includes("chartAutomationId"),
+            ),
+          )
+        : Effect.succeed(false);
+  const chartAutomations = yield* ChartAutomationRepository;
   const projects = yield* ProjectRepository;
   const projectAccess = yield* makeProjectAccess;
   const attachments = yield* AttachmentRepository.AttachmentRepository;
@@ -501,13 +514,17 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
             selected,
           };
         });
-        // An agent whose every tool works a step is chatted with on its steps only.
+        // An agent whose every tool works a step, or edits a statechart, is chatted with there only.
         const plain = scoped
           .filter(
             (entry) =>
               !entry.requiresProject &&
               (entry.selected.length === 0 ||
-                !entry.selected.every((requiredContext) => requiredContext.includes("stepId"))),
+                !entry.selected.every(
+                  (requiredContext) =>
+                    requiredContext.includes("stepId") ||
+                    requiredContext.includes("chartAutomationId"),
+                )),
           )
           .map(({ agent }) => ({
             agentId: agent.id,
@@ -650,7 +667,7 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
         [
           projectAccess.stepViewerAccess(member.userId, input.stepId),
           agents.listSummaries,
-          origins.listOnStep(member.userId, input.stepId),
+          origins.listHeldOn(member.userId, input),
         ],
         { concurrency: "unbounded" },
       );
@@ -660,6 +677,25 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
           canChatWithMembers(agent) &&
           canUse(agent, member.userId) &&
           viewerAccess.canActiveAgentSee(agent.id),
+      );
+      return {
+        assistants: assistants.map((agent) => ({ agentId: agent.id, name: agent.name })),
+        chats,
+      };
+    }),
+
+    getChartAutomationChat: Effect.fnUntraced(function* (
+      { chartAutomationId }: Payload<"chats.getChartAutomationChat">,
+      member: Member,
+    ) {
+      if (member.role !== "admin" || (yield* chartAutomations.get(chartAutomationId)) === null)
+        return yield* notFound();
+      const [assistants, chats] = yield* Effect.all(
+        [
+          Effect.flatMap(agents.listSummaries, (all) => Effect.filter(all, editsCharts(member))),
+          origins.listHeldOn(member.userId, { chartAutomationId }),
+        ],
+        { concurrency: "unbounded" },
       );
       return {
         assistants: assistants.map((agent) => ({ agentId: agent.id, name: agent.name })),
@@ -678,7 +714,10 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
           (input.projectId !== undefined &&
             (origin.kind !== "conversation" || origin.projectId !== input.projectId)) ||
           (input.step !== undefined &&
-            (origin.kind !== "conversation" || origin.stepId !== input.step.stepId))
+            (origin.kind !== "conversation" || origin.stepId !== input.step.stepId)) ||
+          (input.chartAutomationId !== undefined &&
+            (origin.kind !== "conversation" ||
+              origin.chartAutomationId !== input.chartAutomationId))
         )
           return yield* refuse("id_taken");
       }
@@ -699,6 +738,17 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
           !(yield* projectAccess.seesStep(input.agentId, input.step.ticketId, input.step.stepId)))
       )
         return yield* refuse("agent_unavailable");
+      if (origin === null && input.chartAutomationId !== undefined) {
+        const agent = input.agentId === undefined ? null : yield* agents.get(input.agentId);
+        if (
+          agent === null ||
+          input.step !== undefined ||
+          member.role !== "admin" ||
+          (yield* chartAutomations.get(input.chartAutomationId)) === null ||
+          !(yield* editsCharts(member)(agent))
+        )
+          return yield* refuse("agent_unavailable");
+      }
       const payload = {
         text: input.text,
         attachments: input.attachments,
@@ -718,6 +768,7 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
                   ownerUserId: member.userId,
                   projectId: stepProjectId ?? input.projectId ?? null,
                   stepId: stepProjectId === null ? null : (input.step?.stepId ?? null),
+                  chartAutomationId: input.chartAutomationId ?? null,
                 },
               },
             }

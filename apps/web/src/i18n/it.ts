@@ -767,6 +767,7 @@ export const it = {
   "New automation": "Nuova automazione",
   "New chat": "Nuova chat",
   "Close chat": "Chiudi chat",
+  "Chats on this automation": "Chat su questa automazione",
   "Chats on this step": "Chat su questo passaggio",
   "No chats yet": "Ancora nessuna chat",
   "New collection": "Nuova collezione",

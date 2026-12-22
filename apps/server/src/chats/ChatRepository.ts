@@ -119,7 +119,7 @@ const makeOrigins = Effect.gen(function* () {
     sql<{ readonly origin: unknown }>`SELECT jsonb_build_object('chatId', chat_id,
       'kind', CASE WHEN owner_user_id IS NULL THEN 'automation' ELSE 'conversation' END,
       'ownerUserId', owner_user_id, 'projectId', project_id, 'stepId', step_id,
-      'trigger', trigger) AS origin
+      'chartAutomationId', chart_automation_id, 'trigger', trigger) AS origin
       FROM chat_origins WHERE ${where}`.pipe(
       Effect.flatMap((rows) => Effect.forEach(rows, (row) => decodeOrigin(row.origin))),
       Effect.orDie,
@@ -134,16 +134,21 @@ const makeOrigins = Effect.gen(function* () {
   return {
     get,
     insert: (origin: ChatOrigin) =>
-      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id, trigger)
+      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id,
+        chart_automation_id, trigger)
       VALUES (${origin.chatId}, ${origin.kind === "conversation" ? origin.ownerUserId : null},
         ${origin.kind === "conversation" ? origin.projectId : null},
         ${origin.kind === "conversation" ? origin.stepId : null},
+        ${origin.kind === "conversation" ? origin.chartAutomationId : null},
         ${origin.kind === "automation" ? encodeTrigger(origin.trigger) : null}::jsonb)`.pipe(
         Effect.asVoid,
         Effect.orDie,
       ),
-    /** The conversations `ownerUserId` holds on a ticket step, latest first. */
-    listOnStep: (ownerUserId: string, stepId: string) =>
+    /** The conversations `ownerUserId` holds on a ticket step or a statechart automation, latest first. */
+    listHeldOn: (
+      ownerUserId: string,
+      place: { readonly stepId: string } | { readonly chartAutomationId: string },
+    ) =>
       sql<{
         readonly chatId: ChatId;
         readonly agentId: string;
@@ -151,7 +156,11 @@ const makeOrigins = Effect.gen(function* () {
       }>`SELECT
           o.chat_id AS "chatId", c.agent_id AS "agentId", c.title AS "title" FROM chat_origins o
           JOIN chats c ON c.id = o.chat_id
-          WHERE o.owner_user_id = ${ownerUserId} AND o.step_id = ${stepId}
+          WHERE o.owner_user_id = ${ownerUserId} AND c.deleted_at IS NULL AND ${
+            "stepId" in place
+              ? sql`o.step_id = ${place.stepId}`
+              : sql`o.chart_automation_id = ${place.chartAutomationId}`
+          }
           ORDER BY c.created_at DESC, c.id DESC`.pipe(Effect.orDie),
     /** The ticket's steps that currently have a running automation chat. */
     runningStepIds: (ticketId: string) =>

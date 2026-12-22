@@ -53,12 +53,21 @@ export const useStore = create<Store>()(() => ({ open: null, past: [], run: null
 
 const { getState: get, setState: set } = useStore;
 
-/** Opens a chart. The blueprint an edit just made is already open, and keeps its undo. */
+const remember = (past: readonly Blueprint[], blueprint: Blueprint) => [
+  ...past.slice(-49),
+  blueprint,
+];
+
+/**
+ * Opens a chart. The blueprint an edit just made is already open. One that somebody else changed
+ * meanwhile can be undone like an edit made here.
+ */
 export function openChart(open: OpenChart) {
-  const { open: before } = get();
-  if (before?.id === open.id && before.blueprint === open.blueprint) return set({ open });
-  if (before?.id === open.id) dropRun(open.id);
-  set({ open, past: [] });
+  const { open: before, past } = get();
+  if (before?.id !== open.id) return set({ open, past: [] });
+  if (before.blueprint === open.blueprint) return set({ open });
+  dropRun(open.id);
+  set({ open, past: remember(past, before.blueprint) });
 }
 
 function changeOpen(
@@ -79,7 +88,7 @@ function changeOpen(
 export const editDraft = (change: (blueprint: Blueprint) => Blueprint) =>
   changeOpen(({ blueprint }, past) => ({
     blueprint: change(blueprint),
-    past: [...past.slice(-49), blueprint],
+    past: remember(past, blueprint),
   }));
 
 export const undo = () =>

@@ -12,6 +12,7 @@ import { writeChart } from "@t45/dynamic-renderer/model/writeSource";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 
 import { RunnerService } from "../runner/RunnerService.ts";
 import { ChartAutomationRepository } from "./ChartAutomationRepository.ts";
@@ -29,6 +30,14 @@ export const layer = ChartAutomations.middleware(Authorization).toLayer(
     return {
       "chartAutomations.list": () => automations.list,
       "chartAutomations.get": ({ id }) => get(id),
+      "chartAutomations.watch": ({ id }) =>
+        automations
+          .watch(id)
+          .pipe(
+            Stream.mapEffect((automation) =>
+              automation === null ? Effect.fail(new NotFound()) : Effect.succeed(automation),
+            ),
+          ),
       "chartAutomations.create": ({ title }) =>
         Effect.gen(function* () {
           const now = yield* DateTime.now;

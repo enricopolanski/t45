@@ -81,3 +81,54 @@ export const program = SendTheMoney.implement({
     /APPEAL: /u,
   );
 });
+
+test("a statechart's assistant sits beside the drawing, which follows what others save", async ({
+  signIn,
+}) => {
+  const page = await signIn("assistant-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Statechart assistant",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Invoices" });
+  await page.goto(`/settings/automations/statecharts/${id}`);
+  const navigation = page.getByRole("navigation", { name: "Settings" });
+  await expect(navigation).toBeVisible();
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  const chat = page.getByRole("complementary", { name: "Chat" });
+  await expect(chat.getByText("Statechart assistant")).toBeVisible();
+  await expect(navigation).toBeHidden();
+
+  // The assistant saves the way any other session does.
+  const stepNames = page.getByRole("textbox", { name: "Name of the step" });
+  await expect(stepNames.first()).toHaveValue("First step");
+  const { revision, title, blueprint, files } = await rpc<{
+    revision: number;
+    title: string;
+    blueprint: { states: ReadonlyArray<{ name: string }> };
+    files: object;
+  }>(page, "chartAutomations.get", { id });
+  const [first, ...others] = blueprint.states;
+  await rpc(page, "chartAutomations.save", {
+    id,
+    revision,
+    title,
+    files,
+    blueprint: { ...blueprint, states: [{ ...first, name: "Checking" }, ...others] },
+  });
+  await expect(stepNames.first()).toHaveValue("Checking");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(stepNames.first()).toHaveValue("First step");
+  await expect(page.getByText("All changes saved.")).toBeVisible();
+
+  // Without an API key no agent starts, but the message is kept on this statechart.
+  await stepNames.first().fill("Waiting");
+  await chat.getByRole("textbox").fill("Add a step for the approval");
+  await chat.getByRole("textbox").press("Enter");
+  // The field empties once the server has the message.
+  await expect(chat.getByRole("textbox")).toHaveText("");
+  await expect(chat.getByText("Add a step for the approval")).toBeVisible();
+  await page.reload();
+  await expect(stepNames.first()).toHaveValue("Waiting");
+  await expect(chat.getByText("Add a step for the approval")).toBeVisible();
+});

@@ -46,6 +46,7 @@ export const layer = Chats.middleware(Authorization).toLayer(
         }),
       "chats.listTargets": () => Effect.flatMap(currentMember, chats.listTargets),
       "chats.getStepChat": asMember(chats.getStepChat),
+      "chats.getChartAutomationChat": asMember(chats.getChartAutomationChat),
       "chats.watchList": () =>
         Stream.unwrap(Effect.map(currentMember, (member) => chats.subscribe(member))),
       "chats.watch": (input) =>

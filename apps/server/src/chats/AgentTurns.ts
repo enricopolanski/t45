@@ -241,6 +241,7 @@ export const make = Effect.gen(function* () {
             ? (origin.stepId ?? "")
             : "",
       projectId: origin?.kind === "conversation" ? (origin.projectId ?? "") : "",
+      chartAutomationId: origin?.kind === "conversation" ? (origin.chartAutomationId ?? "") : "",
     };
     return {
       agent: {

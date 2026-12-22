@@ -66,7 +66,7 @@ export function resolveEntry(blueprint: Blueprint, id: string): string {
  * Drops what an edit left pointing at nothing, and gives compound states a start. An actor is never
  * in a compound state itself, so a wire into one leads to its start.
  */
-function tidyReferences(blueprint: Blueprint): Blueprint {
+export function tidyReferences(blueprint: Blueprint): Blueprint {
   const ids = new Set(blueprint.states.map(({ id }) => id));
   const states = blueprint.states.map(({ initial, isParallel, ...state }): BlueprintState => {
     const children = getChildren(blueprint, state.id);
@@ -455,7 +455,7 @@ export function removeWork(blueprint: Blueprint, state: string, name: string) {
   );
 }
 
-function removeProgram(blueprint: Blueprint, name: string) {
+export function removeProgram(blueprint: Blueprint, name: string) {
   return tidyReferences({
     ...blueprint,
     programs: blueprint.programs.filter((program) => program.name !== name),

@@ -25,6 +25,13 @@ export const ChartAutomations = RpcGroup.make(
     success: ChartAutomation,
     error: NotFound,
   }),
+  /** The automation, then again after each change to it. */
+  Rpc.make("watch", {
+    payload: { id: ChartAutomationId },
+    success: ChartAutomation,
+    error: NotFound,
+    stream: true,
+  }),
   /** Starts with a small example drawing and no code. */
   Rpc.make("create", {
     payload: Struct.pick(ChartAutomation.fields, ["title"]),

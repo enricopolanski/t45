@@ -12,6 +12,7 @@ import type { Session } from "@opencode/schema/session";
 import { agents as presets } from "@t45/capabilities/agents";
 import { stepOperations } from "@t45/capabilities/steps";
 import { stepScripts } from "@t45/capabilities/step-scripts";
+import { statechartDrawing } from "@t45/capabilities/statechart-drawing";
 import { projectOperations } from "@t45/capabilities/projects";
 import { workflowDrafting } from "@t45/capabilities/workflows";
 import { webBrowser } from "@t45/capabilities/browser";
@@ -47,6 +48,7 @@ import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
 import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
 import { ChatService, type Member } from "./ChatService.ts";
+import * as ChartAutomationRepository from "../automations/ChartAutomationRepository.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
 import * as ProjectRepository from "../workflows/ProjectRepository.ts";
 
@@ -62,6 +64,7 @@ const seedPresets = Effect.gen(function* () {
   yield* (yield* CapabilityRepository.CapabilityRepository).saveAll([
     stepOperations,
     stepScripts,
+    statechartDrawing,
     projectOperations,
     workflowDrafting,
     webBrowser,
@@ -143,6 +146,7 @@ export const layerServerStart = Engine.layerResumed.pipe(
   Layer.provideMerge(WorkflowService.layer),
   Layer.provideMerge(ChatService.layer),
   Layer.provideMerge(Engine.layer),
+  Layer.provideMerge(ChartAutomationRepository.layer),
 );
 
 /** Chats over a fresh database. */
@@ -213,6 +217,7 @@ export const seedChat = (chat: {
             ownerUserId: chat.ownerUserId,
             projectId: null,
             stepId: null,
+            chartAutomationId: null,
           }
         : {
             kind: "automation",

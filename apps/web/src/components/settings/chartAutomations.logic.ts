@@ -1,4 +1,5 @@
 import {
+  type ChartAutomation,
   CHART_PATH,
   ENTRY_PATH,
   findPathProblem,
@@ -49,4 +50,31 @@ export function takeUploads(files: SourceFiles, uploads: ReadonlyArray<Upload>) 
     } else refused.push(from);
   }
   return { files: taken, added, refused };
+}
+
+export type Draft = Pick<ChartAutomation, "title" | "blueprint" | "files">;
+
+const isSame = (one: unknown, other: unknown) =>
+  one === other || JSON.stringify(one) === JSON.stringify(other);
+
+/**
+ * The draft and what is saved, once somebody else saved `latest`: the parts changed only here stay
+ * changed. Undefined when both changed the same part. A part that is the same as before keeps being
+ * the same object.
+ */
+export function takeLatest(
+  draft: Draft,
+  saved: Draft,
+  latest: ChartAutomation,
+): { readonly draft: Draft; readonly saved: ChartAutomation } | undefined {
+  const nextDraft = { ...draft };
+  const nextSaved = { ...latest };
+  for (const part of ["title", "blueprint", "files"] as const) {
+    const isTheirs = !isSame(saved[part], latest[part]);
+    if (isSame(draft[part], latest[part])) Object.assign(nextSaved, { [part]: draft[part] });
+    else if (!isTheirs) Object.assign(nextSaved, { [part]: saved[part] });
+    else if (isSame(draft[part], saved[part])) Object.assign(nextDraft, { [part]: latest[part] });
+    else return undefined;
+  }
+  return { draft: nextDraft, saved: nextSaved };
 }

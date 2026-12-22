@@ -10,6 +10,8 @@ Programmers add that code in TypeScript on the **Code** tab, or upload it. `impl
 
 Steps and messages drawn in T45 can't carry data yet, so a question's code has nothing to decide by. When the choice depends on what a program finds out, give the program a different answer for each case.
 
+**Chat** opens an assistant beside the drawing. Tell it how the process goes, or what to change, and the drawing changes as it works; **Undo** takes its last change back. It also reads your agents, automations, workflows and other statecharts, so you can refer to them, but changes only the statechart it is open on, and never its code. While the chat is open, your own changes to the drawing save by themselves.
+
 ## Running by itself
 
 Besides by hand and on steps, an automation can run by itself: every few minutes, at a time of day on the days you pick, or on each request to its webhook URL. A time of day follows the clock of the browser you saved it from, daylight saving included. A schedule doesn't start a run while its previous one still runs, and a time of day that passes while T45 is down waits for its next day.

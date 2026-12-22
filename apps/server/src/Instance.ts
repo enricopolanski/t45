@@ -66,6 +66,7 @@ const storeWithChats = (executionModel?: ExecutionModel) =>
     Layer.provideMerge(RunnerService.layer),
     // Chats read their automation's run queue.
     Layer.provideMerge(AutomationRepository.layer),
+    Layer.provideMerge(ChartAutomationRepository.layer),
     Layer.provideMerge(WorkflowRepositories),
     Layer.provideMerge(Store),
     Layer.provideMerge(OrganizationRepository.layer),
@@ -85,7 +86,6 @@ export const dependencies = (executionModel?: ExecutionModel) =>
     Layer.provideMerge(Collections),
     Layer.provideMerge(Schedules.layer),
     Layer.provideMerge(BenchmarkRepository.layer),
-    Layer.provideMerge(ChartAutomationRepository.layer),
     Layer.provideMerge(storeWithChats(executionModel)),
   );
 

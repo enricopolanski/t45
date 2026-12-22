@@ -3,6 +3,7 @@ import { Authorization } from "@t45/contracts/auth/Authorization";
 import { Agents } from "@t45/contracts/resources/Agents";
 import { Automations } from "@t45/contracts/resources/Automations";
 import { Benchmarks } from "@t45/contracts/resources/Benchmarks";
+import { ChartAutomations } from "@t45/contracts/resources/ChartAutomations";
 import { ReportProgress, ReturnRunResult, WriteRunReport } from "@t45/contracts/resources/Chats";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import { Workflows } from "@t45/contracts/resources/Workflows";
@@ -63,6 +64,12 @@ const operations = Workflows.omit("workflows.watchStep")
       "automations.archive",
       "automations.create",
       "automations.runNow",
+    ),
+    ChartAutomations.omit(
+      "chartAutomations.watch",
+      "chartAutomations.archive",
+      "chartAutomations.create",
+      "chartAutomations.check",
     ),
   )
   .middleware(Authorization);

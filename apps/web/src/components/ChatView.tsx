@@ -19,7 +19,7 @@ import { useNewChat } from "../hooks/useNewChat";
 import { stripInlineContextReferences } from "../lib/composerContextReferences";
 import { describeFailure, isNotFound } from "../lib/failures";
 import { forgetChatDrafts } from "../questionDrafts";
-import { api, reachableAtom } from "../rpc/api";
+import { api, type ApiInput, reachableAtom } from "../rpc/api";
 import { chatTargets } from "../state/agents";
 import { chatSessionKey, chats } from "../state/chats";
 import { toastFailure } from "../state/query";
@@ -47,23 +47,29 @@ const NO_INPUTS: ReadonlyArray<PendingInput> = [];
 
 const EXECUTION_FAILED = "The agent's sandbox failed. Send a message to try again.";
 
+/** A ticket step or a statechart automation, whose tools the chat's agent gets. */
+export type HeldOn = Pick<ApiInput<"chats.send">, "step" | "chartAutomationId">;
+
 export default function ChatView({
   chatId,
   sessionId,
   newAgentId,
   newProjectId,
-  step,
+  heldOn,
   foldsWork,
+  prepareSend,
 }: {
   readonly chatId: ChatId;
   /** A subagent session of the chat to show, read only; null for the chat itself. */
   readonly sessionId: Session.ID | null;
   readonly newAgentId: Agent["id"] | null;
   readonly newProjectId: string | null;
-  /** The ticket step the chat is held on, shown beside it instead of on its own page. */
-  readonly step?: { readonly ticketId: string; readonly stepId: string };
+  /** What the chat is held on, shown beside it instead of on its own page. */
+  readonly heldOn?: HeldOn;
   /** Each turn's thinking and tool calls fold into one line. */
   readonly foldsWork?: boolean;
+  /** Runs before each message; false keeps the message from being sent. */
+  readonly prepareSend?: () => Promise<boolean>;
 }) {
   const t = useTranslation();
   const readOnly = sessionId !== null;
@@ -89,11 +95,11 @@ export default function ChatView({
   const missing = view.status === "failed" && isNotFound(view.error);
   const isNew = missing && newAgentId !== null;
   useEffect(() => {
-    if (!missing || newAgentId !== null || step !== undefined) return;
+    if (!missing || newAgentId !== null || heldOn !== undefined) return;
     forgetChatDrafts(chatId);
     void navigate({ to: "/chats", replace: true });
-  }, [chatId, missing, newAgentId, navigate, step]);
-  const started = ready !== null && newAgentId !== null && step === undefined;
+  }, [chatId, missing, newAgentId, navigate, heldOn]);
+  const started = ready !== null && newAgentId !== null && heldOn === undefined;
   useEffect(() => {
     if (started)
       void navigate({ to: "/chats/$chatId", params: { chatId }, search: {}, replace: true });
@@ -264,11 +270,11 @@ export default function ChatView({
   const [sendBusy, setSendBusy] = useState(false);
   const [sentIn, setSentIn] = useState<ChatId | null>(null);
   // An empty chat centers its composer; a send docks it. A long chat's first messages are on
-  // earlier pages not loaded yet, so a chat with earlier pages is never empty. A step's chat keeps
-  // it docked.
+  // earlier pages not loaded yet, so a chat with earlier pages is never empty. A chat
+  // beside what it is held on keeps it docked.
   const isEmptyChat =
     !readOnly &&
-    step === undefined &&
+    heldOn === undefined &&
     (isNew ||
       (ready !== null &&
         !ready.hasUserMessages &&
@@ -303,7 +309,8 @@ export default function ChatView({
       chatId,
       agentId: isNew ? newAgentId : null,
       projectId: isNew ? newProjectId : null,
-      step: isNew ? step : undefined,
+      heldOn: isNew ? heldOn : undefined,
+      prepare: prepareSend,
       prompt,
       attachments,
       setBusy: setSendBusy,
@@ -348,7 +355,7 @@ export default function ChatView({
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
-        {step === undefined ? (
+        {heldOn === undefined ? (
           <PageHeader className="relative">
             <ChatHeader activeChatId={chatId} activeChatTitle={title} />
           </PageHeader>

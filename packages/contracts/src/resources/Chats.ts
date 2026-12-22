@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { ChatAttachment, MESSAGE_MAX_ATTACHMENTS } from "../models/Attachment.ts";
+import { ChartAutomationId } from "../models/ChartAutomation.ts";
 import {
   Chat,
   ChatId,
@@ -118,6 +119,14 @@ export type ChatHistory = typeof ChatHistory.Type;
 
 const ChatErrors = Schema.Union([Refused, NotFound, AccessDenied]);
 
+/** The agents one chats with about something, and the conversations with them there, latest first. */
+const AssistantChats = Schema.Struct({
+  assistants: Schema.Array(Schema.Struct({ agentId: StringId, name: Schema.String })),
+  chats: Schema.Array(
+    Schema.Struct({ chatId: ChatId, agentId: StringId, title: Schema.NullOr(Schema.String) }),
+  ),
+});
+
 const StepChatRef = Schema.Struct({ ticketId: StringId, stepId: StringId });
 
 export const ChatTarget = Schema.Struct({
@@ -164,12 +173,13 @@ export const Chats = RpcGroup.make(
    */
   Rpc.make("getStepChat", {
     payload: Schema.Struct({ stepId: StringId }),
-    success: Schema.Struct({
-      assistants: Schema.Array(Schema.Struct({ agentId: StringId, name: Schema.String })),
-      chats: Schema.Array(
-        Schema.Struct({ chatId: ChatId, agentId: StringId, title: Schema.NullOr(Schema.String) }),
-      ),
-    }),
+    success: AssistantChats,
+    error: ChatErrors,
+  }),
+  /** The agents an admin edits a statechart automation's drawing with, and their conversations. */
+  Rpc.make("getChartAutomationChat", {
+    payload: Schema.Struct({ chartAutomationId: ChartAutomationId }),
+    success: AssistantChats,
     error: ChatErrors,
   }),
   /** The page of a session's messages before `before`, its newest page when `before` is absent. */
@@ -233,6 +243,8 @@ export const Chats = RpcGroup.make(
       projectId: Schema.optional(StringId),
       /** Holds a new conversation on a ticket step, whose tools its agent gets. */
       step: Schema.optional(StepChatRef),
+      /** Holds a new conversation on a statechart automation, whose drawing its agent edits. */
+      chartAutomationId: Schema.optional(ChartAutomationId),
       inputId: InputId,
       text: Schema.String.check(Schema.isMaxLength(MESSAGE_MAX_INPUT_CHARS)),
       attachments: InputPayload.fields.attachments.check(

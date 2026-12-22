@@ -65,10 +65,6 @@ export function SourceEditor({
             wrap="off"
             value={source}
             onChange={({ target }) => onChange?.(target.value)}
-            onKeyDown={(event) => {
-              // Escape leaves the settings, too far from code being written.
-              if (event.key === "Escape") event.preventDefault();
-            }}
           />
         </div>
       </div>

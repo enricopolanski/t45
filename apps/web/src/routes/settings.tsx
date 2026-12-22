@@ -15,10 +15,7 @@ function SettingsContentLayout() {
   const title =
     SETTINGS_GROUPS.flatMap((group) => group.links)
       .flatMap((link) => [link, ...(link.children ?? [])])
-      .find((section) => section.to === pathname)?.label ??
-    (pathname.startsWith("/settings/automations/statecharts/")
-      ? "Statechart automation"
-      : "Settings");
+      .find((section) => section.to === pathname)?.label ?? "Settings";
   const navigateToMainApp = useNavigateToMainApp();
   useEscapeToGoBack(navigateToMainApp);
 

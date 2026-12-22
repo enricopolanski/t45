@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@t45/contracts": "workspace:*",
+    "@t45/dynamic-renderer": "workspace:*",
     "effect": "catalog:",
     "exceljs": "4.4.0",
     "pngjs": "7.0.0"

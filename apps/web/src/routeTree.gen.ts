@@ -41,9 +41,9 @@ import { Route as SettingsAutomationsBenchmarksRouteImport } from './routes/sett
 import { Route as SettingsWorkflowsWorkflowIdIndexRouteImport } from './routes/settings_.workflows.$workflowId.index'
 import { Route as SettingsWorkflowsWorkflowIdStepsRouteImport } from './routes/settings_.workflows.$workflowId.steps'
 import { Route as SettingsCollectionsCollectionIdEditRouteImport } from './routes/settings_.collections.$collectionId_.edit'
+import { Route as SettingsAutomationsStatechartsIdRouteImport } from './routes/settings_.automations.statecharts.$id'
 import { Route as SettingsAgentsSkillsNewRouteImport } from './routes/settings_.agents.skills.new'
 import { Route as SettingsAgentsSkillsSkillIdRouteImport } from './routes/settings_.agents.skills.$skillId'
-import { Route as SettingsAutomationsStatechartsIdRouteImport } from './routes/settings.automations.statecharts.$id'
 import { Route as SettingsAutomationsRunsChatIdRouteImport } from './routes/settings.automations.runs_.$chatId'
 import { Route as MyWorkStepIdRunsChatIdRouteImport } from './routes/my-work.$stepId_.runs.$chatId'
 import { Route as CollectionsCollectionIdRecordsRecordKeyRouteImport } from './routes/collections.$collectionId_.records.$recordKey'
@@ -217,6 +217,12 @@ const SettingsCollectionsCollectionIdEditRoute =
     path: '/settings/collections/$collectionId/edit',
     getParentRoute: () => rootRouteImport,
   } as any)
+const SettingsAutomationsStatechartsIdRoute =
+  SettingsAutomationsStatechartsIdRouteImport.update({
+    id: '/settings_/automations/statecharts/$id',
+    path: '/settings/automations/statecharts/$id',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const SettingsAgentsSkillsNewRoute = SettingsAgentsSkillsNewRouteImport.update({
   id: '/settings_/agents/skills/new',
   path: '/settings/agents/skills/new',
@@ -227,12 +233,6 @@ const SettingsAgentsSkillsSkillIdRoute =
     id: '/settings_/agents/skills/$skillId',
     path: '/settings/agents/skills/$skillId',
     getParentRoute: () => rootRouteImport,
-  } as any)
-const SettingsAutomationsStatechartsIdRoute =
-  SettingsAutomationsStatechartsIdRouteImport.update({
-    id: '/automations/statecharts/$id',
-    path: '/automations/statecharts/$id',
-    getParentRoute: () => SettingsRoute,
   } as any)
 const SettingsAutomationsRunsChatIdRoute =
   SettingsAutomationsRunsChatIdRouteImport.update({
@@ -297,9 +297,9 @@ export interface FileRoutesByFullPath {
   '/collections/$collectionId/records/$recordKey': typeof CollectionsCollectionIdRecordsRecordKeyRoute
   '/my-work/$stepId/runs/$chatId': typeof MyWorkStepIdRunsChatIdRoute
   '/settings/automations/runs/$chatId': typeof SettingsAutomationsRunsChatIdRoute
-  '/settings/automations/statecharts/$id': typeof SettingsAutomationsStatechartsIdRoute
   '/settings/agents/skills/$skillId': typeof SettingsAgentsSkillsSkillIdRoute
   '/settings/agents/skills/new': typeof SettingsAgentsSkillsNewRoute
+  '/settings/automations/statecharts/$id': typeof SettingsAutomationsStatechartsIdRoute
   '/settings/collections/$collectionId/edit': typeof SettingsCollectionsCollectionIdEditRoute
   '/settings/workflows/$workflowId/steps': typeof SettingsWorkflowsWorkflowIdStepsRoute
   '/settings/workflows/$workflowId/': typeof SettingsWorkflowsWorkflowIdIndexRoute
@@ -339,9 +339,9 @@ export interface FileRoutesByTo {
   '/collections/$collectionId/records/$recordKey': typeof CollectionsCollectionIdRecordsRecordKeyRoute
   '/my-work/$stepId/runs/$chatId': typeof MyWorkStepIdRunsChatIdRoute
   '/settings/automations/runs/$chatId': typeof SettingsAutomationsRunsChatIdRoute
-  '/settings/automations/statecharts/$id': typeof SettingsAutomationsStatechartsIdRoute
   '/settings/agents/skills/$skillId': typeof SettingsAgentsSkillsSkillIdRoute
   '/settings/agents/skills/new': typeof SettingsAgentsSkillsNewRoute
+  '/settings/automations/statecharts/$id': typeof SettingsAutomationsStatechartsIdRoute
   '/settings/collections/$collectionId/edit': typeof SettingsCollectionsCollectionIdEditRoute
   '/settings/workflows/$workflowId/steps': typeof SettingsWorkflowsWorkflowIdStepsRoute
   '/settings/workflows/$workflowId': typeof SettingsWorkflowsWorkflowIdIndexRoute
@@ -382,9 +382,9 @@ export interface FileRoutesById {
   '/collections/$collectionId_/records/$recordKey': typeof CollectionsCollectionIdRecordsRecordKeyRoute
   '/my-work/$stepId_/runs/$chatId': typeof MyWorkStepIdRunsChatIdRoute
   '/settings/automations/runs_/$chatId': typeof SettingsAutomationsRunsChatIdRoute
-  '/settings/automations/statecharts/$id': typeof SettingsAutomationsStatechartsIdRoute
   '/settings_/agents/skills/$skillId': typeof SettingsAgentsSkillsSkillIdRoute
   '/settings_/agents/skills/new': typeof SettingsAgentsSkillsNewRoute
+  '/settings_/automations/statecharts/$id': typeof SettingsAutomationsStatechartsIdRoute
   '/settings_/collections/$collectionId_/edit': typeof SettingsCollectionsCollectionIdEditRoute
   '/settings_/workflows/$workflowId/steps': typeof SettingsWorkflowsWorkflowIdStepsRoute
   '/settings_/workflows/$workflowId/': typeof SettingsWorkflowsWorkflowIdIndexRoute
@@ -426,9 +426,9 @@ export interface FileRouteTypes {
     | '/collections/$collectionId/records/$recordKey'
     | '/my-work/$stepId/runs/$chatId'
     | '/settings/automations/runs/$chatId'
-    | '/settings/automations/statecharts/$id'
     | '/settings/agents/skills/$skillId'
     | '/settings/agents/skills/new'
+    | '/settings/automations/statecharts/$id'
     | '/settings/collections/$collectionId/edit'
     | '/settings/workflows/$workflowId/steps'
     | '/settings/workflows/$workflowId/'
@@ -468,9 +468,9 @@ export interface FileRouteTypes {
     | '/collections/$collectionId/records/$recordKey'
     | '/my-work/$stepId/runs/$chatId'
     | '/settings/automations/runs/$chatId'
-    | '/settings/automations/statecharts/$id'
     | '/settings/agents/skills/$skillId'
     | '/settings/agents/skills/new'
+    | '/settings/automations/statecharts/$id'
     | '/settings/collections/$collectionId/edit'
     | '/settings/workflows/$workflowId/steps'
     | '/settings/workflows/$workflowId'
@@ -510,9 +510,9 @@ export interface FileRouteTypes {
     | '/collections/$collectionId_/records/$recordKey'
     | '/my-work/$stepId_/runs/$chatId'
     | '/settings/automations/runs_/$chatId'
-    | '/settings/automations/statecharts/$id'
     | '/settings_/agents/skills/$skillId'
     | '/settings_/agents/skills/new'
+    | '/settings_/automations/statecharts/$id'
     | '/settings_/collections/$collectionId_/edit'
     | '/settings_/workflows/$workflowId/steps'
     | '/settings_/workflows/$workflowId/'
@@ -549,6 +549,7 @@ export interface RootRouteChildren {
   MyWorkStepIdRunsChatIdRoute: typeof MyWorkStepIdRunsChatIdRoute
   SettingsAgentsSkillsSkillIdRoute: typeof SettingsAgentsSkillsSkillIdRoute
   SettingsAgentsSkillsNewRoute: typeof SettingsAgentsSkillsNewRoute
+  SettingsAutomationsStatechartsIdRoute: typeof SettingsAutomationsStatechartsIdRoute
   SettingsCollectionsCollectionIdEditRoute: typeof SettingsCollectionsCollectionIdEditRoute
   SettingsWorkflowsWorkflowIdStepsRoute: typeof SettingsWorkflowsWorkflowIdStepsRoute
   SettingsWorkflowsWorkflowIdIndexRoute: typeof SettingsWorkflowsWorkflowIdIndexRoute
@@ -782,6 +783,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsCollectionsCollectionIdEditRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings_/automations/statecharts/$id': {
+      id: '/settings_/automations/statecharts/$id'
+      path: '/settings/automations/statecharts/$id'
+      fullPath: '/settings/automations/statecharts/$id'
+      preLoaderRoute: typeof SettingsAutomationsStatechartsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings_/agents/skills/new': {
       id: '/settings_/agents/skills/new'
       path: '/settings/agents/skills/new'
@@ -795,13 +803,6 @@ declare module '@tanstack/react-router' {
       fullPath: '/settings/agents/skills/$skillId'
       preLoaderRoute: typeof SettingsAgentsSkillsSkillIdRouteImport
       parentRoute: typeof rootRouteImport
-    }
-    '/settings/automations/statecharts/$id': {
-      id: '/settings/automations/statecharts/$id'
-      path: '/automations/statecharts/$id'
-      fullPath: '/settings/automations/statecharts/$id'
-      preLoaderRoute: typeof SettingsAutomationsStatechartsIdRouteImport
-      parentRoute: typeof SettingsRoute
     }
     '/settings/automations/runs_/$chatId': {
       id: '/settings/automations/runs_/$chatId'
@@ -848,7 +849,6 @@ interface SettingsRouteChildren {
   SettingsAutomationsRunsRoute: typeof SettingsAutomationsRunsRoute
   SettingsAutomationsIndexRoute: typeof SettingsAutomationsIndexRoute
   SettingsAutomationsRunsChatIdRoute: typeof SettingsAutomationsRunsChatIdRoute
-  SettingsAutomationsStatechartsIdRoute: typeof SettingsAutomationsStatechartsIdRoute
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
@@ -858,7 +858,6 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsAutomationsRunsRoute: SettingsAutomationsRunsRoute,
   SettingsAutomationsIndexRoute: SettingsAutomationsIndexRoute,
   SettingsAutomationsRunsChatIdRoute: SettingsAutomationsRunsChatIdRoute,
-  SettingsAutomationsStatechartsIdRoute: SettingsAutomationsStatechartsIdRoute,
 }
 
 const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
@@ -895,6 +894,7 @@ const rootRouteChildren: RootRouteChildren = {
   MyWorkStepIdRunsChatIdRoute: MyWorkStepIdRunsChatIdRoute,
   SettingsAgentsSkillsSkillIdRoute: SettingsAgentsSkillsSkillIdRoute,
   SettingsAgentsSkillsNewRoute: SettingsAgentsSkillsNewRoute,
+  SettingsAutomationsStatechartsIdRoute: SettingsAutomationsStatechartsIdRoute,
   SettingsCollectionsCollectionIdEditRoute:
     SettingsCollectionsCollectionIdEditRoute,
   SettingsWorkflowsWorkflowIdStepsRoute: SettingsWorkflowsWorkflowIdStepsRoute,

@@ -451,6 +451,9 @@ importers:
       '@t45/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@t45/dynamic-renderer':
+        specifier: workspace:*
+        version: link:../dynamic-renderer
       effect:
         specifier: 4.1.0
         version: 4.1.0
