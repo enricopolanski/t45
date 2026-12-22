@@ -37,12 +37,16 @@ export interface Tool {
   readonly name: string;
   readonly description: string;
   readonly inputSchema: unknown;
+  /** Hints for the MCP client, such as whether the tool only reads. */
+  readonly annotations?: { readonly readOnlyHint: boolean };
   readonly call: (args: Record<string, unknown>) => string | Promise<string>;
 }
 
 /** A capability's tools, served over stdio in a sandbox or registered in an in-process OpenCode. */
 export interface ToolProgram {
   readonly name: string;
+  /** What an MCP client tells its agent about the tools as a whole. */
+  readonly instructions?: string;
   readonly tools: ReadonlyArray<Tool>;
   /** What the agent reads when a tool fails without a refusal. */
   readonly failure: string;
