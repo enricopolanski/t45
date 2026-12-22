@@ -17,7 +17,7 @@ import {
   SparklesIcon,
   Trash2Icon,
 } from "lucide-react";
-import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
 
 import { useTranslation } from "~/i18n/locale";
 
@@ -37,11 +37,9 @@ import {
 } from "../ui/dialog";
 import { Field } from "../ui/field";
 import { Input } from "../ui/input";
-import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { addMissingFiles, isFreePath, takeUploads } from "./chartAutomations.logic";
-
-const LINE_HEIGHT = 18;
+import { SourceEditor } from "./SourceEditor";
 
 function downloadFiles(name: string, files: SourceFiles) {
   const url = URL.createObjectURL(makeZipFile(files));
@@ -347,61 +345,6 @@ function UploadButton({
         onChange={(event) => void onUpload(event)}
       />
     </>
-  );
-}
-
-/** A file as plain text. It goes to `place`, selecting its line, whenever that changes. */
-function SourceEditor({
-  path,
-  source,
-  place,
-  onChange,
-}: {
-  readonly path: string;
-  readonly source: string;
-  readonly place: Diagnostic | undefined;
-  readonly onChange: ((source: string) => void) | undefined;
-}) {
-  const field = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const textarea = field.current?.querySelector("textarea");
-    if (!textarea || place?.path !== path) return;
-    const lines = textarea.value.split("\n");
-    const start = lines.slice(0, place.line - 1).reduce((sum, { length }) => sum + length + 1, 0);
-    textarea.focus();
-    textarea.setSelectionRange(start, start + (lines[place.line - 1]?.length ?? 0));
-    textarea.scrollTop = (place.line - 1) * LINE_HEIGHT - textarea.clientHeight / 3;
-    textarea.scrollLeft = 0;
-  }, [path, place]);
-  return (
-    <div ref={field} className="flex min-h-0 flex-1">
-      <Textarea
-        aria-label={path}
-        className="flex-1"
-        readOnly={onChange === undefined}
-        spellCheck={false}
-        autoCapitalize="off"
-        autoComplete="off"
-        wrap="off"
-        // As tall as the page allows, however long the file is.
-        style={{
-          fieldSizing: "fixed",
-          height: "100%",
-          maxHeight: "none",
-          resize: "none",
-          fontFamily: "var(--font-mono)",
-          fontSize: 12,
-          lineHeight: `${LINE_HEIGHT}px`,
-          tabSize: 2,
-        }}
-        value={source}
-        onChange={({ target }) => onChange?.(target.value)}
-        onKeyDown={(event) => {
-          // Escape leaves the settings, too far from code being written.
-          if (event.key === "Escape") event.preventDefault();
-        }}
-      />
-    </div>
   );
 }
 

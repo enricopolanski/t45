@@ -39,6 +39,9 @@ test("a statechart automation's code passes only once it implements what is draw
   await expect(errors.filter({ hasText: "programs/SendTheMoney.ts" })).toHaveCount(1);
 
   const entry = page.getByRole("textbox", { name: "implementation.ts" });
+  // The code in colour lies behind the field, so it must be the same text in the same place.
+  const colored = entry.locator("xpath=preceding-sibling::pre").locator("span").first();
+  await expect(colored).toBeVisible();
   const starter = await entry.inputValue();
   await entry.fill(starter.replace("= undefined;", "= new Rejected();"));
   await page.getByLabel("Upload files").setInputFiles({
