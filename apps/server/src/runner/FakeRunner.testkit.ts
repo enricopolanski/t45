@@ -7,6 +7,7 @@ import {
   type ExecutionUpdate,
   RunnerRpcs,
 } from "@t45/contracts/resources/Runner";
+import { NotRunning } from "@t45/execution-engine/protocol";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -174,6 +175,11 @@ const make = () => {
     answer: (payload) => Effect.sync(() => void fake.answers.push(payload)),
     dismiss: () => Effect.void,
     cancel: (payload) => Effect.sync(() => void fake.cancels.push(payload)),
+    // Until the fake runs programs.
+    runProgram: () =>
+      Stream.succeed({ _tag: "Failed", error: "The fake runner can't run programs." }),
+    sendToProgram: () => Effect.fail(new NotRunning()),
+    stopProgram: () => Effect.void,
   });
 
   return { fake, handlers };

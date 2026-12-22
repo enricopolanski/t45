@@ -5,14 +5,14 @@ import * as Core from "../../core.ts";
 
 const Item = Schema.Struct({ id: Schema.String, title: Schema.String });
 const fields = { items: Schema.Array(Item), page: Schema.Number };
-export class Pages extends Core.Capability<
-  Pages,
+const Page = Schema.Struct({ items: fields.items, hasMore: Schema.Boolean });
+export class Pages extends Core.Capability<Pages>()(
+  "@t45/execution-engine/examples/xstate-examples/feed/Pages",
   {
-    load: (
-      page: number,
-    ) => Effect.Effect<{ items: readonly (typeof Item.Type)[]; hasMore: boolean }, string>;
-  }
->()("@t45/execution-engine/examples/xstate-examples/feed/Pages", { needs: [] }) {}
+    needs: [],
+    tools: { load: { input: Schema.Number, output: Page, error: Schema.String } },
+  },
+) {}
 export class Idle extends Core.State<Idle>()("idle", fields) {}
 class LoadingPage extends Core.State<LoadingPage>()("loadingPage", fields) {}
 export class ErrorPage extends Core.State<ErrorPage>()("error", {
@@ -29,9 +29,7 @@ class FeedState extends Core.State<FeedState>()(
 
 class FetchPage extends Core.Program<FetchPage>()("FetchPage", {
   input: LoadingPage,
-  outgoing: Core.MessageGroup.make(
-    Core.Message.make("LOADED", { payload: { items: fields.items, hasMore: Schema.Boolean } }),
-  ),
+  outgoing: Core.MessageGroup.make(Core.Message.make("LOADED", { payload: Page })),
 }) {}
 
 const loadPage = FetchPage.implement({

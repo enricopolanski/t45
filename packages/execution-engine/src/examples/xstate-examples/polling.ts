@@ -24,13 +24,16 @@ class PollingState extends Core.State<PollingState>()(
   { states: [Starting, Submitting, Polling, Checking, Succeeded, Failed], initial: Starting },
 ) {}
 
-export class Jobs extends Core.Capability<
-  Jobs,
+export class Jobs extends Core.Capability<Jobs>()(
+  "@t45/execution-engine/examples/xstate-examples/polling/Jobs",
   {
-    submit: (name: string) => Effect.Effect<string>;
-    status: (id: string) => Effect.Effect<Checking["status"]>;
-  }
->()("@t45/execution-engine/examples/xstate-examples/polling/Jobs", { needs: [] }) {}
+    needs: [],
+    tools: {
+      submit: { input: Schema.String, output: Schema.String, error: Schema.Never },
+      status: { input: Schema.String, output: fields.status, error: Schema.Never },
+    },
+  },
+) {}
 
 class SubmitJob extends Core.Program<SubmitJob>()("SubmitJob", {
   input: Submitting,

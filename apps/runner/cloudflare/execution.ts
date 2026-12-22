@@ -8,6 +8,7 @@ import {
 } from "@t45/contracts/resources/Runner";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
@@ -149,13 +150,27 @@ export class Execution extends DurableObject<Env> {
   #server: ServerConnection | undefined;
   /** How the execution reaches an OpenCode host, when it runs on one instead of its container. */
   #opencodeFetch: typeof globalThis.fetch | undefined;
+  #abort: AbortController | undefined;
+  /** Resolves once the last execution's sandbox is gone. */
+  #freed: Promise<void> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#container = ctx.container!;
     this.#executions = Effect.runSync(
       Effect.provideService(makeExecutions, Sandboxes, {
-        start: (request, agent, emit) => this.#start(request, agent, emit),
+        start: (request, agent, emit) =>
+          Effect.andThen(
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                const { promise, resolve } = Promise.withResolvers<void>();
+                this.#freed = promise;
+                return resolve;
+              }),
+              (resolve) => Effect.sync(resolve),
+            ),
+            this.#start(request, agent, emit),
+          ),
       }),
     );
   }
@@ -334,6 +349,8 @@ export class Execution extends DurableObject<Env> {
     // requests that go to it directly.
     const relocated = { ...request, context: { ...request.context, serverUrl: SERVER_ORIGIN } };
     const encoder = new TextEncoder();
+    const abort = new AbortController();
+    this.#abort = abort;
     const lines = this.#executions.execute(relocated).pipe(
       Stream.map((update) => encodeLine(update)),
       Stream.catch((failure) => Stream.make(encodeLine(failure))),
@@ -348,7 +365,13 @@ export class Execution extends DurableObject<Env> {
           ? this.#container.getTcpPort(OPENCODE_PORT).fetch(input, init)
           : this.#opencodeFetch(input, init)) as typeof fetch),
     );
-    return Stream.toReadableStream(lines);
+    return Stream.toReadableStreamWith(lines, Context.empty(), { signal: abort.signal });
+  }
+
+  /** Stops the execution, if it still runs, and returns once its sandbox is gone. */
+  async stop() {
+    this.#abort?.abort();
+    await this.#freed;
   }
 
   async send(payload: Payload<"send">) {

@@ -1,200 +1,32 @@
-import {
-  createEffectActor,
-  createEffectLogic,
-  sendAndAwait,
-  setupEffect,
-  snapshots,
-  waitFor,
-} from "@xstate/effect";
+// @effect-diagnostics anyUnknownInErrorContext:off - What a program fails with is its own.
+/** Runs a chart, its timers and its programs in this process, for as long as the scope lives. */
 import * as Cause from "effect/Cause";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Inspectable from "effect/Inspectable";
+import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
-import { types } from "xstate";
+import type * as Schema from "effect/Schema";
+import type * as Stream from "effect/Stream";
 
 import {
-  Accepted,
-  activeStates,
   type ActorState,
   Cancelled,
+  type Code,
   createActorHandle,
   Ended,
   Failed,
-  initialActorState,
-  isAtEnd,
-  type MessageGroup,
-  noTransition,
   type ProgramEvent,
   type Reply,
+  type SendOptions,
   type State,
   type Statechart,
-  stateConstructor,
   stopTag,
-  type TransitionEdge,
 } from "./core.ts";
-
-type Execution = {
-  readonly state: State;
-  readonly program: NonNullable<TransitionEdge["triggers"]>;
-  readonly inbox: Queue.Queue<ProgramEvent>;
-  readonly input: unknown;
-};
-
-type MachineContext = {
-  readonly current: { readonly value: unknown };
-  readonly executions: ReadonlyMap<State, Execution>;
-};
-
-type Message = ProgramEvent & {
-  readonly source?: Execution;
-  readonly receiver?: State;
-  /** The engine reports that the program behind `source` stopped. */
-  readonly hasStopped?: boolean;
-  /** A command from outside learns whether the chart took it. */
-  readonly receipt?: { isAccepted: boolean };
-};
-
-type Invocation = {
-  readonly execution: Execution;
-  readonly send: (event: Message) => void;
-};
-
-type Move = {
-  readonly from: State;
-  readonly target: string;
-  readonly reenter: boolean;
-};
-
-function invocationInput(state: State) {
-  return ({
-    context,
-    self,
-  }: {
-    context: MachineContext;
-    self: { send: (event: Message & { type: "process" }) => void };
-  }): Invocation | undefined => {
-    const execution = context.executions.get(state);
-    // A transition may also enter the same state without triggering a program.
-    if (!execution) return undefined;
-    return { execution, send: (event) => self.send({ type: "process", ...event }) };
-  };
-}
-
-type EventHandler = (
-  args: { context: MachineContext },
-  enqueue: { raise: (event: Message & { type: "process" }) => void },
-) => void;
-
-function scheduledMessages(state: State, transitions: readonly TransitionEdge[]) {
-  // A branching reducer has several edges but must run only once per deadline.
-  const deadlines = new Map<number, Set<string>>();
-  for (const { from, all, tag, after } of transitions) {
-    if (!(all ?? [from]).includes(state) || after === undefined) continue;
-    const delay = Duration.toMillis(after);
-    const tags = deadlines.get(delay) ?? new Set<string>();
-    tags.add(tag);
-    deadlines.set(delay, tags);
-  }
-  const timers: Record<number, EventHandler> = {};
-  for (const [delay, tags] of deadlines) {
-    timers[delay] = (_, enqueue) => {
-      for (const tag of tags) {
-        enqueue.raise({ type: "process", tag, payload: undefined, receiver: state });
-      }
-    };
-  }
-  return timers;
-}
-
-type StateNode = {
-  readonly id: string;
-  readonly meta: { readonly stateId: string };
-  readonly initial?: string;
-  readonly always?: (args: { context: MachineContext }) => { target: string };
-  readonly type?: "parallel";
-  readonly on?: {
-    readonly move: (args: { event: Move }) => { target: string; reenter: boolean } | undefined;
-  };
-  readonly after?: Record<number, EventHandler>;
-  readonly states?: Record<string, StateNode>;
-  readonly invoke?: { readonly src: "run"; readonly input: ReturnType<typeof invocationInput> };
-};
-
-function compileStates(root: State, transitions: readonly TransitionEdge[]) {
-  const targets = new Map<unknown, string>();
-  const destinations = new Set(transitions.filter((rule) => rule.triggers).map((rule) => rule.to));
-  let index = 0;
-
-  function targetOf(value: unknown) {
-    const target = targets.get(stateConstructor(value));
-    if (!target) throw new Error("The XState adapter received a state outside the actor's tree.");
-    return target;
-  }
-
-  function compile(state: State, parallelParent?: State): StateNode {
-    const id = `state-${index++}`;
-    const { definition } = state;
-    const meta = { stateId: definition.id };
-    const target = definition.type === "compound" ? `${id}-current` : id;
-    if (!targets.has(state)) targets.set(state, `#${target}`);
-
-    const after = scheduledMessages(state, transitions);
-    const invocation = destinations.has(state)
-      ? { invoke: { src: "run" as const, input: invocationInput(state) } }
-      : {};
-    // The source must be local to the region. A transition from the machine root
-    // would exit every sibling and restart its timers and invocations.
-    const on = {
-      move: ({ event }: { event: Move }) =>
-        event.from === state ? { target: event.target, reenter: event.reenter } : undefined,
-    };
-    if (definition.type === "atomic") return { id, meta, on, after, ...invocation };
-
-    const states: Record<string, StateNode> = {};
-    definition.states.forEach((child, index) => {
-      states[`child${index}`] = compile(child, definition.type === "parallel" ? state : undefined);
-    });
-    if (definition.type === "parallel") {
-      return {
-        id,
-        meta,
-        type: "parallel",
-        on,
-        states,
-        after,
-        ...invocation,
-      };
-    }
-    states.current = { id: target, meta, after, ...invocation };
-    if (parallelParent) {
-      // An explicit region value may override its default when entering the parallel state.
-      states.enter = {
-        id: `${id}-enter`,
-        meta,
-        always: ({ context }) => {
-          const parent = [...activeStates(context.current.value)].find(
-            ({ state }) => state === parallelParent,
-          );
-          if (!parent) throw new Error(`Missing parallel parent for "${definition.id}".`);
-          const value = (parent.value as Record<string, unknown>)[definition.id];
-          return { target: targetOf(value) };
-        },
-      };
-    }
-    return {
-      id,
-      meta,
-      on,
-      initial: parallelParent ? "enter" : "current",
-      states,
-    };
-  }
-
-  return { tree: compile(root), targetOf };
-}
+import { errorText } from "./guest.ts";
+import { makeHost } from "./host.ts";
+import { makeMemoryStorage } from "./memory.ts";
+import type { Programs, Report } from "./programs.ts";
+import { encodeJson } from "./saved.ts";
+import { checkDeclared } from "./step.ts";
 
 type Requirements<Implementation> = Implementation extends (args: never) => infer Result
   ? Effect.Services<Result>
@@ -204,276 +36,129 @@ type Requirements<Implementation> = Implementation extends (args: never) => infe
       ? Requirements<Bindings[keyof Bindings]>
       : never;
 
-type ProgramArgs = {
-  input: unknown;
-  receive: Effect.Effect<ProgramEvent>;
-  emit: Record<string, (payload: unknown) => Effect.Effect<void>> | undefined;
+type LocalRun = {
+  fiber?: Fiber.Fiber<unknown>;
+  readonly inbox: Queue.Queue<Parameters<Programs["send"]>[1]>;
 };
 
-type Run<E, R> = (args: ProgramArgs) => Effect.Effect<unknown, E, R>;
-type Implementation<E, R> = Run<E, R> | { readonly run: Run<E, R> } | Statechart;
-
-/** The regions whose state differs between two values of the same parallel state. */
-function* movedRegions(before: unknown, after: unknown): Generator<{ from: State; to: unknown }> {
-  const from = stateConstructor(before) as State;
-  if (from !== stateConstructor(after)) yield { from, to: after };
-  else if (from.definition.type === "parallel") {
-    for (const { definition } of from.definition.states) {
-      const region = (value: unknown) => (value as Record<string, unknown>)[definition.id];
-      yield* movedRegions(region(before), region(after));
-    }
-  }
-}
-
-function payloadChecks(group: MessageGroup) {
-  return new Map(group.messages.map(({ type, payload }) => [type, Schema.is(payload)]));
-}
-
-/** Whether a program declares this message. One with the wrong payload is its own failure. */
-function checkDeclared(declared: ReturnType<typeof payloadChecks>, { tag, payload }: ProgramEvent) {
-  const check = declared.get(tag);
-  if (check && !check(payload)) throw new Error(`Invalid program message "${tag}".`);
-  return check !== undefined;
-}
-
-/** Only what the program declares, not everything its state has. */
-function inputFrom({ definition: { input } }: Execution["program"], state: unknown) {
-  if (!input) return undefined;
-  const declared = Schema.toType(input) as Schema.Codec<unknown>;
-  return Schema.decodeUnknownSync(declared)(state);
-}
-
-function errorText(error: unknown): string {
-  // `Effect.try` and `Effect.tryPromise` wrap what was thrown.
-  if (Cause.isUnknownError(error)) return errorText(error.cause);
-  if (error instanceof Error) return error.message || error.name;
-  return typeof error === "string" ? error : Inspectable.toStringUnknown(error);
-}
-
-function runProgram<E, R>(
-  implementation: Implementation<E, R> | undefined,
-  { execution, send }: Invocation,
-) {
-  const { program, input, inbox } = execution;
-  const { id, outgoing } = program.definition;
-  if (!implementation) return Effect.die(`Missing implementation for program "${id}".`);
-  const receive = Queue.take(inbox);
-  // The parent only hears the messages this program declares, and how it stopped.
-  const declared = payloadChecks(outgoing ?? { messages: [] });
-  const publish = (event: ProgramEvent) => {
-    if (checkDeclared(declared, event)) send({ ...event, source: execution });
-  };
-  const emit =
-    outgoing &&
-    Object.fromEntries(
-      outgoing.messages.map(({ type }) => [
-        type,
-        (payload: unknown) => Effect.sync(() => publish({ tag: type, payload })),
-      ]),
-    );
-
-  const report = (state: State, payload: unknown) =>
-    Effect.sync(() =>
-      send({
-        tag: stopTag(id, state),
-        payload,
-        source: execution,
-        receiver: execution.state,
-        hasStopped: true,
-      }),
-    );
-  const work = Effect.suspend((): Effect.Effect<unknown, E | string, R> => {
-    if (typeof implementation === "function") return implementation({ input, receive, emit });
-    if ("run" in implementation) return implementation.run({ input, receive, emit });
-    return runStatechart<R>(implementation, input, receive, { declared, publish });
-  });
-  return work.pipe(
-    Effect.matchCauseEffect({
-      onSuccess: () => report(Ended, new Ended()),
-      onFailure: (cause) => {
-        if (Cause.hasInterruptsOnly(cause)) return report(Cancelled, new Cancelled());
-        return report(Failed, new Failed({ error: errorText(Cause.squash(cause)) }));
-      },
-    }),
-  );
-}
-
-type Parent = {
-  readonly declared: ReturnType<typeof payloadChecks>;
-  readonly publish: (event: ProgramEvent) => void;
-};
-
-function startActor<R, Current = unknown>(
-  chart: Statechart,
-  initial: unknown,
-  input: unknown,
-  parent?: Parent,
-) {
-  return Effect.gen(function* () {
-    const { definition, reduce } = chart;
-    const declared = parent?.declared;
-    const runSync = Effect.runSyncWith(yield* Effect.context());
-    const forwarded = new Map<Execution["program"], ReturnType<typeof payloadChecks>>();
-    for (const { triggers } of definition.transitions) {
-      if (triggers?.forward && triggers.definition.incoming) {
-        forwarded.set(triggers, payloadChecks(triggers.definition.incoming));
-      }
-    }
-    const { tree, targetOf } = compileStates(definition.state, definition.transitions);
-    const programs = chart.programs as
-      | Readonly<Record<string, Implementation<unknown, R>>>
-      | undefined;
-    const run = createEffectLogic<void, never, Invocation | undefined, R>(({ input }) =>
-      input ? runProgram(programs?.[input.execution.program.definition.id], input) : Effect.void,
-    );
-    const machine = setupEffect({
-      schemas: {
-        context: types<MachineContext>(),
-        meta: types<StateNode["meta"]>(),
-        events: { process: types<Message>(), move: types<Move>() },
-        emitted: {
-          publish: types<ProgramEvent>(),
-          forward: types<{ inbox: Queue.Queue<ProgramEvent>; message: ProgramEvent }>(),
-        },
-      },
-      actors: { run },
-    }).createMachine({
-      context: { current: { value: initial }, executions: new Map<State, Execution>() },
-      initial: "starting",
-      states: {
-        starting: { always: { target: targetOf(initial) } },
-        domain: tree,
-      },
-      on: {
-        process: ({ context, event }, enqueue) => {
-          const { source, tag, payload } = event;
-          // A queued emission belongs to the execution that produced it, even after a retry.
-          if (source && context.executions.get(source.state) !== source) return;
-          for (const execution of context.executions.values()) {
-            if (source || !execution.program.forward?.includes(tag)) continue;
-            if (event.receiver && event.receiver !== execution.state) continue;
-            if (!forwarded.get(execution.program)?.get(tag)?.(payload)) {
-              throw new Error(`Invalid forwarded message "${tag}".`);
-            }
-            enqueue.emit({ type: "forward", inbox: execution.inbox, message: { tag, payload } });
-            // Passing a command on to the program that takes it is taking it.
-            if (event.receipt) event.receipt.isAccepted = true;
-          }
-          const { value } = context.current;
-          const result = reduce(value, tag, payload, event.receiver);
-          if (!result) return;
-          if (event.receipt) event.receipt.isAccepted = true;
-          const { next, steps, emitted } = result;
-          if (emitted && declared) {
-            checkDeclared(declared, emitted);
-            enqueue.emit({ type: "publish", ...emitted });
-          }
-          const executions = new Map(context.executions);
-          if (source && event.hasStopped) executions.delete(source.state);
-          for (const { rule, next: destination } of steps) {
-            // A data update keeps the existing invocation alive, except in regions it moves.
-            if (rule.from === rule.to && !rule.triggers) {
-              const before = [...activeStates(value)].find(({ state }) => state === rule.from);
-              for (const { from, to } of movedRegions(before?.value, destination)) {
-                enqueue.raise({ type: "move", from, target: targetOf(to), reenter: false });
-              }
-              continue;
-            }
-            executions.delete(rule.from);
-            executions.delete(rule.to);
-            const program = rule.triggers;
-            if (program) {
-              executions.set(rule.to, {
-                state: rule.to,
-                program,
-                input: inputFrom(program, destination),
-                inbox: runSync(Queue.unbounded<ProgramEvent>()),
-              });
-            }
-            enqueue.raise({
-              type: "move",
-              from: rule.from,
-              target: targetOf(destination),
-              reenter: rule.from === rule.to,
-            });
-          }
-          if (executions.size) {
-            const active = new Set([...activeStates(next)].map(({ state }) => state));
-            for (const state of executions.keys()) if (!active.has(state)) executions.delete(state);
-          }
-          return { context: { current: { value: next }, executions } };
-        },
-      },
-    });
-
-    const actor = yield* createEffectActor(machine);
-    actor.on("forward", ({ inbox, message }) => Queue.offerUnsafe(inbox, message));
-    if (parent) actor.on("publish", ({ tag, payload }) => parent.publish({ tag, payload }));
-    const dispatch = (tag: string, payload: unknown) =>
+/** Runs programs in this process. */
+const makeLocalPrograms = Effect.fnUntraced(function* <R>(report: Report) {
+  const scope = yield* Effect.scope;
+  const context = yield* Effect.context<R>();
+  const runs = new Map<string, LocalRun>();
+  const programs: Programs = {
+    start: ({ id, version, definition: { id: program, outgoing }, implementation, input }) =>
       Effect.gen(function* () {
-        const receipt = { isAccepted: false };
-        const { context, status, error } = yield* sendAndAwait(actor, {
-          type: "process",
-          tag,
-          payload,
-          receipt,
-        }).pipe(Effect.orDie);
-        if (status === "error") return yield* Effect.die(error);
-        const { value } = context.current;
-        return receipt.isAccepted
-          ? new Accepted({ state: value as Current })
-          : noTransition(tag, value);
-      }) as Effect.Effect<Reply<Current>>;
-    if (definition.start !== undefined && actor.getSnapshot().status === "active") {
-      yield* dispatch(definition.start, input);
-    }
-    return {
-      state: Effect.sync(() => actor.getSnapshot().context.current.value as Current),
-      // A chart that crashed fails whoever watches it, with its error.
-      states: snapshots(actor).pipe(
-        Stream.mapEffect(({ context, status, error }) =>
-          status === "error" ? Effect.die(error) : Effect.succeed(context.current.value as Current),
-        ),
-        Stream.changes,
-      ),
-      dispatch,
-      ended: waitFor(
-        actor,
-        ({ context, status }) =>
-          // A crashed chart keeps its last state, which may look like an end.
-          status === "active" &&
-          isAtEnd(
-            definition,
-            context.current.value,
-            [...context.executions.values()].map(({ program }) => program),
-          ),
-      ).pipe(
-        Effect.catch((error) =>
-          Effect.die(error.snapshot.status === "error" ? error.snapshot.error : error),
-        ),
-      ),
-    };
-  });
-}
+        const inbox = yield* Queue.unbounded<Parameters<Programs["send"]>[1]>();
+        const own: LocalRun = { inbox };
+        runs.set(id, own);
+        let said = 0;
+        let after: string | undefined;
+        const receive = Effect.map(Queue.take(inbox), ({ id, ...message }) => {
+          after = id;
+          return message;
+        });
+        const say = (tag: string, payload: Schema.Json) =>
+          report(id, {
+            id: `${id}/${++said}`,
+            version,
+            tag,
+            payload,
+            hasStopped: false,
+            ...(after !== undefined && { after }),
+          });
+        const emit =
+          outgoing &&
+          Object.fromEntries(
+            outgoing.messages.map(({ type, payload: schema }) => [
+              type,
+              (payload: unknown) =>
+                Effect.suspend(() => {
+                  checkDeclared(outgoing, { tag: type, payload }, "program");
+                  return say(type, encodeJson(schema, payload));
+                }),
+            ]),
+          );
+        const run = (
+          typeof implementation === "function"
+            ? implementation
+            : (implementation as Code | undefined)?.run
+        ) as
+          | ((args: {
+              readonly input: unknown;
+              readonly receive: Effect.Effect<ProgramEvent>;
+              readonly emit: typeof emit;
+            }) => Effect.Effect<unknown, unknown, R>)
+          | undefined;
+        const stopped = (state: State, stop: object) =>
+          Effect.suspend(() => {
+            // The host stopped it, so nobody asks how it stopped.
+            if (runs.get(id) !== own) return Effect.void;
+            runs.delete(id);
+            return report(id, {
+              id: `${id}/stopped`,
+              version,
+              tag: stopTag(program, state),
+              payload: encodeJson(state, stop),
+              hasStopped: true,
+            });
+          });
+        const work = Effect.suspend(() =>
+          run
+            ? run({ input, receive, emit })
+            : Effect.die(`Missing implementation for program "${program}".`),
+        ).pipe(
+          Effect.matchCauseEffect({
+            onSuccess: () => stopped(Ended, new Ended()),
+            onFailure: (cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? stopped(Cancelled, new Cancelled())
+                : stopped(Failed, new Failed({ error: errorText(Cause.squash(cause)) })),
+          }),
+          Effect.provideContext(context),
+        );
+        own.fiber = yield* Effect.forkIn(work, scope);
+      }),
+    send: (run, message) =>
+      Effect.sync(() => {
+        const own = runs.get(run);
+        if (own) Queue.offerUnsafe(own.inbox, message);
+      }),
+    stop: (run) =>
+      Effect.suspend(() => {
+        const fiber = runs.get(run)?.fiber;
+        runs.delete(run);
+        // Not awaited: the program may be the one reporting what stops it.
+        return fiber ? Effect.asVoid(Effect.forkIn(Fiber.interrupt(fiber), scope)) : Effect.void;
+      }),
+  };
+  return programs;
+});
 
-// A child chart owns its descendants for exactly the lifetime of the invocation.
-function runStatechart<R>(
+const id = "actor";
+const ownVersion = "in-process";
+
+const startActor = Effect.fnUntraced(function* <R>(
   chart: Statechart,
+  state: unknown,
   input: unknown,
-  receive: Effect.Effect<ProgramEvent>,
-  parent: Parent,
-): Effect.Effect<unknown, string, R> {
-  return Effect.scoped(
-    Effect.gen(function* () {
-      const actor = yield* startActor<R>(chart, initialActorState(chart.definition), input, parent);
-      const deliver = Effect.flatMap(receive, ({ tag, payload }) => actor.dispatch(tag, payload));
-      yield* Effect.raceFirst(actor.ended, Effect.forever(deliver));
-      // A program written as a chart fails by going to `Failed`, as code does by failing.
-      const last = yield* actor.state;
-      if (stateConstructor(last) === Failed) return yield* Effect.fail((last as Failed).error);
-    }),
-  );
-}
+) {
+  const services = yield* Effect.context<R>();
+  const host = yield* makeHost({
+    storage: makeMemoryStorage(),
+    programs: (report) => Effect.provideContext(makeLocalPrograms<R>(report), services),
+    resolve: () => Effect.succeed(chart),
+  });
+  yield* host.start({
+    id,
+    chart: chart.definition.id,
+    version: ownVersion,
+    ...(state !== undefined && { state: { version: ownVersion, value: state } }),
+    input,
+  });
+  yield* Effect.forkScoped(host.watchTimers, { startImmediately: true });
+  return host;
+});
 
 type ActorOptions<Chart extends Statechart> = {
   readonly initial?: ActorState<Chart["definition"]["state"]>;
@@ -486,17 +171,31 @@ export function createActor<const Chart extends Statechart>(
     : [options?: ActorOptions<Chart> & { readonly input?: never }]
 ) {
   type Current = ActorState<Chart["definition"]["state"]>;
+  const messages = implementation.definition.messages as Chart["definition"]["messages"];
   return Effect.gen(function* () {
-    const initial = initialActorState(implementation.definition, options?.initial);
-    const actor = yield* startActor<Requirements<Chart>, Current>(
+    const host = yield* startActor<Requirements<Chart>>(
       implementation,
-      initial,
+      options?.initial,
       options?.input,
     );
+    const payloads = new Map(messages.messages.map(({ type, payload }) => [type, payload]));
+    let sent = 0;
     return createActorHandle(
-      implementation.definition.messages as Chart["definition"]["messages"],
-      { state: actor.state, states: actor.states },
-      actor.dispatch,
+      messages,
+      {
+        state: host.state(id) as Effect.Effect<Current>,
+        states: host.states(id) as Stream.Stream<Current>,
+      },
+      (tag, payload, options?: SendOptions) =>
+        Effect.suspend(() =>
+          host.send({
+            actor: id,
+            id: options?.id ?? `send-${++sent}`,
+            version: options?.version ?? ownVersion,
+            tag,
+            payload: encodeJson(payloads.get(tag)!, payload),
+          }),
+        ) as Effect.Effect<Reply<Current>>,
     );
   });
 }

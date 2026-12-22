@@ -1,6 +1,6 @@
 import { type Translate, useTranslation } from "~/i18n/locale";
 import { isSameInput } from "@t45/contracts/models/Workflow";
-import { getScriptOutputFields, type CalculatorLabels } from "@t45/contracts/models/StepCalculator";
+import type { CalculatorLabels } from "@t45/contracts/models/StepCalculator";
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
 import type { DraftField, DraftStep, inputSourcesFor } from "./workflowLogic";
 import { XIcon } from "lucide-react";

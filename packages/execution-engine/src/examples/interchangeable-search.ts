@@ -53,13 +53,22 @@ const reducers = question.reducers({
   },
 });
 
-export class Collections extends Core.Capability<
-  Collections,
-  { readonly findTitles: (topic: string) => Effect.Effect<readonly string[], string> }
->()("@t45/execution-engine/examples/interchangeable-search/Collections", { needs: [] }) {}
+export class Collections extends Core.Capability<Collections>()(
+  "@t45/execution-engine/examples/interchangeable-search/Collections",
+  {
+    needs: [],
+    tools: {
+      findTitles: {
+        input: Schema.String,
+        output: Schema.Array(Schema.String),
+        error: Schema.String,
+      },
+    },
+  },
+) {}
 
 /** Code: it reads all titles at once. */
-const collectionSearch = Search.implement({
+export const collectionSearch = Search.implement({
   capabilities: [Collections],
   run: ({ input, emit }) =>
     Effect.gen(function* () {
@@ -69,27 +78,26 @@ const collectionSearch = Search.implement({
     }),
 });
 
-const page = { title: Schema.String, isLast: Schema.Boolean };
-export class Browser extends Core.Capability<
-  Browser,
+const request = Schema.Struct({ topic: Schema.String, number: Schema.Number });
+const page = Schema.Struct({ title: Schema.String, isLast: Schema.Boolean });
+export class Browser extends Core.Capability<Browser>()(
+  "@t45/execution-engine/examples/interchangeable-search/Browser",
   {
-    readonly readPage: (
-      topic: string,
-      number: number,
-    ) => Effect.Effect<{ readonly title: string; readonly isLast: boolean }, string>;
-  }
->()("@t45/execution-engine/examples/interchangeable-search/Browser", { needs: ["browser"] }) {}
+    needs: ["browser"],
+    tools: { readPage: { input: request, output: page, error: Schema.String } },
+  },
+) {}
 
 class ReadPage extends Core.Program<ReadPage>()("ReadPage", {
-  input: Schema.Struct({ topic: Schema.String, number: Schema.Number }),
+  input: request,
   outgoing: Core.MessageGroup.make(Core.Message.make("PAGE_READ", { payload: page })),
 }) {}
-const readPage = ReadPage.implement({
+export const readPage = ReadPage.implement({
   capabilities: [Browser],
-  run: ({ input: { topic, number }, emit }) =>
+  run: ({ input, emit }) =>
     Effect.gen(function* () {
       const browser = yield* Browser;
-      yield* emit.PAGE_READ(yield* browser.readPage(topic, number));
+      yield* emit.PAGE_READ(yield* browser.readPage(input));
     }),
 });
 

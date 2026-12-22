@@ -1,17 +1,22 @@
-import { Data, Effect, Schema } from "effect";
+import { Effect, Schema } from "effect";
 import * as Console from "effect/Console";
 
 import * as Adapter from "../adapter.ts";
 import * as Core from "../core.ts";
 
-export class Deployments extends Core.Capability<
-  Deployments,
-  { readonly deploy: (release: string) => Effect.Effect<string, Error> }
->()("@t45/execution-engine/examples/pure-reducers/Deployments", { needs: [] }) {}
+export class DeploymentError extends Schema.TaggedError<DeploymentError>()("DeploymentError", {
+  message: Schema.String,
+}) {}
 
-export class DeploymentError extends Data.TaggedError("DeploymentError")<{
-  readonly message: string;
-}> {}
+export class Deployments extends Core.Capability<Deployments>()(
+  "@t45/execution-engine/examples/pure-reducers/Deployments",
+  {
+    needs: [],
+    tools: {
+      deploy: { input: Schema.String, output: Schema.String, error: DeploymentError },
+    },
+  },
+) {}
 
 export class AwaitingApproval extends Core.State<AwaitingApproval>()("AwaitingApproval", {
   release: Schema.NonEmptyString,

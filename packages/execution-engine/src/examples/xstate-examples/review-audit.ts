@@ -1,12 +1,14 @@
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as Core from "../../core.ts";
 
-export class AuditLog extends Core.Capability<
-  AuditLog,
-  { record: (reviewer: string) => Effect.Effect<void> }
->()("@t45/execution-engine/examples/xstate-examples/review-audit/AuditLog", { needs: [] }) {}
+export class AuditLog extends Core.Capability<AuditLog>()(
+  "@t45/execution-engine/examples/xstate-examples/review-audit/AuditLog",
+  {
+    needs: [],
+    tools: { record: { input: Schema.String, output: Schema.Void, error: Schema.Never } },
+  },
+) {}
 class Pending extends Core.State<Pending>()("pending", {}) {}
 class Approved extends Core.State<Approved>()("approved", { reviewer: Schema.String }) {}
 export class Recorded extends Core.State<Recorded>()("recorded", { reviewer: Schema.String }) {}

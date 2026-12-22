@@ -282,15 +282,43 @@ export type Actor = {
 
 export type Need = "shell" | "browser";
 
-/** An Effect service that also says what the place it runs in must have. */
-export function Capability<Self, Shape>() {
-  return <const Id extends string>(id: Id, options: { readonly needs: readonly Need[] }) =>
-    class extends Context.Service<Self, Shape>()(id) {
+export type Tool = {
+  readonly input: Schema.Top;
+  readonly output: Schema.Top;
+  readonly error: Schema.Top;
+};
+export type Tools = { readonly [name: string]: Tool };
+/** Each tool is a function of one input: its call crosses to another process. */
+export type ToolsOf<T extends Tools> = {
+  readonly [K in keyof T]: (
+    input: T[K]["input"]["Type"],
+  ) => Effect.Effect<T[K]["output"]["Type"], T[K]["error"]["Type"]>;
+};
+
+/** Tools a program can use, as an Effect service, and what the place it runs in must have. */
+export function Capability<Self>() {
+  return <const Id extends string, const T extends Tools>(
+    id: Id,
+    options: { readonly needs: readonly Need[]; readonly tools: T },
+  ) =>
+    class extends Context.Service<Self, ToolsOf<T>>()(id) {
       static readonly needs = options.needs;
+      static readonly tools = options.tools;
     };
 }
 
-type Capabilities = readonly { readonly key: string; readonly needs: readonly Need[] }[];
+type Capabilities = readonly {
+  readonly key: string;
+  readonly needs: readonly Need[];
+  readonly tools: Tools;
+}[];
+
+/** What an implementation needs, read without running it. */
+export function needsOf(
+  capabilities: readonly { readonly needs: readonly Need[] }[],
+): readonly Need[] {
+  return [...new Set(capabilities.flatMap(({ needs }) => needs))];
+}
 
 /**
  * An actor that another one starts. Its parent sees the messages in `outgoing` and how it stopped,
@@ -379,6 +407,24 @@ export function invoke<
   const Options extends { readonly forward?: readonly MessageName<Incoming<P["definition"]>>[] },
 >(program: P, options: Options & Record<Exclude<keyof Options, "forward">, never>) {
   return { definition: program.definition as P["definition"], ...options };
+}
+
+/** A program that gives `remote`, which the chart already runs, one message, and ends with its first answer. */
+export type Instruction = {
+  readonly type: "instruction";
+  readonly remote: string;
+  readonly tag: string;
+};
+
+export function instruct<const P extends Program, const Tag extends string>(
+  remote: P,
+  tag: Tag,
+): Instruction {
+  return { type: "instruction", remote: remote.definition.id, tag };
+}
+
+export function isInstruction(implementation: unknown): implementation is Instruction {
+  return Predicate.hasProperty(implementation, "type") && implementation.type === "instruction";
 }
 
 /** One state, or states of different regions: then the transition applies while all are active. */
@@ -594,6 +640,7 @@ type ProgramsFor<T extends Rules> = {
   readonly [P in TriggeredProgram<T> as P["definition"]["id"]]:
     | Code<P["definition"]>
     | Statechart<P["definition"]>
+    | Instruction
     // A program without capabilities may be written in place.
     | ((args: RunArgs<P["definition"]>) => Effect.Effect<void, unknown>);
 };
@@ -615,9 +662,13 @@ export function noTransition(tag: string, current: unknown) {
   return new Refused({ reason: `"${id}" has no transition for "${tag}".` });
 }
 
-type ActorSend<Messages extends MessageGroup, Current> = {
+/** The command's id, chosen by its sender, and the version its sender worked with. */
+export type SendOptions = { readonly id?: string; readonly version?: string };
+
+type ActorSend<Messages extends MessageGroup, Current, Options extends readonly unknown[]> = {
   readonly [M in Messages["messages"][number] as M["type"]]: (
     payload: M["payload"]["Encoded"],
+    ...options: Options
   ) => Effect.Effect<Reply<Current>, never, M["payload"]["DecodingServices"]>;
 };
 
@@ -890,6 +941,31 @@ function compileTransitions(
   return { initial: resolveInitial(initial), transitions };
 }
 
+function checkInstructions(
+  transitions: readonly TransitionEdge[],
+  implementations: Readonly<Record<string, unknown>> = {},
+) {
+  const programs = new Map(
+    transitions.flatMap(({ triggers }) =>
+      triggers ? [[triggers.definition.id, triggers.definition]] : [],
+    ),
+  );
+  const declares = (group: MessageGroup | undefined, tag: string) =>
+    group?.messages.some(({ type }) => type === tag) ?? false;
+  for (const [id, { outgoing }] of programs) {
+    const instruction = implementations[id];
+    if (!isInstruction(instruction)) continue;
+    const { remote, tag } = instruction;
+    const definition = programs.get(remote);
+    if (!definition) throw new Error(`"${id}" instructs "${remote}", which the chart never runs.`);
+    if (!declares(definition.incoming, tag))
+      throw new Error(`"${id}" gives "${remote}" the message "${tag}", which it doesn't take.`);
+    for (const { type } of outgoing?.messages ?? [])
+      if (!declares(definition.outgoing, type))
+        throw new Error(`"${id}" declares "${type}", which "${remote}" never sends.`);
+  }
+}
+
 function statechart<const C extends Contract>(contract: C) {
   return <
     const Root extends State,
@@ -936,6 +1012,7 @@ function statechart<const C extends Contract>(contract: C) {
         readonly emit?: (state: ActorState<Root>) => EventOf<C["outgoing"]> | undefined;
       } & ProgramBindings<T, CheckedPrograms<Implementations>>,
     ) {
+      checkInstructions(transitions, options.programs);
       const handlers = new Map<string, Reducer<unknown, unknown, unknown>>();
       const binding = options.reducers as Record<string, unknown>;
       // A program that stopped matches its own state first, then `Stopped`.
@@ -1035,26 +1112,30 @@ export function initialActorState<Root extends State>(
  * Everything reaches an actor through its mailbox. Commands are `send`, and every actor answers
  * the same two queries: its current `state`, and its `states` as they change.
  */
-export function createActorHandle<Messages extends MessageGroup, Current>(
+export function createActorHandle<
+  Messages extends MessageGroup,
+  Current,
+  Options extends readonly unknown[] = [],
+>(
   messages: Messages,
   queries: { readonly state: Effect.Effect<Current>; readonly states: Stream.Stream<Current> },
-  command: (tag: string, payload: unknown) => Effect.Effect<Reply<Current>>,
+  command: (tag: string, payload: unknown, ...options: Options) => Effect.Effect<Reply<Current>>,
 ) {
   const send = Object.fromEntries(
     messages.messages.map(({ type, payload }: Messages["messages"][number]) => {
       const decode = Schema.decodeUnknownEffect<Messages["messages"][number]["payload"]>(payload);
       return [
         type,
-        (input: unknown) =>
+        (input: unknown, ...options: Options) =>
           decode(input).pipe(
             Effect.matchEffect({
               onFailure: (error) => Effect.succeed(new Refused({ reason: error.message })),
-              onSuccess: (value) => command(type, value),
+              onSuccess: (value) => command(type, value, ...options),
             }),
           ),
       ];
     }),
-  ) as ActorSend<Messages, Current>;
+  ) as ActorSend<Messages, Current, Options>;
 
   return { send, ...queries };
 }

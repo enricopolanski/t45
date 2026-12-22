@@ -15,10 +15,10 @@ class Workflow extends Core.State<Workflow>()(
 ) {}
 
 const finding = Core.Message.make("FINDING", { payload: Schema.Number });
-class Search extends Core.Capability<Search, { readonly count: (topic: string) => number }>()(
-  "@t45/execution-engine/tests/program.test/Search",
-  { needs: [] },
-) {}
+class Search extends Core.Capability<Search>()("@t45/execution-engine/tests/program.test/Search", {
+  needs: [],
+  tools: { count: { input: Schema.String, output: Schema.Number, error: Schema.Never } },
+}) {}
 
 class Research extends Core.Program<Research>()("Research", {
   input: Schema.Struct({ topic: Schema.String }),
@@ -85,7 +85,7 @@ it.effect("keeps the program running through progress updates and interrupts it 
           Effect.gen(function* () {
             starts++;
             const search = yield* Search;
-            yield* emit.FINDING(search.count(input.topic));
+            yield* emit.FINDING(yield* search.count(input.topic));
             yield* Deferred.succeed(emitted, undefined);
             return yield* Effect.never;
           }).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
@@ -93,7 +93,7 @@ it.effect("keeps the program running through progress updates and interrupts it 
     });
     const actor = yield* Adapter.createActor(
       WorkflowActor.implement({ reducers, programs: programs }),
-    ).pipe(Effect.provideService(Search, { count: (topic) => topic.length }));
+    ).pipe(Effect.provideService(Search, { count: (topic) => Effect.succeed(topic.length) }));
     yield* actor.send.START();
     yield* Deferred.await(emitted);
     assert.deepEqual(

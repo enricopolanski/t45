@@ -8,14 +8,14 @@ import * as Core from "../src/core.ts";
 class Idle extends Core.State<Idle>()("Idle", {}) {}
 class Working extends Core.State<Working>()("Working", {}) {}
 class Work extends Core.State<Work>()("Work", {}, { states: [Idle, Working], initial: Idle }) {}
-class Browser extends Core.Capability<Browser, { readonly open: Effect.Effect<string> }>()(
-  "@t45/Browser",
-  { needs: ["browser"] },
-) {}
-class Model extends Core.Capability<Model, { readonly ask: Effect.Effect<string> }>()(
-  "@t45/Model",
-  { needs: [] },
-) {}
+class Browser extends Core.Capability<Browser>()("@t45/Browser", {
+  needs: ["browser"],
+  tools: { open: { input: Schema.Void, output: Schema.String, error: Schema.Never } },
+}) {}
+class Model extends Core.Capability<Model>()("@t45/Model", {
+  needs: [],
+  tools: { ask: { input: Schema.Void, output: Schema.String, error: Schema.Never } },
+}) {}
 class Look extends Core.Program<Look>()("Look", {
   outgoing: Core.MessageGroup.make(Core.Message.make("SEEN", { payload: Schema.String })),
 }) {}
@@ -24,7 +24,7 @@ const inBrowser = Look.implement({
   capabilities: [Browser],
   run: ({ emit }) =>
     Effect.flatMap(
-      Browser.use((browser) => browser.open),
+      Browser.use((browser) => browser.open()),
       emit.SEEN,
     ),
 });
@@ -32,7 +32,7 @@ const byModel = Look.implement({
   capabilities: [Model],
   run: ({ emit }) =>
     Effect.flatMap(
-      Model.use((model) => model.ask),
+      Model.use((model) => model.ask()),
       emit.SEEN,
     ),
 });
@@ -80,10 +80,10 @@ void (true satisfies Model extends Needs<typeof withModel> ? true : false);
 void (false satisfies Browser extends Needs<typeof withChart> ? true : false);
 
 // @ts-expect-error It uses the browser without listing it.
-Look.implement({ run: () => Effect.asVoid(Browser.use((browser) => browser.open)) });
+Look.implement({ run: () => Effect.asVoid(Browser.use((browser) => browser.open())) });
 parent.programs({
   // @ts-expect-error Code written in place has no capabilities.
-  Look: () => Effect.asVoid(Browser.use((browser) => browser.open)),
+  Look: () => Effect.asVoid(Browser.use((browser) => browser.open())),
 });
 // @ts-expect-error Another program isn't an implementation of this one.
 parent.programs({ Look: Read.implement({ run: () => Effect.void }) });

@@ -22,7 +22,7 @@ export default mergeConfig(
         browser: { command: "node scripts/browser.ts", cache: false },
         dev: {
           command: "node --env-file-if-exists=.env scripts/dev.ts",
-          dependsOn: ["@t45/capabilities#build"],
+          dependsOn: ["@t45/capabilities#build", "@t45/charts#build"],
           cache: false,
         },
         "sync:repos": { command: "node scripts/sync-reference-repos.ts", cache: false },

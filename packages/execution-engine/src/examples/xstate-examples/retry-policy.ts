@@ -4,10 +4,13 @@ import * as Schema from "effect/Schema";
 import * as Core from "../../core.ts";
 
 const fields = { name: Schema.String, attempts: Schema.Number };
-export class Records extends Core.Capability<
-  Records,
-  { store: (name: string) => Effect.Effect<string, string> }
->()("@t45/execution-engine/examples/xstate-examples/retry-policy/Records", { needs: [] }) {}
+export class Records extends Core.Capability<Records>()(
+  "@t45/execution-engine/examples/xstate-examples/retry-policy/Records",
+  {
+    needs: [],
+    tools: { store: { input: Schema.String, output: Schema.String, error: Schema.String } },
+  },
+) {}
 class Starting extends Core.State<Starting>()("starting", { name: Schema.String }) {}
 class Attempting extends Core.State<Attempting>()("attempting", fields) {}
 export class BackingOff extends Core.State<BackingOff>()("backingOff", {

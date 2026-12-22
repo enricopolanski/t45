@@ -8,20 +8,21 @@ const Session = Schema.Struct({
   token: Schema.String,
   expiresAt: Schema.Number,
 });
-export class Sessions extends Core.Capability<
-  Sessions,
+const credentials = { email: Schema.String, password: Schema.String };
+export class Sessions extends Core.Capability<Sessions>()(
+  "@t45/execution-engine/examples/xstate-examples/authentication/Sessions",
   {
-    login: (email: string, password: string) => Effect.Effect<typeof Session.Type, string>;
-    refresh: (session: typeof Session.Type) => Effect.Effect<typeof Session.Type, string>;
-  }
->()("@t45/execution-engine/examples/xstate-examples/authentication/Sessions", { needs: [] }) {}
+    needs: [],
+    tools: {
+      login: { input: Schema.Struct(credentials), output: Session, error: Schema.String },
+      refresh: { input: Session, output: Session, error: Schema.String },
+    },
+  },
+) {}
 class LoggedOut extends Core.State<LoggedOut>()("loggedOut", {
   error: Schema.NullOr(Schema.String),
 }) {}
-class Authenticating extends Core.State<Authenticating>()("authenticating", {
-  email: Schema.String,
-  password: Schema.String,
-}) {}
+class Authenticating extends Core.State<Authenticating>()("authenticating", credentials) {}
 export class Idle extends Core.State<Idle>()("idle", { session: Session }) {}
 class Refreshing extends Core.State<Refreshing>()("refreshing", { session: Session }) {}
 export class SessionExpired extends Core.State<SessionExpired>()("sessionExpired", {
@@ -48,7 +49,7 @@ class Authenticate extends Core.Program<Authenticate>()("Authenticate", {
 const login = Authenticate.implement({
   capabilities: [Sessions],
   run: ({ input, emit }) =>
-    Sessions.use((api) => api.login(input.email, input.password)).pipe(
+    Sessions.use((api) => api.login(input)).pipe(
       Effect.flatMap((session) => emit.newSession({ session })),
     ),
 });
@@ -68,7 +69,7 @@ const refresh = RefreshToken.implement({
 
 class Authentication extends Core.Actor<Authentication>()("Authentication", {
   incoming: Core.MessageGroup.make(
-    Core.Message.make("submit", { payload: { email: Schema.String, password: Schema.String } }),
+    Core.Message.make("submit", { payload: credentials }),
     Core.Message.make("logout"),
     Core.Message.make("expire"),
     Core.Message.make("retry"),

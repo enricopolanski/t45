@@ -25,7 +25,7 @@ const ask = (titles: readonly string[], isOffline: boolean) =>
       findTitles: () => (isOffline ? Effect.fail("offline") : Effect.succeed(titles)),
     }),
     Effect.provideService(Browser, {
-      readPage: (_, number) =>
+      readPage: ({ number }) =>
         isOffline
           ? Effect.fail("offline")
           : Effect.succeed({ title: titles[number - 1]!, isLast: number === titles.length }),

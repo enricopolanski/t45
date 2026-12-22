@@ -215,7 +215,7 @@ const emptyValues = {
   string: '""',
   number: "0",
   boolean: "false",
-  unknown: "undefined",
+  unknown: "null",
 } satisfies Record<FieldType, string>;
 
 /** What a target field is set to when the author wrote nothing: the closest value in reach. */

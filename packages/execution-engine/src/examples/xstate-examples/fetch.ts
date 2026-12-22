@@ -3,10 +3,13 @@ import * as Schema from "effect/Schema";
 
 import * as Core from "../../core.ts";
 
-export class Greetings extends Core.Capability<
-  Greetings,
-  { get: (name: string) => Effect.Effect<string, string> }
->()("@t45/execution-engine/examples/xstate-examples/fetch/Greetings", { needs: [] }) {}
+export class Greetings extends Core.Capability<Greetings>()(
+  "@t45/execution-engine/examples/xstate-examples/fetch/Greetings",
+  {
+    needs: [],
+    tools: { get: { input: Schema.String, output: Schema.String, error: Schema.String } },
+  },
+) {}
 class Idle extends Core.State<Idle>()("idle", { name: Schema.String }) {}
 class Loading extends Core.State<Loading>()("loading", { name: Schema.String }) {}
 export class Failure extends Core.State<Failure>()("failure", { name: Schema.String }) {}

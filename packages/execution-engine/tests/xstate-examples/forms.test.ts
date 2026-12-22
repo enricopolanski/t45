@@ -166,7 +166,7 @@ it.effect("authentication expires on failed refresh and lets the user retry", ()
       initial: Authentication.initial,
     }).pipe(
       Effect.provideService(Authentication.Sessions, {
-        login: (user) => Effect.succeed({ user, token: "demo", expiresAt: 10000 }),
+        login: ({ email: user }) => Effect.succeed({ user, token: "demo", expiresAt: 10000 }),
         refresh: () => Effect.fail("expired"),
       }),
     );

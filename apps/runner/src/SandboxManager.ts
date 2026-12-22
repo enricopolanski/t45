@@ -15,7 +15,12 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { type NetworkBuilder, NetworkPolicy, Sandbox as Microvm } from "microsandbox";
+import {
+  MicrosandboxError,
+  type NetworkBuilder,
+  NetworkPolicy,
+  Sandbox as Microvm,
+} from "microsandbox";
 import {
   type AgentSetup,
   agentSetupFiles,
@@ -129,6 +134,12 @@ const write = (vm: Microvm, target: string, content: string | Uint8Array) => {
   );
 };
 
+/** What a VM can't do although it's alive: run a script for longer, or write a file. */
+const REFUSALS = new Set<unknown>(["execTimeout", "sandboxFsOps"]);
+/** Anything else that fails in a VM that was created means that it died. */
+const isVmGone = ({ operation, cause }: SandboxError) =>
+  operation !== "create" && !(cause instanceof MicrosandboxError && REFUSALS.has(cause.code));
+
 /** A script in a new VM without network, removed once it has run. */
 const runScript = Effect.fn("SandboxManager.runScript")(
   function* ({ files, command: [program, ...args], outputPath }: Script) {
@@ -179,7 +190,12 @@ const runScript = Effect.fn("SandboxManager.runScript")(
   },
   Effect.scoped,
   Effect.mapError((error) =>
-    error._tag === "ExecutionFailed" ? error : new ExecutionFailed({ reason: error.message }),
+    error._tag === "ExecutionFailed"
+      ? error
+      : new ExecutionFailed({
+          reason: error.message,
+          ...(isVmGone(error) && { isSandboxGone: true }),
+        }),
   ),
 );
 

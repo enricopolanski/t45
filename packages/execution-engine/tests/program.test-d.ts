@@ -21,9 +21,12 @@ class Research extends Core.Program<Research>()("Research", {
   outgoing: Events,
 }) {}
 
-class Archive extends Core.Capability<Archive, { readonly clear: Effect.Effect<void> }>()(
+class Archive extends Core.Capability<Archive>()(
   "@t45/execution-engine/tests/program.test-d/Archive",
-  { needs: [] },
+  {
+    needs: [],
+    tools: { clear: { input: Schema.Void, output: Schema.Void, error: Schema.Never } },
+  },
 ) {}
 
 class Cleanup extends Core.Program<Cleanup>()("Cleanup", {}) {}
@@ -201,7 +204,7 @@ const withArchive = WorkflowActor.implement({
     ...programs,
     Cleanup: Cleanup.implement({
       capabilities: [Archive],
-      run: () => Archive.use((archive) => archive.clear),
+      run: () => Archive.use((archive) => archive.clear()),
     }),
   }),
 });

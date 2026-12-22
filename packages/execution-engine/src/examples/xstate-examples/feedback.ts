@@ -3,11 +3,16 @@ import * as Schema from "effect/Schema";
 
 import * as Core from "../../core.ts";
 
-export class FeedbackApi extends Core.Capability<
-  FeedbackApi,
-  { submit: (rating: number, comment: string) => Effect.Effect<string, string> }
->()("@t45/execution-engine/examples/xstate-examples/feedback/FeedbackApi", { needs: [] }) {}
 const fields = { rating: Schema.Number, comment: Schema.String };
+export class FeedbackApi extends Core.Capability<FeedbackApi>()(
+  "@t45/execution-engine/examples/xstate-examples/feedback/FeedbackApi",
+  {
+    needs: [],
+    tools: {
+      submit: { input: Schema.Struct(fields), output: Schema.String, error: Schema.String },
+    },
+  },
+) {}
 class Editing extends Core.State<Editing>()("editing", fields) {}
 class Submitting extends Core.State<Submitting>()("submitting", fields) {}
 export class Submitted extends Core.State<Submitted>()("submitted", { id: Schema.String }) {}
@@ -27,9 +32,7 @@ class SubmitFeedback extends Core.Program<SubmitFeedback>()("SubmitFeedback", {
 const submitFeedback = SubmitFeedback.implement({
   capabilities: [FeedbackApi],
   run: ({ input, emit }) =>
-    FeedbackApi.use((api) => api.submit(input.rating, input.comment)).pipe(
-      Effect.flatMap(emit.saved),
-    ),
+    FeedbackApi.use((api) => api.submit(input)).pipe(Effect.flatMap(emit.saved)),
 });
 
 class Feedback extends Core.Actor<Feedback>()("Feedback", {
