@@ -23,14 +23,15 @@
     "@t45/contracts": "workspace:*",
     "@t45/execution-engine": "workspace:*",
     "effect": "catalog:",
+    "esbuild": "catalog:",
     "microsandbox": "0.7.8",
+    "typescript": "catalog:",
     "workerd": "1.20261119.1"
   },
   "devDependencies": {
     "@cloudflare/sandbox": "1.0.3",
     "@effect/vitest": "catalog:",
     "@types/node": "catalog:",
-    "esbuild": "catalog:",
     "vite-plus": "catalog:",
     "wrangler": "4.166.0"
   },

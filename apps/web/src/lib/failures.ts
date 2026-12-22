@@ -3,6 +3,10 @@ import { Refused as AgentRefused } from "@t45/contracts/models/Agent";
 import { Refused as BenchmarkRefused } from "@t45/contracts/models/Benchmark";
 import { Refused as ChatRefused } from "@t45/contracts/models/Chat";
 import { Refused as AutomationRefused } from "@t45/contracts/models/Automation";
+import {
+  CheckFailed,
+  Refused as ChartAutomationRefused,
+} from "@t45/contracts/models/ChartAutomation";
 import { InvalidAvatar } from "@t45/contracts/models/Avatar";
 import { Refused as SkillRefused } from "@t45/contracts/models/Skill";
 import { Refused as UserRefused } from "@t45/contracts/models/User";
@@ -20,6 +24,8 @@ const isRefusal = Schema.is(
     BenchmarkRefused,
     ChatRefused,
     AutomationRefused,
+    ChartAutomationRefused,
+    CheckFailed,
     InvalidAvatar,
     SkillRefused,
     UserRefused,

@@ -13,6 +13,7 @@ import { apiQuery } from "./rpc";
 
 export const agentsList = apiQuery("agents.list")(undefined);
 export const stepAutomationList = apiQuery("automations.listForSteps")(undefined);
+export const chartAutomationList = apiQuery("chartAutomations.list")(undefined);
 const skillsList = apiQuery("skills.list")(undefined);
 
 const agentForm = Atom.family((agentId: string | null) =>

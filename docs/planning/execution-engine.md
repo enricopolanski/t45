@@ -99,18 +99,20 @@ When a program stops, for whatever reason, the chart is told and decides what to
 
 ## Charts drawn in the UI
 
-People draw charts in T45's UI and explain the rules in comments. Developers turn the drawing into code and write its reducers and programs. The drawing is a proposal, and the code is what runs.
+People draw charts in T45's UI and explain the rules in comments. T45 turns the drawing into the chart's definition, and programmers provide its reducers and programs as TypeScript, written in T45 or uploaded. All of it is kept in T45 as data and never enters T45's codebase.
 
 ### Requirements
 
 1. A drawing can be turned into code, and any chart in code can be shown as a drawing.
 2. Comments sit on a state or an arrow, and stay there both ways.
 3. The code doesn't compile until every reducer and program in the drawing is written.
-4. Only released code runs real tickets. Changing a drawing doesn't change any ticket.
+4. Only a version whose code typechecks and compiles against its drawing can run. Changing the drawing or the code changes nothing that is already running.
+5. The server never runs code that people provide. It is checked and run away from the server, with only the capabilities T45 gives it.
 
 ### Choices
 
-- **Developers write the rules, stakeholders describe them.** The server only runs code we've reviewed, and we don't have to invent a language for conditions.
+- **Programmers write the rules, stakeholders describe them.** We don't have to invent a language for conditions, and an automation can change without a release of T45.
+- **The definition is generated, not written.** Programmers import it, so the compiler tells them what a changed drawing still needs.
 - **Comments are part of the chart, not notes in the code.** That's why they're still there when someone opens the drawing again.
 
 ## Not part of this design
@@ -119,6 +121,7 @@ People draw charts in T45's UI and explain the rules in comments. Developers tur
 
 ## Open points
 
+- **Where the reducers that people provide run.** Reducers run on the server with their chart, which holds for T45's own charts. Those that people provide need an isolated place that is still quick, because every message goes through one. Until it's decided, automations drawn in T45 can be checked but not run.
 - **Runs could survive the server.** On the server, a run is only a relay, so a restarted server could reconnect to a run that kept going. It costs little, but a program waiting for an answer would wait until the server is back.
 
 ## Actor definitions and hosting

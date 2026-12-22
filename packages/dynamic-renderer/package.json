@@ -3,6 +3,16 @@
   "version": "0.0.45",
   "private": true,
   "type": "module",
+  "exports": {
+    "./Designer": {
+      "types": "./src/reading/Designer.tsx",
+      "import": "./src/reading/Designer.tsx"
+    },
+    "./model/*": {
+      "types": "./src/model/*.ts",
+      "import": "./src/model/*.ts"
+    }
+  },
   "scripts": {
     "dev": "vp dev",
     "typecheck": "tsc --noEmit",
@@ -13,6 +23,7 @@
     "@shikijs/core": "4.2.0",
     "@shikijs/engine-oniguruma": "4.2.0",
     "@shikijs/langs": "4.2.0",
+    "@t45/contracts": "workspace:*",
     "@t45/execution-engine": "workspace:*",
     "@xyflow/react": "^13.0.3",
     "effect": "catalog:",

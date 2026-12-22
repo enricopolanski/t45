@@ -1,15 +1,28 @@
 import type { Statechart } from "@t45/execution-engine/core";
+import type * as Context from "effect/Context";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
 
-import { codeCharts, exampleCharts } from "./charts.ts";
 import type { Blueprint } from "./model/blueprint.ts";
-import { makeBlueprint } from "./model/editBlueprint.ts";
-import { readBlueprint } from "./model/readBlueprint.ts";
 import { type ActorRun, compileDraft, type ProgramControls, startRun } from "./run/startRun.ts";
 import { appendFrame, type Frame } from "./run/trace.ts";
 
-export type Draft = { readonly id: string; readonly blueprint: Blueprint };
+/** A chart with its code. */
+export type RunnableChart = {
+  readonly chart: Statechart;
+  /** Values for the fields of the state the actor starts in. */
+  readonly initial?: Readonly<Record<string, unknown>>;
+  /** The services the chart's programs need. */
+  readonly services?: Context.Context<never>;
+};
+
+/** What the designer shows. */
+export type OpenChart = {
+  readonly id: string;
+  readonly blueprint: Blueprint;
+  /** Hears of each edit; a chart without it can't be edited. */
+  readonly onChange: ((blueprint: Blueprint) => void) | undefined;
+  readonly implementation: RunnableChart | undefined;
+};
 
 export type RunView = {
   /** The chart that runs, which may not be the one on screen. */
@@ -23,116 +36,57 @@ export type RunView = {
   readonly isFollowing: boolean;
   readonly isActive: boolean;
   readonly error?: string;
-  /** The running programs of a draft, waiting for someone to play their part. */
+  /** The running programs without code, waiting for someone to play their part. */
   readonly controls: Readonly<Record<number, ProgramControls>>;
 };
 
 type Store = {
-  readonly drafts: readonly Draft[];
-  /** `code:<name>` or `draft:<id>`. */
-  readonly chart: string;
-  /** The open draft as it was before each edit, for undo. */
+  readonly open: OpenChart | null;
+  /** The open chart as it was before each edit, for undo. */
   readonly past: readonly Blueprint[];
   readonly run: RunView | null;
-  /** The answers right now, by question, for decisions of a draft that have no code yet. */
+  /** The answers right now, by question, for decisions that have no code yet. */
   readonly answers: Readonly<Record<string, string>>;
 };
 
-const firstChart = `code:${codeCharts[0]!.name}`;
-
-export const useStore = create<Store>()(
-  persist(
-    (): Store => ({
-      drafts: [],
-      chart: firstChart,
-      past: [],
-      run: null,
-      answers: {},
-    }),
-    {
-      // Drafts under the old name have outcomes, which programs no longer have.
-      name: "t45-dynamic-renderer-2",
-      partialize: ({ drafts, chart }) => ({ drafts, chart }),
-    },
-  ),
-);
+export const useStore = create<Store>()(() => ({ open: null, past: [], run: null, answers: {} }));
 
 const { getState: get, setState: set } = useStore;
 
-const findCodeChart = (key: string) =>
-  [...codeCharts, ...exampleCharts].find(({ name }) => `code:${name}` === key);
-
-const blueprints = new WeakMap<Statechart, Blueprint>();
-function readCached(chart: Statechart) {
-  const known = blueprints.get(chart) ?? readBlueprint(chart.definition);
-  blueprints.set(chart, known);
-  return known;
+/** Opens a chart. The blueprint an edit just made is already open, and keeps its undo. */
+export function openChart(open: OpenChart) {
+  const { open: before } = get();
+  if (before?.id === open.id && before.blueprint === open.blueprint) return set({ open });
+  if (before?.id === open.id) dropRun(open.id);
+  set({ open, past: [] });
 }
 
-/** What the app shows. */
-export function getOpenChart({ chart: key, drafts }: Pick<Store, "chart" | "drafts">) {
-  const draft = drafts.find(({ id }) => `draft:${id}` === key);
-  if (draft) return { key, blueprint: draft.blueprint, draft, code: undefined };
-  const code = findCodeChart(key) ?? codeCharts[0]!;
-  return { key, blueprint: readCached(code.chart), draft: undefined, code };
+function changeOpen(
+  change: (
+    open: OpenChart,
+    past: readonly Blueprint[],
+  ) => Pick<Store, "past"> & { readonly blueprint: Blueprint },
+) {
+  const { open, past: before } = get();
+  if (!open?.onChange) return;
+  dropRun(open.id);
+  const { blueprint, past } = change(open, before);
+  set({ open: { ...open, blueprint }, past });
+  open.onChange(blueprint);
 }
 
-export function openChart(chart: string) {
-  set({ chart, past: [] });
-}
-
-/** Opens a new draft, or a copy of the chart on screen. */
-export function addDraft(source?: Blueprint) {
-  const { drafts } = get();
-  const names = new Set([
-    ...drafts.map(({ blueprint }) => blueprint.name),
-    ...codeCharts.map(({ chart }) => chart.definition.id),
-  ]);
-  const base = source ? `${source.name}Copy` : "NewProcess";
-  let name = base;
-  for (let number = 2; names.has(name); number++) name = `${base}${number}`;
-  const id = Math.random().toString(36).slice(2, 10);
-  set({
-    drafts: [
-      ...drafts,
-      {
-        id,
-        blueprint: source ? { ...source, name, rootName: `${name}State` } : makeBlueprint(name),
-      },
-    ],
-  });
-  openChart(`draft:${id}`);
-}
-
-export function removeDraft(id: string) {
-  const { drafts, chart } = get();
-  dropRun(`draft:${id}`);
-  set({ drafts: drafts.filter((draft) => draft.id !== id) });
-  if (chart === `draft:${id}`) openChart(firstChart);
-}
-
-const replaceDraft = (id: string, blueprint: Blueprint) =>
-  get().drafts.map((draft) => (draft.id === id ? { ...draft, blueprint } : draft));
-
-/** Changes the open draft. */
-export function editDraft(change: (blueprint: Blueprint) => Blueprint) {
-  const { key, draft } = getOpenChart(get());
-  if (!draft) return;
-  dropRun(key);
-  set(({ past }) => ({
-    drafts: replaceDraft(draft.id, change(draft.blueprint)),
-    past: [...past.slice(-49), draft.blueprint],
+/** Changes the open chart. */
+export const editDraft = (change: (blueprint: Blueprint) => Blueprint) =>
+  changeOpen(({ blueprint }, past) => ({
+    blueprint: change(blueprint),
+    past: [...past.slice(-49), blueprint],
   }));
-}
 
-export function undo() {
-  const { key, draft } = getOpenChart(get());
-  const { past } = get();
-  const previous = past.at(-1);
-  if (!draft || !previous) return;
-  dropRun(key);
-  set({ drafts: replaceDraft(draft.id, previous), past: past.slice(0, -1) });
-}
+export const undo = () =>
+  changeOpen(({ blueprint }, past) => ({
+    blueprint: past.at(-1) ?? blueprint,
+    past: past.slice(0, -1),
+  }));
 
 /** How long each step stays on screen, so a burst of them can still be followed. */
 const STEP_MS = 450;
@@ -153,16 +107,17 @@ function showNextStep() {
   nextStep = setTimeout(showNextStep, behind > 8 ? STEP_MS / 8 : STEP_MS);
 }
 
-/** Runs the open chart: its own implementation, or the compiled draft. */
-export function runChart(initial: Readonly<Record<string, unknown>>) {
+/** Runs the open chart: its own implementation, or the drawing with someone to play the programs. */
+export function runChart() {
   stopRun();
-  const { chart: key } = get();
+  const { open } = get();
+  if (!open) return;
   const number = ++runCount;
-  const { draft, blueprint, code } = getOpenChart(get());
+  const { id, blueprint, implementation } = open;
   set({
     answers: {},
     run: {
-      chart: key,
+      chart: id,
       blueprint,
       startedAt: Date.now(),
       frames: [],
@@ -172,21 +127,21 @@ export function runChart(initial: Readonly<Record<string, unknown>>) {
       controls: {},
     },
   });
-  const chart = draft
-    ? compileDraft(
-        blueprint,
-        (programRun, controls) =>
-          updateRun((run) => {
-            const { [programRun]: _ended, ...others } = run.controls;
-            return { controls: controls ? { ...others, [programRun]: controls } : others };
-          }),
-        (question) => get().answers[question],
-      )
-    : code!.chart;
+  const chart =
+    implementation?.chart ??
+    compileDraft(
+      blueprint,
+      (programRun, controls) =>
+        updateRun((run) => {
+          const { [programRun]: _ended, ...others } = run.controls;
+          return { controls: controls ? { ...others, [programRun]: controls } : others };
+        }),
+      (question) => get().answers[question],
+    );
   // The actor may act, and even crash, before this returns.
   run = startRun(chart, {
-    initial,
-    services: code?.services,
+    initial: implementation?.initial ?? {},
+    services: implementation?.services,
     onEvent: (event) => {
       if (number !== runCount) return;
       updateRun(({ frames, cursor }) => {

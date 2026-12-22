@@ -14,6 +14,7 @@ import * as OrganizationHandlers from "./org/Organization.handlers.ts";
 import * as UsersHandlers from "./org/Users.handlers.ts";
 import * as BenchmarksHandlers from "./benchmarks/Benchmarks.handlers.ts";
 import * as AutomationsHandlers from "./automations/Automations.handlers.ts";
+import * as ChartAutomationsHandlers from "./automations/ChartAutomations.handlers.ts";
 import * as AssignmentsHandlers from "./workflows/Assignments.handlers.ts";
 import * as NotificationsHandlers from "./workflows/Notifications.handlers.ts";
 import * as WorkflowsHandlers from "./workflows/Workflows.handlers.ts";
@@ -47,6 +48,7 @@ export const layer = Layer.unwrap(
       OrganizationHandlers.layer,
       ChatsHandlers.layer,
       AutomationsHandlers.layer,
+      ChartAutomationsHandlers.layer,
       BenchmarksHandlers.layer,
       WorkflowsHandlers.layer,
       AssignmentsHandlers.layer,

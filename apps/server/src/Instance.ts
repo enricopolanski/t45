@@ -9,6 +9,7 @@ import * as AttachmentsHttp from "./attachments/http.ts";
 import * as Authentication from "./auth/Authentication.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as AutomationRepository from "./automations/AutomationRepository.ts";
+import * as ChartAutomationRepository from "./automations/ChartAutomationRepository.ts";
 import * as AutomationsHttp from "./automations/http.ts";
 import * as Schedules from "./automations/Schedules.ts";
 import { BenchmarkRepository } from "./benchmarks/BenchmarkRepository.ts";
@@ -84,6 +85,7 @@ export const dependencies = (executionModel?: ExecutionModel) =>
     Layer.provideMerge(Collections),
     Layer.provideMerge(Schedules.layer),
     Layer.provideMerge(BenchmarkRepository.layer),
+    Layer.provideMerge(ChartAutomationRepository.layer),
     Layer.provideMerge(storeWithChats(executionModel)),
   );
 

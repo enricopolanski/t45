@@ -1,78 +1,32 @@
+import {
+  type Blueprint,
+  type BlueprintState,
+  type BlueprintTransition,
+  type Branch,
+  type Field,
+  type FieldType,
+  type Payload,
+  type Stop,
+  stops,
+  type Trigger,
+} from "@t45/contracts/models/Blueprint";
 import type { Path } from "@t45/execution-engine/core";
 
-/**
- * A chart as plain data: what the canvas draws, the editor changes and the browser stores.
- * `readBlueprint` makes one from an engine definition and `compileBlueprint` goes back.
- */
-export type Blueprint = {
-  readonly name: string;
-  readonly rootName: string;
-  /** Parents come before their children. */
-  readonly states: readonly BlueprintState[];
-  /** The state the actor starts in: a top-level state or one of its descendants. */
-  readonly initial: string;
-  readonly messages: readonly BlueprintMessage[];
-  readonly programs: readonly BlueprintProgram[];
-  readonly transitions: readonly BlueprintTransition[];
-};
-
-const fieldTypes = ["string", "number", "boolean", "unknown"] as const;
-export type FieldType = (typeof fieldTypes)[number];
-export type Field = { readonly name: string; readonly type: FieldType };
-/** One value, or named fields. No fields means the message carries nothing. */
-export type Payload = FieldType | readonly Field[];
-
-export type BlueprintState = {
-  readonly id: string;
-  readonly name: string;
-  readonly parent: string | null;
-  readonly fields: readonly Field[];
-  /** What people say about it, in words. */
-  readonly description?: string;
-  /** Where an actor starts inside this state. */
-  readonly initial?: string;
-  /** The states inside are all active at once. */
-  readonly isParallel?: boolean;
-};
-
-/** Sent to the actor from outside, or by the programs that have it in `emits`. */
-export type BlueprintMessage = { readonly name: string; readonly payload: Payload };
-
-export type BlueprintProgram = {
-  readonly name: string;
-  readonly input: readonly Field[];
-  /** Messages of the chart forwarded to the running program. */
-  readonly accepts: readonly string[];
-  /** Messages the program sends to the chart. */
-  readonly emits: readonly string[];
-};
-
-/** How the engine says a program stopped. `Stopped` is any way without a wire of its own. */
-export const stops = ["Ended", "Failed", "Cancelled", "Lost", "Stopped"] as const;
-export type Stop = (typeof stops)[number];
-
-export type Trigger =
-  | { readonly type: "message"; readonly message: string; readonly after?: string }
-  | { readonly type: "stop"; readonly program: string; readonly stop: Stop };
-
-export type Branch = {
-  readonly to: string;
-  /** Why the reducer goes this way: the questions on the way, in order, each with the answer taken. A target can have several. */
-  readonly path?: Path;
-  /** Expressions over `state` and `payload`, per target field. Missing ones are inferred. */
-  readonly values: Readonly<Record<string, string>>;
-  /** The program that runs while the actor stays in the target state. */
-  readonly starts?: string;
-};
-
-export type BlueprintTransition = {
-  readonly id: string;
-  readonly from: string;
-  /** States inside a parallel `from` that must all be active. */
-  readonly all?: readonly string[];
-  readonly on: Trigger;
-  readonly branches: readonly Branch[];
-};
+// `readBlueprint` makes a blueprint from an engine definition and `compileBlueprint` goes back.
+export { stops };
+export type {
+  Blueprint,
+  BlueprintMessage,
+  BlueprintProgram,
+  BlueprintState,
+  BlueprintTransition,
+  Branch,
+  Field,
+  FieldType,
+  Payload,
+  Stop,
+  Trigger,
+} from "@t45/contracts/models/Blueprint";
 
 /** The question asked at this depth. */
 export const getQuestion = (branches: readonly Branch[], depth = 0) =>

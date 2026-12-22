@@ -22,6 +22,7 @@
     "@t45/charts": "workspace:*",
     "@t45/contracts": "workspace:*",
     "@t45/core": "workspace:*",
+    "@t45/dynamic-renderer": "workspace:*",
     "@t45/execution-engine": "workspace:*",
     "@t45/web": "workspace:*",
     "@types/node": "catalog:",

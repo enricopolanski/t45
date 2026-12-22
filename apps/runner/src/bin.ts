@@ -21,6 +21,7 @@ import {
 } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 
+import { checkImplementation } from "./CheckImplementation.ts";
 import { makeExecutions } from "./ExecutionOrchestrator.ts";
 import { implementations } from "./programs/Capabilities.ts";
 import { makeDockerPlace } from "./programs/DockerPlace.ts";
@@ -40,6 +41,7 @@ const handlers = RunnerRpcs.toLayer(
     );
     return RunnerRpcs.of({
       runScriptForFile: scripts.runScriptForFile,
+      checkImplementation,
       ...executions,
       ...(yield* makePrograms({
         implementations,

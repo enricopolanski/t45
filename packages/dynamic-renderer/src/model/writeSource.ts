@@ -1,5 +1,8 @@
+import { CHART_PATH, ENTRY_PATH } from "@t45/contracts/models/ChartAutomation";
+
 import {
   type Blueprint,
+  type BlueprintProgram,
   type BlueprintState,
   type BlueprintTransition,
   type Branch,
@@ -31,8 +34,12 @@ function wrap(open: string, items: readonly string[], close: string) {
   const pad = open.endsWith("{") ? " " : "";
   const line = `${open}${pad}${items.join(", ")}${pad}${close}`;
   if (line.length <= WIDTH - 10 && !line.includes("\n")) return line;
-  return `${open}\n${indent(items.join(",\n"))},\n${close}`;
+  return block(open, items, close);
 }
+
+/** Items between brackets, one per line. */
+const block = (open: string, items: readonly string[], close: string) =>
+  items.length === 0 ? open + close : `${open}\n${indent(items.join(",\n"))},\n${close}`;
 
 const list = (items: readonly string[]) => wrap("[", items, "]");
 const object = (items: readonly string[]) => wrap("{", items, "}");
@@ -51,8 +58,8 @@ function writeClass(name: string, fields: readonly Field[], options?: string) {
     : `${source}\n  "${name}",\n  ${writeFields(fields)},\n${indent(options)},\n) {}`;
 }
 
-/** The TypeScript a developer would write for this chart, with its programs left to implement. */
-export function writeSource(blueprint: Blueprint): string {
+/** The drawing itself in code: its states, messages, programs and actor, and the chart they make. */
+function writeDefinition(blueprint: Blueprint): string {
   const { name: chartName, rootName, messages, programs, transitions } = blueprint;
   const nameOf = (id: string) => findState(blueprint, id).name;
 
@@ -132,27 +139,7 @@ export function writeSource(blueprint: Blueprint): string {
       );
     });
 
-  // The engine only takes implementations of programs that a transition starts.
-  const started = new Set(
-    transitions.flatMap(({ branches }) => branches.flatMap(({ starts }) => starts ?? [])),
-  );
-  const writeEntry = (name: string, isSame: (on: Trigger) => boolean) => {
-    const cases = transitions.filter(({ on }) => isSame(on));
-    return cases.length === 0 ? [] : [`${name}: ${writeReducer(blueprint, cases)}`];
-  };
-  const reducers = [
-    ...messages.flatMap(({ name }) =>
-      writeEntry(name, (on) => on.type === "message" && on.message === name),
-    ),
-    ...programs.flatMap(({ name }) => {
-      const entries = stops.flatMap((stop) =>
-        writeEntry(stop, (on) => on.type === "stop" && on.program === name && on.stop === stop),
-      );
-      return entries.length === 0 ? [] : [`${name}: ${object(entries)}`];
-    }),
-  ];
-
-  const sections = [
+  return [
     blueprint.states
       .filter(({ parent }) => parent === null)
       .flatMap(writeState)
@@ -182,35 +169,109 @@ export function writeSource(blueprint: Blueprint): string {
     ]),
     `const chart = ${chartName}.statechart({
   state: ${rootName},
-  transitions: [
-${indent(transitions.flatMap(writeTransitions).join(",\n"), "    ")},
-  ],
+${indent(`transitions: ${block("[", transitions.flatMap(writeTransitions), "]")}`)},
 });`,
-    `export const machine = chart.implement({
-${indent(
-  [
-    `reducers: {\n${indent(reducers.join(",\n"))},\n}`,
-    ...(started.size > 0
-      ? [
-          `programs: {\n${indent(
-            [...started]
-              .map((name) => `${name}: () => Effect.die("${name} isn't implemented yet.")`)
-              .join(",\n"),
-          )},\n}`,
-        ]
-      : []),
-  ].join(",\n"),
-)},
-});`,
-  ].filter((section) => section !== "");
+  ]
+    .filter((section) => section !== "")
+    .join("\n\n");
+}
 
-  const body = sections.join("\n\n");
+function writeImports(body: string) {
   const imports = [
     `import * as Core from "@t45/execution-engine/core";`,
     ...(body.includes("Effect.") ? [`import * as Effect from "effect/Effect";`] : []),
     ...(body.includes("Schema.") ? [`import * as Schema from "effect/Schema";`] : []),
   ];
   return `${imports.join("\n")}\n\n${body}\n`;
+}
+
+/** The programs that a transition starts: the engine takes no implementation of any other. */
+const getStarted = ({ programs, transitions }: Blueprint) =>
+  programs.filter(({ name }) =>
+    transitions.some(({ branches }) => branches.some(({ starts }) => starts === name)),
+  );
+
+/** The implementation of the chart, each program written by `writeProgram`. */
+function writeMachine(blueprint: Blueprint, writeProgram: (name: string) => string) {
+  const { messages, programs, transitions } = blueprint;
+  const writeEntry = (name: string, isSame: (on: Trigger) => boolean) => {
+    const cases = transitions.filter(({ on }) => isSame(on));
+    return cases.length === 0 ? [] : [`${name}: ${writeReducer(blueprint, cases)}`];
+  };
+  const reducers = [
+    ...messages.flatMap(({ name }) =>
+      writeEntry(name, (on) => on.type === "message" && on.message === name),
+    ),
+    ...programs.flatMap(({ name }) => {
+      const entries = stops.flatMap((stop) =>
+        writeEntry(stop, (on) => on.type === "stop" && on.program === name && on.stop === stop),
+      );
+      return entries.length === 0 ? [] : [`${name}: ${object(entries)}`];
+    }),
+  ];
+  const started = getStarted(blueprint).map(({ name }) => writeProgram(name));
+  const parts = [
+    `reducers: ${block("{", reducers, "}")}`,
+    ...(started.length > 0 ? [`programs: ${block("{", started, "}")}`] : []),
+  ];
+  return `export const machine = chart.implement(${block("{", parts, "}")});`;
+}
+
+/** The TypeScript a developer would write for this chart, with its programs left to implement. */
+export const writeSource = (blueprint: Blueprint) =>
+  writeImports(
+    `${writeDefinition(blueprint)}\n\n${writeMachine(
+      blueprint,
+      (name) => `${name}: () => Effect.die("${name} isn't implemented yet.")`,
+    )}`,
+  );
+
+/** chart.ts: the drawing as a module, for the code that implements it to import. */
+export const writeChart = (blueprint: Blueprint) =>
+  writeImports(writeDefinition(blueprint).replaceAll(/^(?=class |const )/gm, "export "));
+
+/**
+ * The files to start implementing a drawing with, by path. They typecheck except where a person
+ * has something to write: how a reducer decides between states, and what each program does.
+ */
+export function writeStarterFiles(blueprint: Blueprint): Readonly<Record<string, string>> {
+  const started = getStarted(blueprint);
+  const machine = writeMachine(blueprint, (name) => name);
+  const words = new Set(machine.split(/[^\w$]+/));
+  const states = blueprint.states.map(({ name }) => name).filter((name) => words.has(name));
+  const imports = [
+    `import ${wrap("{", ["chart", ...states], "}")} from "./${CHART_PATH}";`,
+    ...started.map(({ name }) => `import { program as ${name} } from "./programs/${name}.ts";`),
+  ];
+  return {
+    [ENTRY_PATH]: `${imports.join("\n")}\n\n${machine}\n`,
+    ...Object.fromEntries(
+      started.map((program) => [`programs/${program.name}.ts`, writeProgramStarter(program)]),
+    ),
+  };
+}
+
+function writeProgramStarter({ name, input, accepts, emits }: BlueprintProgram) {
+  const args = [
+    ...(input.length > 0 ? ["input"] : []),
+    ...(accepts.length > 0 ? ["receive"] : []),
+    ...(emits.length > 0 ? ["emit"] : []),
+  ];
+  const answers = emits.map((message) => `emit.${message}`).join(", ");
+  return `import * as Effect from "effect/Effect";
+
+import { ${name} } from "../${CHART_PATH}";
+
+export const program = ${name}.implement({
+  capabilities: [],
+  run: (${args.length > 0 ? `{ ${args.join(", ")} }` : ""}) =>
+    Effect.gen(function* () {
+      // Write what ${name} does here.${answers === "" ? "" : ` It answers with ${answers}.`}
+      const work: Effect.Effect<void> = undefined;
+      yield* work;
+    }),
+});
+`;
 }
 
 /** One reducer serves every transition with its trigger, so it may need to tell the states apart. */
@@ -220,11 +281,11 @@ function writeReducer(blueprint: Blueprint, cases: readonly BlueprintTransition[
   // With several states to come from, `state` is a list of them.
   const lines = [
     ...cases.flatMap(({ all }, index) =>
-      all ? [`if ("length" in state) ${results[index]!.statement}`] : [],
+      all ? [`if ("length" in state) ${toBlock(results[index]!)}`] : [],
     ),
     "switch (state._tag) {",
     ...cases.flatMap(({ from, all }, index) =>
-      all ? [] : [`  case "${findState(blueprint, from).name}":\n    ${results[index]!.statement}`],
+      all ? [] : [indent(`case "${findState(blueprint, from).name}":${toCase(results[index]!)}`)],
     ),
     "}",
   ];
@@ -236,16 +297,48 @@ function writeReducer(blueprint: Blueprint, cases: readonly BlueprintTransition[
   return value.includes("\n") ? `${head}\n${indent(value)}` : `${head} ${value}`;
 }
 
-/** The state a transition leads to, or, when it decides between states, a reminder to write the code that decides. */
-function writeResult(
-  blueprint: Blueprint,
-  transition: BlueprintTransition,
-): { readonly value?: string; readonly statement: string } {
+type Result = { readonly value?: string; readonly statement: string };
+
+/** A decision has a variable of its own, so it needs its own braces. */
+const toBlock = ({ value, statement }: Result) =>
+  value === undefined ? `{\n${indent(statement)}\n}` : statement;
+const toCase = (result: Result) =>
+  result.value === undefined ? ` ${toBlock(result)}` : `\n  ${result.statement}`;
+
+/**
+ * The state a transition leads to. When it decides between states, code that doesn't typecheck
+ * until a developer writes the decision.
+ */
+function writeResult(blueprint: Blueprint, transition: BlueprintTransition): Result {
   const targets = [...new Set(transition.branches.map(({ to }) => to))];
   if (targets.length > 1) {
-    // The description says why in words; the code that decides is the developer's.
-    const names = targets.map((to) => findState(blueprint, to).name).join(", ");
-    return { statement: `throw new Error("Pick one of ${names}.");` };
+    const nameOf = (to: string) => findState(blueprint, to).name;
+    const reasons = transition.branches.flatMap(({ to, path = [] }) =>
+      path.length === 0
+        ? []
+        : [
+            `// ${nameOf(to)}: ${path.map(({ question, answer }) => `${JSON.stringify(question)} is ${JSON.stringify(answer)}`).join(" and ")}`,
+          ],
+    );
+    const { from, all = [from], on } = transition;
+    const hasData =
+      on.type === "stop" ||
+      all.some((id) => findState(blueprint, id).fields.length > 0) ||
+      blueprint.messages.some(({ name, payload }) => name === on.message && payload.length > 0);
+    return {
+      statement: [
+        "// Write how state and payload decide the next state here.",
+        ...(hasData
+          ? []
+          : [
+              "// Neither has any data in this drawing. To decide by what a program finds out, draw an",
+              "// answer of the program for each case, instead of a question.",
+            ]),
+        ...reasons,
+        `const next: ${targets.map(nameOf).join(" | ")} = undefined;`,
+        "return next;",
+      ].join("\n"),
+    };
   }
   const [{ to, values }] = transition.branches as [Branch];
   const { name, fields } = findState(blueprint, to);

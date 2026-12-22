@@ -233,6 +233,7 @@ const make = () => {
 
   const handlers = RunnerRpcs.of({
     runScriptForFile: () => Effect.succeed(new Uint8Array([1])),
+    checkImplementation: () => Effect.succeed([]),
     respond: () => Effect.void,
     execute,
     send: (payload) =>

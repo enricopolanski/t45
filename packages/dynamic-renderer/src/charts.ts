@@ -14,14 +14,10 @@ import * as Effect from "effect/Effect";
 
 import { publication } from "./examples/publication.ts";
 import publicationSource from "./examples/publication.ts?raw";
+import type { RunnableChart } from "./store.ts";
 
-export type CodeChart = {
+export type CodeChart = RunnableChart & {
   readonly name: string;
-  readonly chart: Statechart;
-  /** Values for the fields of the state the actor starts in. */
-  readonly initial?: Readonly<Record<string, unknown>>;
-  /** The services the chart's programs need. */
-  readonly services?: Context.Context<never>;
   /** The file the actor is written in. */
   readonly source: string;
 };

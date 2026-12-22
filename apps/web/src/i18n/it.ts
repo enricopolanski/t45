@@ -1622,4 +1622,61 @@ export const it = {
   "Couldn't send your request": "Impossibile inviare la richiesta",
   "asked for support": "ha chiesto assistenza",
   "changed a step script": "ha modificato uno script del passaggio",
+  Statechart: "Diagramma di stati",
+  "Statechart automation": "Automazione con diagramma di stati",
+  "New statechart automation": "Nuova automazione con diagramma di stati",
+  "Agent automation": "Automazione con un agente",
+  "Choose what kind of automation to make.": "Scegli che tipo di automazione creare.",
+  "An agent works on a prompt: by hand, by itself on a schedule, or on workflow steps.":
+    "Un agente lavora su un prompt: avviato a mano, da solo a orari stabiliti o nei passaggi di un workflow.",
+  "A process you draw step by step, with TypeScript code from programmers. It can't run yet.":
+    "Un processo che disegni passo per passo, con codice TypeScript scritto da programmatori. Non si può ancora eseguire.",
+  "It starts with a small example drawing for you to change.":
+    "Inizia con un piccolo disegno di esempio da modificare.",
+  "e.g. Approve an invoice": "es. Approvare una fattura",
+  Drawing: "Disegno",
+  Code: "Codice",
+  "Saving…": "Salvataggio…",
+  "T45 checks this automation's code, but can't run it yet.":
+    "T45 controlla il codice di questa automazione, ma non può ancora eseguirla.",
+  "This automation is archived.": "Questa automazione è archiviata.",
+  "Someone else saved this automation since you opened it, so your changes aren't saved. Reload it to go on from their version.":
+    "Qualcun altro ha salvato questa automazione da quando l'hai aperta, quindi le tue modifiche non sono salvate. Ricaricala per continuare dalla sua versione.",
+  "Give the automation a name.": "Dai un nome all'automazione.",
+  "The drawing has a mistake, shown above it, so it can't be saved.":
+    "Il disegno ha un errore, indicato sopra, e quindi non si può salvare.",
+  "There are too many files or too much code to save.":
+    "Ci sono troppi file o troppo codice da salvare.",
+  'Archive "{0}" for good?': 'Archiviare definitivamente "{0}"?',
+  "Its drawing and code can't be opened again.":
+    "Il disegno e il codice non si potranno più aprire.",
+  "Create starter files": "Crea file iniziali",
+  "The files are all there already": "I file ci sono già tutti",
+  "No TypeScript files added": "Nessun file TypeScript aggiunto",
+  "Left out, because of their names: {0}": "Esclusi per via del nome: {0}",
+  "Upload files": "Carica file",
+  "Upload folder": "Carica cartella",
+  "Download all": "Scarica tutto",
+  "Check code": "Controlla codice",
+  "Save and check code": "Salva e controlla codice",
+  "Checking…": "Controllo in corso…",
+  "Not checked": "Non controllato",
+  "Typechecks and compiles": "Tipi corretti, il codice compila",
+  "1 error": "1 errore",
+  "{0} errors": "{0} errori",
+  Errors: "Errori",
+  "From the last check, before your changes.": "Dall'ultimo controllo, prima delle tue modifiche.",
+  "Starter for {0}": "Modello per {0}",
+  "Made from the drawing. Copy what your {0} is missing.":
+    "Viene generato dal disegno. Copia da qui ciò che manca nel tuo {0}.",
+  "The drawing has a mistake, so the code can't be checked: {0}":
+    "Il disegno ha un errore, quindi il codice non si può controllare: {0}",
+  "Made from the drawing. The other files import from it.":
+    "Viene generato dal disegno. Gli altri file importano da qui.",
+  Rename: "Rinomina",
+  "Rename {0}": "Rinomina {0}",
+  'Delete "{0}"?': 'Eliminare "{0}"?',
+  "A path such as programs/Upload.ts that no other file has, with letters, digits, - and _. chart.ts is made from the drawing.":
+    "Un percorso come programs/Upload.ts che nessun altro file ha, con lettere, cifre, - e _. chart.ts viene generato dal disegno.",
+  "Delete {0}": "Elimina {0}",
 } satisfies Record<Message, string>;

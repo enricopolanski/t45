@@ -1,3 +1,4 @@
+import { CheckFailed } from "@t45/contracts/models/ChartAutomation";
 import { AnswerInvalid, QuestionGone, RunnerRpcs } from "@t45/contracts/resources/Runner";
 import { AlreadyStarted, NotRunning } from "@t45/execution-engine/protocol";
 import { env } from "cloudflare:workers";
@@ -36,6 +37,8 @@ const handlers = RunnerRpcs.toLayer(
   Effect.map(scripts, ({ runScriptForFile }) =>
     RunnerRpcs.of({
       runScriptForFile,
+      checkImplementation: () =>
+        Effect.fail(new CheckFailed({ reason: "This runner can't check code yet." })),
       execute,
       send: (payload) => Effect.promise(() => executionOf(payload.rootId).send(payload)),
       cancel: (payload) => Effect.promise(() => executionOf(payload.rootId).cancel(payload)),

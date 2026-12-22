@@ -27,4 +27,17 @@
 - [ ] Exercise the workflow assistant inside a real microVM on a machine with KVM: confirm that the MCP process runs in `/work`, a reply written through `sandbox.write` wakes its filesystem watcher, and all five operations return confirmed results. Local bundled-tool checks do not verify guest filesystem notifications.
 - [ ] Use the seeded Workflow designer in a real conversation to produce and save a blueprint; the seed, shared schemas and packaged tools have been checked separately.
 
+## Programs instead of agents
+
+An idea to work out, not a decided design. To the engine an agent is already just one implementation of a program: a chart sees only its input, its messages and how it stopped. In the rest of T45, people build automations from agents, and only people and agents have an id and a role of their own.
+
+What the design already says: a program is an actor, and an actor declares from whom it accepts messages ([execution engine](docs/planning/execution-engine.md), Charts and programs, 2 and 7), and whoever acts in T45 does so with their own id and role, never on someone's behalf ([actors](docs/planning/actor-implementation.md)). What it doesn't say: that a program is such an actor. The execution engine leaves permissions out, and its history records a command's sender as a run's id or as `outside`, not who it was.
+
+- [ ] Automations are built from programs. An agent is one kind, with its instructions, model, skills and tools as settings; a script is another. Existing agents carry over as programs of that kind.
+- [ ] A saved program is an actor with its own id and role, under the same rules as people. A run's id only says which execution it was, and grants nothing.
+- [ ] The history names the program that did something, and the automation run it was part of.
+- [ ] Decide who grants a program its role, since its code can be uploaded. Proposal: an admin does, and a new program starts without access.
+- [ ] Decide what stays an agent's alone. Proposal: chatting with people, on the Chat page and when mentioned.
+- [ ] Once decided, write it into the execution engine's design, which says that permissions aren't part of it.
+
 Other unresolved investigations and product questions are consolidated in [cleanup.md](docs/planning/cleanup.md).

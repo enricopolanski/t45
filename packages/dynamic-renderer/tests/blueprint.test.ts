@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - The compiler reads its files from the disk.
 import { assert, it } from "@effect/vitest";
 import * as Core from "@t45/execution-engine/core";
 import { onboarding } from "@t45/execution-engine/examples/onboarding";
@@ -6,7 +7,11 @@ import { trafficLight } from "@t45/execution-engine/examples/traffic-light";
 import * as ParallelChecks from "@t45/execution-engine/examples/xstate-examples/parallel-checks";
 import * as TrafficLight from "@t45/execution-engine/examples/xstate-examples/traffic-light";
 import { toMermaid } from "@t45/execution-engine/visualizer/sketch";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
 import { publication } from "../src/examples/publication.ts";
@@ -29,7 +34,7 @@ import {
 } from "../src/model/editBlueprint.ts";
 import { findProblems } from "../src/model/findProblems.ts";
 import { readBlueprint } from "../src/model/readBlueprint.ts";
-import { writeSource } from "../src/model/writeSource.ts";
+import { writeChart, writeSource, writeStarterFiles } from "../src/model/writeSource.ts";
 
 it.each([
   { chart: approval },
@@ -388,4 +393,60 @@ it("comments on states survive a copy, the code written for it, and an edit of t
       ),
       comments,
     );
+});
+
+/** The lines the compiler refuses in a folder of its own, each once. */
+function findRefusedLines(files: Readonly<Record<string, string>>) {
+  const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t45-chart-"));
+  try {
+    for (const [path, source] of Object.entries(files)) {
+      const file = NodePath.join(folder, path);
+      NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+      NodeFS.writeFileSync(file, source);
+    }
+    NodeFS.symlinkSync(
+      NodePath.join(import.meta.dirname, "../node_modules"),
+      NodePath.join(folder, "node_modules"),
+    );
+    const { stdout } = NodeChildProcess.spawnSync(
+      NodePath.join(import.meta.dirname, "../../../node_modules/.bin/tsc"),
+      (
+        "--ignoreConfig --pretty false --noEmit --strict --skipLibCheck --target esnext " +
+        "--module preserve --allowImportingTsExtensions implementation.ts"
+      ).split(" "),
+      { cwd: folder, encoding: "utf8" },
+    );
+    return stdout
+      .split("\n")
+      .filter((line) => line !== "" && !line.startsWith(" "))
+      .map((line) => {
+        const [, path = "", number = ""] = /^([^(]+)\((\d+),/.exec(line) ?? [];
+        return files[path]?.split("\n")[Number(number) - 1]?.trim() ?? line;
+      });
+  } finally {
+    NodeFS.rmSync(folder, { recursive: true });
+  }
+}
+
+it("the code to start with is refused exactly where a decision or a program is to be written", () => {
+  const { idle, done, blueprint } = makeWorkingDraft();
+  const next = blueprint.transitions.find(
+    ({ from, on }) => from === idle && on.type === "message" && on.message === "SOMETHING_HAPPENS2",
+  )!;
+  const branched = updateTransition(blueprint, next.id, {
+    branches: [makeBranch(blueprint, idle, done), ...next.branches],
+  });
+  const files = { "chart.ts": writeChart(branched), ...writeStarterFiles(branched) };
+  const decision = "const next: Finished | NewStep = undefined;";
+  const work = "const work: Effect.Effect<void> = undefined;";
+  assert.deepEqual(findRefusedLines(files), [decision, work]);
+  const written = Object.fromEntries(
+    Object.entries(files).map(([path, source]) => [
+      path,
+      source
+        .replace(decision, "const next = new Finished();")
+        .replace(work, "const work = Effect.void;"),
+    ]),
+  );
+  assert.deepEqual(findRefusedLines(written), []);
 });

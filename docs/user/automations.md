@@ -1,6 +1,14 @@
 # Automations
 
-An automation is a prompt for an agent, run in a new chat each time. Admins manage them under **Settings › Automations**; a workflow step can also run one.
+An automation is a prompt for an agent, run in a new chat each time. Admins manage automations under **Settings › Automations**; a workflow step can also run one.
+
+## Statechart automations
+
+**New automation** also offers a **Statechart automation**: a process you draw as steps and what leads from one to the next, instead of a prompt. T45 can't run these yet; they are there to draw a process, try it out by hand and write its code.
+
+Programmers add that code in TypeScript on the **Code** tab, or upload it. `implementation.ts` holds the reducers, which choose the next step, and `programs/` holds the work that steps do by themselves. **Create starter files** writes what the drawing already settles and leaves the rest as errors, so **Check code** passes only once every decision and program is written. Files can import only each other, `chart.ts`, which T45 makes from the drawing, `effect`, `@t45/execution-engine/core` and `@t45/charts/capabilities`. After you change the drawing, the starter for `implementation.ts` shows what to add. T45 on Cloudflare can't check code yet.
+
+Steps and messages drawn in T45 can't carry data yet, so a question's code has nothing to decide by. When the choice depends on what a program finds out, give the program a different answer for each case.
 
 ## Running by itself
 

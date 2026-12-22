@@ -11,6 +11,7 @@ import * as Struct from "effect/Struct";
 import { Agent, AGENT_SETUP_PATHS } from "../models/Agent.ts";
 import { ATTACHMENT_MAX_FILE_BYTES } from "../models/Attachment.ts";
 import { Capability } from "../models/Capability.ts";
+import { CheckFailed, Diagnostic, SourceFiles } from "../models/ChartAutomation.ts";
 import { FilesByPath, Translations, TrimmedNonEmptyString } from "../models/primitives.ts";
 import { SkillSetup } from "../models/Skill.ts";
 
@@ -101,6 +102,13 @@ export const ScriptFileRequest = Schema.Struct({
   template: ScriptFileBytes,
 });
 export type ScriptFileRequest = typeof ScriptFileRequest.Type;
+
+export const ImplementationRequest = Schema.Struct({
+  /** The code of chart.ts, made from the drawing. */
+  chart: Schema.String,
+  files: SourceFiles,
+});
+export type ImplementationRequest = typeof ImplementationRequest.Type;
 
 export const ExecutionUpdate = Schema.Union([
   Schema.TaggedStruct("sessions", { sessions: Schema.Array(Session.Info) }),
@@ -200,6 +208,12 @@ export const RunnerRpcs = RpcGroup.make(
     payload: ScriptFileRequest,
     success: ScriptFileBytes,
     error: ExecutionFailed,
+  }),
+  /** Typechecks and compiles a chart automation's code, without running it. No diagnostics means it passes. */
+  Rpc.make("checkImplementation", {
+    payload: ImplementationRequest,
+    success: Schema.Array(Diagnostic),
+    error: CheckFailed,
   }),
   Rpc.make("execute", {
     payload: ExecutionRequest,

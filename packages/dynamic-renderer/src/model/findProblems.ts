@@ -1,19 +1,10 @@
+import { isClassName, isIdentifier } from "@t45/contracts/models/Blueprint";
+
 import { type Blueprint, type Field, findState, getProgramsOf, getTag } from "./blueprint.ts";
 import { compileBlueprint } from "./compileBlueprint.ts";
 import { resolveEntry } from "./editBlueprint.ts";
 
 export type Problem = { readonly message: string; readonly state?: string };
-
-const isIdentifier = (name: string) => /^[A-Za-z_$][\w$]*$/.test(name);
-
-/** Whether a class can have this name: `new` and `default` are words of the language. */
-function isClassName(name: string) {
-  try {
-    return Boolean(new Function(`class ${name} {}`));
-  } catch {
-    return false;
-  }
-}
 
 /** What keeps a blueprint from becoming code. Rules the engine checks stay with the engine. */
 export function findProblems(blueprint: Blueprint): readonly Problem[] {

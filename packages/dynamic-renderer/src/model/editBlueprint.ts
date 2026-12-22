@@ -1,3 +1,4 @@
+import { generateId } from "@t45/contracts/models/primitives";
 import type { Step } from "@t45/execution-engine/core";
 
 import {
@@ -13,8 +14,6 @@ import {
   getProgramsOf,
   type Trigger,
 } from "./blueprint.ts";
-
-const makeId = () => Math.random().toString(36).slice(2, 10);
 
 export const makeUnique = (name: string, taken: readonly string[]) => {
   if (!taken.includes(name)) return name;
@@ -35,7 +34,7 @@ const matchNames = (
   );
 
 export function makeBlueprint(name: string): Blueprint {
-  const [idle, done] = [makeId(), makeId()];
+  const [idle, done] = [generateId(), generateId()];
   return {
     name,
     rootName: `${name}State`,
@@ -48,7 +47,7 @@ export function makeBlueprint(name: string): Blueprint {
     programs: [],
     transitions: [
       {
-        id: makeId(),
+        id: generateId(),
         from: idle,
         on: { type: "message", message: "SOMETHING_HAPPENS" },
         branches: [{ to: done, values: {} }],
@@ -137,7 +136,7 @@ function moveWiresInside(blueprint: Blueprint, parent: string | null | undefined
 
 /** A new state stands right after another one, or last. */
 export function addState(blueprint: Blueprint, parent: string | null, after?: string) {
-  const id = makeId();
+  const id = generateId();
   const name = makeUnique(
     "NewStep",
     blueprint.states.map(({ name }) => name),
@@ -273,7 +272,7 @@ export function connect(blueprint: Blueprint, from: string, on: Trigger | undefi
       blueprint: updateTransition(blueprint, known.id, { branches }),
     };
   }
-  const id = makeId();
+  const id = generateId();
   const { name: message, blueprint: added } = on
     ? { name: "", blueprint }
     : addMessage(blueprint, "SOMETHING_HAPPENS");

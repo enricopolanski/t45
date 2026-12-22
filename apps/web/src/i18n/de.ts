@@ -1621,6 +1621,64 @@ export const de = {
   "Couldn't send your request": "Deine Anfrage konnte nicht gesendet werden",
   "asked for support": "hat Support angefragt",
   "changed a step script": "hat ein Schrittskript geändert",
+  Statechart: "Zustandsdiagramm",
+  "Statechart automation": "Automatisierung als Zustandsdiagramm",
+  "New statechart automation": "Neue Automatisierung als Zustandsdiagramm",
+  "Agent automation": "Automatisierung mit einem Agenten",
+  "Choose what kind of automation to make.":
+    "Wähle, welche Art von Automatisierung du erstellen möchtest.",
+  "An agent works on a prompt: by hand, by itself on a schedule, or on workflow steps.":
+    "Ein Agent bearbeitet einen Prompt: von Hand gestartet, von selbst nach Zeitplan oder in Workflow-Schritten.",
+  "A process you draw step by step, with TypeScript code from programmers. It can't run yet.":
+    "Ein Prozess, den du Schritt für Schritt zeichnest, mit TypeScript-Code von Programmierern. Er kann noch nicht ausgeführt werden.",
+  "It starts with a small example drawing for you to change.":
+    "Sie beginnt mit einer kleinen Beispielzeichnung, die du ändern kannst.",
+  "e.g. Approve an invoice": "z. B. Rechnung freigeben",
+  Drawing: "Zeichnung",
+  Code: "Code",
+  "Saving…": "Wird gespeichert…",
+  "T45 checks this automation's code, but can't run it yet.":
+    "T45 prüft den Code dieser Automatisierung, kann sie aber noch nicht ausführen.",
+  "This automation is archived.": "Diese Automatisierung ist archiviert.",
+  "Someone else saved this automation since you opened it, so your changes aren't saved. Reload it to go on from their version.":
+    "Jemand anderes hat diese Automatisierung gespeichert, seit du sie geöffnet hast. Deine Änderungen sind daher nicht gespeichert. Lade sie neu, um mit der anderen Version weiterzuarbeiten.",
+  "Give the automation a name.": "Gib der Automatisierung einen Namen.",
+  "The drawing has a mistake, shown above it, so it can't be saved.":
+    "Die Zeichnung hat einen Fehler, der über ihr steht, und kann daher nicht gespeichert werden.",
+  "There are too many files or too much code to save.":
+    "Es sind zu viele Dateien oder zu viel Code, um sie zu speichern.",
+  'Archive "{0}" for good?': "„{0}“ endgültig archivieren?",
+  "Its drawing and code can't be opened again.":
+    "Zeichnung und Code lassen sich danach nicht mehr öffnen.",
+  "Create starter files": "Startdateien erstellen",
+  "The files are all there already": "Die Dateien sind schon alle da",
+  "No TypeScript files added": "Keine TypeScript-Dateien hinzugefügt",
+  "Left out, because of their names: {0}": "Wegen ihrer Namen ausgelassen: {0}",
+  "Upload files": "Dateien hochladen",
+  "Upload folder": "Ordner hochladen",
+  "Download all": "Alle herunterladen",
+  "Check code": "Code prüfen",
+  "Save and check code": "Speichern und Code prüfen",
+  "Checking…": "Wird geprüft…",
+  "Not checked": "Nicht geprüft",
+  "Typechecks and compiles": "Typen stimmen, Code kompiliert",
+  "1 error": "1 Fehler",
+  "{0} errors": "{0} Fehler",
+  Errors: "Fehler",
+  "From the last check, before your changes.": "Aus der letzten Prüfung, vor deinen Änderungen.",
+  "Starter for {0}": "Vorlage für {0}",
+  "Made from the drawing. Copy what your {0} is missing.":
+    "Wird aus der Zeichnung erzeugt. Kopiere daraus, was in deiner {0} fehlt.",
+  "The drawing has a mistake, so the code can't be checked: {0}":
+    "Die Zeichnung hat einen Fehler, daher kann der Code nicht geprüft werden: {0}",
+  "Made from the drawing. The other files import from it.":
+    "Wird aus der Zeichnung erzeugt. Die anderen Dateien importieren daraus.",
+  Rename: "Umbenennen",
+  "Rename {0}": "{0} umbenennen",
+  'Delete "{0}"?': "„{0}“ löschen?",
+  "A path such as programs/Upload.ts that no other file has, with letters, digits, - and _. chart.ts is made from the drawing.":
+    "Ein Pfad wie programs/Upload.ts, den keine andere Datei hat, mit Buchstaben, Ziffern, - und _. chart.ts wird aus der Zeichnung erzeugt.",
+  "Delete {0}": "{0} löschen",
 } as const;
 
 export type Message = keyof typeof de;
