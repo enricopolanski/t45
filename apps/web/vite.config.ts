@@ -57,13 +57,23 @@ const isolatedUnitTestProject = {
 
 // Browser dev is single-origin: the backend port is proxied through this
 // server so the app works from any origin (localhost, LAN, phone).
-// PORT is set by scripts/dev.ts.
-function resolveDevProxyTarget(backendPort: string | undefined): string | undefined {
+// HOST and PORT are set by scripts/dev.ts.
+function resolveDevProxyTarget(
+  backendHost: string | undefined,
+  backendPort: string | undefined,
+): string | undefined {
   const port = Number(backendPort?.trim());
-  return Number.isInteger(port) && port > 0 ? `http://localhost:${port}/` : undefined;
+  if (!Number.isInteger(port) || port <= 0) return undefined;
+  // An address, not `localhost`: a name with two addresses gives each 250 ms to connect, which
+  // fails requests with a 502 whenever this process is busy for longer.
+  const host =
+    backendHost === "localhost" || backendHost === "::1"
+      ? backendHost.replace("::1", "[::1]")
+      : "127.0.0.1";
+  return `http://${host}:${port}/`;
 }
 
-const devProxyTarget = resolveDevProxyTarget(process.env.PORT);
+const devProxyTarget = resolveDevProxyTarget(process.env.HOST, process.env.PORT);
 
 // Vite's dev server sends JS uncompressed. Compressing responses reduces
 // transfer time when the browser connects over a shared origin (LAN).
