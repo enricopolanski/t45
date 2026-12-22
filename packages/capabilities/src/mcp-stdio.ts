@@ -30,7 +30,7 @@ interface Request {
 }
 
 /** Serves the program's tools as an MCP server on stdin and stdout. */
-export const serve = ({ name, tools, failure }: ToolProgram) => {
+export const serve = ({ name, instructions, tools, failure }: ToolProgram) => {
   const send = (message: unknown) => process.stdout.write(`${JSON.stringify(message)}\n`);
   NodeReadline.createInterface({ input: process.stdin }).on("line", async (line) => {
     if (!line.trim()) return;
@@ -48,6 +48,7 @@ export const serve = ({ name, tools, failure }: ToolProgram) => {
           protocolVersion: message.params?.protocolVersion ?? "2025-06-18",
           capabilities: { tools: {} },
           serverInfo: { name, version: "1.0.0" },
+          ...(instructions === undefined ? {} : { instructions }),
         });
       case "tools/list":
         return reply({ tools: tools.map(({ call: _call, ...tool }) => tool) });

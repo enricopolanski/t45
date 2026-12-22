@@ -36,6 +36,17 @@ Registration, approval, and deactivation rules still apply.
 
 The Playwright E2Es are mandatory in pre-commit. Run them on their own with `vp run --filter @t45/e2e test`. They drive the development app at `http://localhost:5733` as the people of an organization, each in a browser of their own, and start no agent. A running `vp run dev` is used as is; with none, Playwright starts one with a fresh home in the system temp folder (`t45-e2e`) and stops it after the run. They use the Chromium installed by setup; a missing browser fails the check. Browser traces on failure live under `e2e/test-results`.
 
+### Working with a deployed T45 over MCP
+
+`packages/mcp` is an MCP server that gives an agent every operation of the web app, plus file upload and download, as the person whose access token it has. `.mcp.json` registers it as `t45` for Claude Code in this repository. On the target server, an admin creates a token on the **Access tokens** collection's page; put it in the gitignored `.env.mcp` at the repository root, then restart Claude Code:
+
+```sh
+T45_URL=https://t45.example.com
+T45_TOKEN=<the token>
+```
+
+Changes are real: the token has its person's full role, so use a person with only the access the work needs, and delete the token's record to end it. Tools that only read are marked as such, so an MCP client can allow them without asking (`mcp__t45__workflows_getTicket`). The tools come from this checkout's contract, so an operation only the deployed server has is missing, and one it lacks fails. For a development instance, also set `T45_INSTANCE_ID`.
+
 ### State and ports
 
 Dev state lives in the gitignored `.t45/userdata` of the checkout you launch from, even when `DATA_DIR` is set; an explicit `--home-dir` wins. Never run a development server against the live `~/.t3/userdata`.

@@ -583,6 +583,22 @@ importers:
         specifier: 1.0.0
         version: 1.0.0(@opentelemetry/api@1.9.0)(@types/node@24.12.4)(@vitest/ui@5.0.1)(esbuild@0.28.2)(jiti@2.7.0)(jsdom@30.1.0(@noble/hashes@1.8.0))(msw@2.12.11(@types/node@24.12.4)(typescript@7.0.2))(terser@5.48.0)(tsx@4.23.15)(typescript@7.0.2)(unrun@0.2.39)(yaml@2.9.0)
 
+  packages/mcp:
+    dependencies:
+      '@t45/capabilities':
+        specifier: workspace:*
+        version: link:../capabilities
+      '@t45/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      effect:
+        specifier: 4.1.0
+        version: 4.1.0
+    devDependencies:
+      '@types/node':
+        specifier: 24.12.4
+        version: 24.12.4
+
   scripts:
     dependencies:
       '@effect/platform-node':
