@@ -13,7 +13,7 @@ import {
 import {
   type Box,
   footOf,
-  getAlsoLines,
+  getHeadLines,
   getQuestionLines,
   headOf,
   HEADER,
@@ -171,7 +171,7 @@ function CardView({
     );
   const isBox = card.kind === "group" || card.kind === "parallel";
   const isDecision = false;
-  const also = isDecision ? [] : getAlsoLines(card, sizeOf(card).width);
+  const said = isDecision ? [] : getHeadLines(card, sizeOf(card).width);
   return (
     <div
       data-card={card.id}
@@ -261,15 +261,15 @@ function CardView({
             </span>
           ) : null}
         </div>
-        {also.map((line) => (
+        {said.map((line, index) => (
           <div
-            key={line}
+            key={index}
             className="px-3 whitespace-nowrap"
             style={{
               fontSize: 12,
               lineHeight: "16px",
               color: "#616e7c",
-              marginTop: line === also[0] ? -4 : 0,
+              marginTop: index === 0 ? -4 : 0,
             }}
           >
             {line}

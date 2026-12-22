@@ -79,6 +79,7 @@ export function readBlueprint(definition: Definition): Blueprint {
       name: definition.id,
       parent,
       fields: (readFields(state) ?? []).filter(({ name }) => !regions.includes(name)),
+      ...(definition.description !== undefined && { description: definition.description }),
       ...(definition.type === "compound" && { initial: getPath(definition.initial) }),
       ...(definition.type === "parallel" && { isParallel: true }),
     });

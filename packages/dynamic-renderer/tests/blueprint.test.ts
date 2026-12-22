@@ -16,6 +16,7 @@ import {
   addProgram,
   addState,
   connect,
+  describeState,
   findTrigger,
   makeBlueprint,
   makeBranch,
@@ -340,4 +341,51 @@ it("the questions and answers of a decision survive a copy and the code written 
   for (const chart of [compileBlueprint(blueprint), load(writeSource(blueprint))])
     assert.equal(toMermaid(chart), graph);
   assert.deepEqual(readBlueprint(compileBlueprint(blueprint).definition), blueprint);
+});
+
+class Reviewing extends Core.State<Reviewing>()(
+  "Reviewing",
+  {},
+  { description: 'Legal reads it, "as is".' },
+) {}
+class Printing extends Core.State<Printing>()("Printing", {}, { description: "Two copies." }) {}
+class Mailing extends Core.State<Mailing>()("Mailing", {}) {}
+class Sending extends Core.State<Sending>()(
+  "Sending",
+  {},
+  { description: "Both at once.", parallel: [Printing, Mailing] },
+) {}
+class Contract extends Core.State<Contract>()(
+  "Contract",
+  {},
+  { states: [Reviewing, Sending], initial: Reviewing },
+) {}
+
+it("comments on states survive a copy, the code written for it, and an edit of the drawing", () => {
+  const { definition } = Core.Actor()("Contracts", {
+    incoming: Core.MessageGroup.make(Core.Message.make("APPROVE")),
+  }).statechart({
+    state: Contract,
+    transitions: [Core.transition({ from: Reviewing, tag: "APPROVE", to: Sending })],
+  });
+  const read = readBlueprint(definition);
+  const blueprint = describeState(
+    describeState(read, "Sending/Mailing", "By courier.\nNever by post."),
+    "Sending/Printing",
+    "",
+  );
+  const comments = {
+    Reviewing: 'Legal reads it, "as is".',
+    Sending: "Both at once.",
+    Mailing: "By courier.\nNever by post.",
+  };
+  for (const { definition } of [compileBlueprint(blueprint), load(writeSource(blueprint))])
+    assert.deepEqual(
+      Object.fromEntries(
+        readBlueprint(definition).states.flatMap(({ name, description }) =>
+          description === undefined ? [] : [[name, description]],
+        ),
+      ),
+      comments,
+    );
 });

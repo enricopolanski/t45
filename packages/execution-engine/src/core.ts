@@ -33,7 +33,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 export type State<Id extends string = string> = Schema.Top &
   (abstract new (...args: never[]) => unknown) & {
-    readonly definition: { readonly id: Id } & (
+    readonly definition: { readonly id: Id; readonly description?: string } & (
       | { readonly type: "atomic" }
       | { readonly type: "parallel"; readonly states: States }
       | {
@@ -83,7 +83,10 @@ type RegionFields<Regions extends States> = {
   >;
 };
 
-type CompoundOptions<TStates extends States> = {
+/** What a drawing says about the state, in words. */
+type StateWords = { readonly description?: string };
+
+type CompoundOptions<TStates extends States> = StateWords & {
   readonly states: TStates & UniqueIds<TStates>;
   readonly initial: NoInfer<SnapshotState<TStates[number]>>;
   readonly parallel?: never;
@@ -116,7 +119,11 @@ export function State<Self>() {
   function defineState<const Id extends string, const Fields extends Schema.Struct.Fields>(
     id: Id,
     fields: Fields,
-    options?: undefined,
+    options?: StateWords & {
+      readonly states?: never;
+      readonly initial?: never;
+      readonly parallel?: never;
+    },
   ): ReturnType<typeof taggedClass<Id, Fields>> & {
     readonly definition: { readonly id: Id; readonly type: "atomic" };
   };
@@ -127,7 +134,7 @@ export function State<Self>() {
   >(
     id: Id,
     fields: Fields,
-    options: {
+    options: StateWords & {
       readonly parallel: Regions & UniqueIds<Regions>;
       readonly states?: never;
       readonly initial?: never;
@@ -158,14 +165,17 @@ export function State<Self>() {
   function defineState<const Id extends string, const Fields extends Schema.Struct.Fields>(
     id: Id,
     fields: Fields,
-    options?:
-      | {
-          readonly states: States;
-          readonly initial: State;
-        }
-      | { readonly parallel: States },
+    {
+      description,
+      ...options
+    }: StateWords & {
+      readonly states?: States | undefined;
+      readonly initial?: State | undefined;
+      readonly parallel?: States | undefined;
+    } = {},
   ) {
-    if (options && "parallel" in options) {
+    const words = description === undefined ? {} : { description };
+    if (options.parallel) {
       const regions = options.parallel;
       if (
         !regions.length ||
@@ -186,22 +196,18 @@ export function State<Self>() {
         }),
       );
       return Object.assign(taggedClass(id, { ...fields, ...regionFields }), {
-        definition: { id, type: "parallel", states: regions } as const,
+        definition: { id, ...words, type: "parallel", states: regions } as const,
       });
     }
-    if (options !== undefined && !containsState(options.states, options.initial, false)) {
+    const { states, initial } = options;
+    if (states && !containsState(states, initial, false)) {
       throw new Error("The initial state must be a descendant.");
     }
 
     const definition =
-      options === undefined
-        ? ({ id, type: "atomic" } as const)
-        : ({
-            id,
-            type: "compound",
-            states: options.states,
-            initial: options.initial,
-          } as const);
+      states && initial
+        ? ({ id, ...words, type: "compound", states, initial } as const)
+        : ({ id, ...words, type: "atomic" } as const);
 
     return Object.assign(taggedClass(id, fields), { definition });
   }

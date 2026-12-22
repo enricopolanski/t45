@@ -192,6 +192,16 @@ export function updateState(
   });
 }
 
+/** Without words, the state has no description. */
+export const describeState = (blueprint: Blueprint, id: string, words: string): Blueprint => ({
+  ...blueprint,
+  states: blueprint.states.map((state) => {
+    if (state.id !== id) return state;
+    const { description: _, ...rest } = state;
+    return words === "" ? rest : { ...rest, description: words };
+  }),
+});
+
 /** Keeps a branch's expressions working when fields they read, or set in its target, are renamed. */
 function renameFields(
   branch: Branch,

@@ -27,11 +27,8 @@ const schemas = {
 const makeFields = (fields: readonly Field[]): Schema.Struct.Fields =>
   Object.fromEntries(fields.map(({ name, type }) => [name, schemas[type]]));
 
-const makeClass = (
-  name: string,
-  fields: readonly Field[],
-  options?: { states: Core.State[]; initial: Core.State } | { parallel: Core.State[] },
-) => Core.State()(name, makeFields(fields), options as never) as Core.State;
+const makeClass = (name: string, fields: readonly Field[], options: object) =>
+  Core.State()(name, makeFields(fields), options as never) as Core.State;
 
 function makeMessage(name: string, payload: Payload) {
   if (typeof payload === "string") return Core.Message.make(name, { payload: schemas[payload] });
@@ -45,9 +42,12 @@ function makeClasses(blueprint: Blueprint) {
   function define(state: BlueprintState) {
     const children = getChildren(blueprint, state.id);
     children.forEach(define);
-    const { name, fields, isParallel } = state;
+    const { name, fields, isParallel, description } = state;
     const regions = { parallel: children.map(({ id }) => classes.get(id)!) };
-    const options = children.length > 0 ? (isParallel ? regions : nest(state)) : undefined;
+    const options = {
+      ...(description !== undefined && { description }),
+      ...(children.length > 0 && (isParallel ? regions : nest(state))),
+    };
     classes.set(state.id, makeClass(name, fields, options));
   }
   const nest = ({ id, initial = "" }: { id: string | null; initial?: string | undefined }) => ({

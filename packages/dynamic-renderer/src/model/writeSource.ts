@@ -58,14 +58,20 @@ export function writeSource(blueprint: Blueprint): string {
 
   const writeChildren = (parent: string | null) =>
     list(getChildren(blueprint, parent).map(({ name }) => name));
-  const writeNested = (parent: string | null, initial: string) =>
-    object([`states: ${writeChildren(parent)}`, `initial: ${nameOf(initial)}`]);
+  const listNested = (parent: string | null, initial: string) => [
+    `states: ${writeChildren(parent)}`,
+    `initial: ${nameOf(initial)}`,
+  ];
   function writeState(state: BlueprintState): string[] {
-    const regions = state.isParallel ? `{ parallel: ${writeChildren(state.id)} }` : undefined;
-    const nested = state.initial === undefined ? regions : writeNested(state.id, state.initial);
+    const { id, name, fields, description, initial, isParallel } = state;
+    const options = [
+      ...(description === undefined ? [] : [`description: ${JSON.stringify(description)}`]),
+      ...(isParallel ? [`parallel: ${writeChildren(id)}`] : []),
+      ...(initial === undefined ? [] : listNested(id, initial)),
+    ];
     return [
-      ...getChildren(blueprint, state.id).flatMap(writeState),
-      writeClass(state.name, state.fields, nested),
+      ...getChildren(blueprint, id).flatMap(writeState),
+      writeClass(name, fields, options.length > 0 ? object(options) : undefined),
     ];
   }
 
@@ -151,7 +157,7 @@ export function writeSource(blueprint: Blueprint): string {
       .filter(({ parent }) => parent === null)
       .flatMap(writeState)
       .join("\n"),
-    writeClass(rootName, [], writeNested(null, blueprint.initial)),
+    writeClass(rootName, [], object(listNested(null, blueprint.initial))),
     // An object of their own, because a state or a program may have the same name.
     `const messages = {\n${indent(
       messages

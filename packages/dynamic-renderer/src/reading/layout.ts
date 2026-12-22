@@ -35,8 +35,14 @@ const rowWidth = ({ kind, text, note = "", depth }: Row) =>
   (kind === "program" ? 46 : 28);
 
 const ALSO_WIDTH = 230;
+/** What a card says under its title: the words people gave its state, then who else leads to it. */
+export const getHeadLines = (card: Card, width: number) => [
+  ...wrap(card.description?.split(/\s+/) ?? [], width - 28),
+  ...getAlsoLines(card, width),
+];
+
 /** Who else leads to a card, broken into lines between the names. */
-export function getAlsoLines({ alsoFrom }: Card, width: number) {
+function getAlsoLines({ alsoFrom }: Card, width: number) {
   const lines: string[] = [];
   for (const [index, name] of alsoFrom.entries()) {
     const part = `${index === 0 ? "also from " : ""}${name}${index === alsoFrom.length - 1 ? "" : ", "}`;
@@ -54,7 +60,7 @@ export const footOf = ({ rows }: Card) => {
 };
 
 export function headOf(card: Card, width: number) {
-  const lines = getAlsoLines(card, width).length;
+  const lines = getHeadLines(card, width).length;
   return HEADER + (lines ? lines * LINE + 4 : 0);
 }
 
@@ -104,7 +110,7 @@ export function sizeOf(card: Card) {
     ...card.rows.map(rowWidth),
     ...names,
     ...does,
-    card.alsoFrom.length > 1 ? ALSO_WIDTH : 130,
+    card.alsoFrom.length > 1 || card.description !== undefined ? ALSO_WIDTH : 130,
   );
   const rows = card.rows.length - footOf(card);
   // The "do /" lines sit under the title, apart from it, as UML draws a state's compartment.

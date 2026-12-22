@@ -60,6 +60,8 @@ export type Card = {
   readonly isEnd: boolean;
   /** A word or two next to the title. */
   readonly note?: string;
+  /** What people say about the state. */
+  readonly description?: string;
   /** The states that lead here without a wire. */
   readonly alsoFrom: readonly string[];
   readonly rows: readonly Row[];
@@ -540,6 +542,7 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       parent: state.parent,
       isStart: starts.has(state.id),
       isEnd: isEnd(blueprint, state.id),
+      ...(state.description !== undefined && { description: state.description }),
       ...(!isBare && awaited.length > 0 && { note: `waits for ${toList(awaited)}` }),
       ...(!isBare && regions.length > 0 && { note: `${toList(regions)} at the same time` }),
       ...(isBare && programs.length > 0 && { does: programs.map(({ name }) => toTitle(name)) }),

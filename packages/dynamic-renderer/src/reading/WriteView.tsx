@@ -19,6 +19,7 @@ import {
   addProgram,
   addState,
   connect,
+  describeState,
   findTrigger,
   removeState,
   removeTransition,
@@ -482,6 +483,20 @@ function Step({
           </span>
         )}
       </header>
+      <textarea
+        key={state.description}
+        aria-label={`Comment on ${toTitle(name)}`}
+        placeholder="a comment"
+        rows={1}
+        defaultValue={state.description}
+        className="field-sizing-content block w-full resize-none rounded px-1 hover:bg-[#eef2f6] focus:bg-[#eef2f6]"
+        style={{ color: "#616e7c", fontSize: 12 }}
+        onBlur={({ target }) => {
+          const words = target.value.trim();
+          if (words !== (state.description ?? ""))
+            editDraft((blueprint) => describeState(blueprint, id, words));
+        }}
+      />
       {program ? (
         <div className="my-1 rounded px-1 pb-1" style={{ background: "#eefaf6" }}>
           <div className="flex items-center" style={{ color: "#0f7a64" }}>

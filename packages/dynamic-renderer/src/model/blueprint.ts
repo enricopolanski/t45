@@ -27,6 +27,8 @@ export type BlueprintState = {
   readonly name: string;
   readonly parent: string | null;
   readonly fields: readonly Field[];
+  /** What people say about it, in words. */
+  readonly description?: string;
   /** Where an actor starts inside this state. */
   readonly initial?: string;
   /** The states inside are all active at once. */
