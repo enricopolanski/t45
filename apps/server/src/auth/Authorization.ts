@@ -141,9 +141,15 @@ export const Authorization = {
         });
       return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
         if (headers.authorization !== undefined) {
-          if (RpcSchema.isStreamSchema(rpc.successSchema)) return Effect.fail(denied);
-          return bearerActor(headers.authorization).pipe(
+          const isStream = RpcSchema.isStreamSchema(rpc.successSchema);
+          const signedIn = bearerActor(headers.authorization);
+          return signedIn.pipe(
             Effect.filterOrFail(Predicate.isNotNull, () => denied),
+            // Only an access token streams; a running chat's execution token never does.
+            Effect.filterOrFail(
+              (actor) => !isStream || !("chatId" in actor),
+              () => denied,
+            ),
             Effect.filterOrFail(
               (actor) =>
                 !("chatId" in actor) ||
@@ -156,7 +162,17 @@ export const Authorization = {
                 ? Effect.filterOrFail(canBenchmark(actor.id, actor.chatId), Boolean, () => denied)
                 : Effect.void,
             ),
-            Effect.flatMap((actor) => Effect.provideService(effect, CurrentActor, actor)),
+            Effect.flatMap((actor) => {
+              const authorized = Effect.provideService(effect, CurrentActor, actor);
+              if (!isStream) return authorized;
+              // Nothing announces that a token was deleted or its actor deactivated.
+              const revocation = signedIn.pipe(
+                Effect.delay(SESSION_CACHE_TTL_MS),
+                Effect.repeat({ until: (current) => current?.role !== actor.role }),
+                Effect.andThen(Effect.fail(signedOut)),
+              );
+              return Effect.raceFirst(authorized, revocation);
+            }),
           );
         }
         return RpcSchema.isStreamSchema(rpc.successSchema)

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "t45": {
+      "command": "node",
+      "args": ["--env-file-if-exists=.env.mcp", "packages/mcp/src/main.ts"]
+    }
+  }
+}
