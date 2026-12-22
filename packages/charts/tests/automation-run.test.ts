@@ -14,8 +14,10 @@ import * as Schema from "effect/Schema";
 import {
   AskedForResult,
   automationRun,
+  BetweenPhases,
   Completed,
   RunFailed,
+  RUNNER_LOST,
   RunStopped,
   Waiting,
   Working,
@@ -28,10 +30,23 @@ const phaseOf = (phase: number) => ({
   chatId: ChatId.make(`00000000-0000-4000-8000-00000000000${phase}`),
   phase,
 });
-const onePhase = { phases: [phaseOf(0)], queue: null, asksForResult: false } as const;
+const onePhase = {
+  phases: [phaseOf(0)],
+  skipReason: null,
+  queue: null,
+  asksForResult: false,
+} as const;
 const twoPhases = { ...onePhase, phases: [phaseOf(0), phaseOf(1)] } as const;
 const askingForResult = { ...onePhase, asksForResult: true } as const;
-const firstTurn = { ...phaseOf(0), remaining: [], queue: null, asksForResult: false, result: null };
+const firstTurn = {
+  ...phaseOf(0),
+  remaining: [],
+  skipReason: null,
+  queue: null,
+  asksForResult: false,
+  result: null,
+};
+const completedWith = (result: Schema.Json) => new Completed({ result, skipReason: null });
 
 type Input = (typeof automationRun)["definition"]["input"]["Type"];
 type Outcome = "ended" | "failed" | "keyRefused";
@@ -62,6 +77,10 @@ const startRun = (input: Input) =>
     return { run, turns, endTurn, end };
   });
 
+/** Until a phase ended, and the next one waits for its chat. */
+const waitForGap = ({ states }: Effect.Success<ReturnType<typeof startRun>>["run"]) =>
+  states.pipe(Core.waitFor(BetweenPhases));
+
 /** A run asked for the result its first turn ended without. */
 const startAskedRun = Effect.gen(function* () {
   const started = yield* startRun(askingForResult);
@@ -75,7 +94,7 @@ it.effect("a run completes once its agent's turn ends well", () =>
     const { run, endTurn, end } = yield* startRun(onePhase);
     assert.deepEqual(yield* run.state, new Working(firstTurn));
     yield* endTurn("ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
   }),
 );
 
@@ -89,7 +108,7 @@ it.effect("a queued run starts its agent only when its turn comes, once", () =>
     assert.deepEqual(yield* run.state, new Working({ ...firstTurn, queue }));
     assert.equal((yield* run.send.TURN_CAME())._tag, "Refused");
     yield* endTurn("ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
     assert.equal(yield* Queue.size(turns), 0);
   }),
 );
@@ -112,15 +131,69 @@ it.effect("a run keeps its queue place through a refused key, its phases and its
   }),
 );
 
-it.effect("the next phase starts once the one before ends well", () =>
+it.effect("the next phase starts once the one before ends well and its chat is there", () =>
   Effect.gen(function* () {
     const { run, turns, endTurn, end } = yield* startRun(twoPhases);
-    assert.deepEqual(yield* run.state, new Working({ ...firstTurn, remaining: [phaseOf(1)] }));
+    const first = { ...firstTurn, remaining: [phaseOf(1)] };
+    assert.deepEqual(yield* run.state, new Working(first));
     yield* endTurn("ended");
+    assert.deepEqual(yield* waitForGap(run), new BetweenPhases(first));
+    assert.equal(yield* Queue.size(turns), 0);
+    yield* run.send.START_PHASE();
     const second = yield* Queue.take(turns);
     assert.deepEqual(yield* run.state, new Working({ ...firstTurn, ...phaseOf(1) }));
     yield* Deferred.succeed(second.outcome, "ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
+  }),
+);
+
+it.effect("a run completes without the phases that can't start, and says why", () =>
+  Effect.gen(function* () {
+    const { run, turns, endTurn, end } = yield* startRun(twoPhases);
+    yield* endTurn("ended");
+    yield* waitForGap(run);
+    yield* run.send.SKIP_PHASES({ reason: "step_too_large" });
+    assert.deepEqual(yield* end, new Completed({ result: null, skipReason: "step_too_large" }));
+    assert.equal(yield* Queue.size(turns), 0);
+
+    const cut = yield* startRun({ ...onePhase, skipReason: "automation_unavailable" });
+    yield* cut.endTurn("ended");
+    assert.deepEqual(
+      yield* cut.end,
+      new Completed({ result: null, skipReason: "automation_unavailable" }),
+    );
+  }),
+);
+
+it.effect("a run stopped between two phases doesn't start the next", () =>
+  Effect.gen(function* () {
+    const { run, turns, endTurn } = yield* startRun(twoPhases);
+    yield* endTurn("ended");
+    yield* waitForGap(run);
+    yield* run.send.STOP();
+    assert.equal((yield* run.send.START_PHASE())._tag, "Refused");
+    assert.deepEqual(yield* run.state, new RunStopped());
+    assert.equal(yield* Queue.size(turns), 0);
+  }),
+);
+
+it.effect("a run whose step is done between two phases completes, and skips none", () =>
+  Effect.gen(function* () {
+    const messages = [
+      (run: Effect.Success<ReturnType<typeof startRun>>["run"]) => run.send.START_PHASE(),
+      (run: Effect.Success<ReturnType<typeof startRun>>["run"]) =>
+        run.send.SKIP_PHASES({ reason: "step_too_large" }),
+    ];
+    for (const send of messages) {
+      const { run, turns, endTurn } = yield* startRun(twoPhases);
+      yield* endTurn("ended");
+      yield* waitForGap(run);
+      yield* run.send.CLOSE_STEP();
+      assert.deepEqual(yield* run.state, new BetweenPhases(firstTurn));
+      yield* send(run);
+      assert.deepEqual(yield* run.state, completedWith(null));
+      assert.equal(yield* Queue.size(turns), 0);
+    }
   }),
 );
 
@@ -128,7 +201,7 @@ it.effect("a phase that fails ends the run without starting the next", () =>
   Effect.gen(function* () {
     const { turns, endTurn, end } = yield* startRun(twoPhases);
     yield* endTurn("failed");
-    assert.deepEqual(yield* end, new RunFailed({ reason: "the agent's turn failed." }));
+    assert.deepEqual(yield* end, new RunFailed({ reason: null }));
     assert.equal(yield* Queue.size(turns), 0);
   }),
 );
@@ -145,7 +218,7 @@ it.effect("a run keeps the last result its agent returned, while its turn goes o
     );
     // The first turn still decides, so no result replaced it.
     yield* Deferred.succeed(turn.outcome, "ended");
-    assert.deepEqual(yield* end, new Completed({ result: { total: 2 } }));
+    assert.deepEqual(yield* end, completedWith({ total: 2 }));
     assert.equal(yield* Queue.size(turns), 0);
   }),
 );
@@ -155,7 +228,7 @@ it.effect("a run asked for its missing result completes with it", () =>
     const { run, endTurn, end } = yield* startAskedRun;
     yield* run.send.RETURN_RESULT({ result: { total: 1 } });
     yield* endTurn("ended");
-    assert.deepEqual(yield* end, new Completed({ result: { total: 1 } }));
+    assert.deepEqual(yield* end, completedWith({ total: 1 }));
   }),
 );
 
@@ -163,7 +236,7 @@ it.effect("a run is asked for its missing result only once", () =>
   Effect.gen(function* () {
     const { turns, endTurn, end } = yield* startAskedRun;
     yield* endTurn("ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
     assert.equal(yield* Queue.size(turns), 0);
   }),
 );
@@ -172,7 +245,7 @@ it.effect("a run fails when its turn fails after the reminder", () =>
   Effect.gen(function* () {
     const { endTurn, end } = yield* startAskedRun;
     yield* endTurn("failed");
-    assert.deepEqual(yield* end, new RunFailed({ reason: "the agent's turn failed." }));
+    assert.deepEqual(yield* end, new RunFailed({ reason: null }));
   }),
 );
 
@@ -197,7 +270,7 @@ it.effect("a key refused after the reminder doesn't ask for the result again", (
     const again = yield* Queue.take(turns);
     assert.deepEqual(yield* run.state, asked);
     yield* Deferred.succeed(again.outcome, "ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
   }),
 );
 
@@ -208,7 +281,7 @@ it.effect("a run whose step is done finishes its turn but starts no further phas
     yield* run.send.CLOSE_STEP();
     assert.deepEqual(yield* run.state, new Working(firstTurn));
     yield* Deferred.succeed(turn.outcome, "ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
     assert.equal(yield* Queue.size(turns), 0);
   }),
 );
@@ -221,7 +294,7 @@ it.effect("a run whose step is done while it waits runs only its first phase", (
     assert.deepEqual(yield* run.state, new Waiting({ ...firstTurn, queue }));
     yield* run.send.TURN_CAME();
     yield* endTurn("ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
     assert.equal(yield* Queue.size(turns), 0);
   }),
 );
@@ -234,7 +307,7 @@ it.effect("a run whose step is done after the reminder starts no further phase",
     yield* run.send.CLOSE_STEP();
     assert.deepEqual(yield* run.state, new AskedForResult({ ...firstTurn, asksForResult: true }));
     yield* Deferred.succeed(reminded.outcome, "ended");
-    assert.deepEqual(yield* end, new Completed({ result: null }));
+    assert.deepEqual(yield* end, completedWith(null));
     assert.equal(yield* Queue.size(turns), 0);
   }),
 );
@@ -307,19 +380,32 @@ it.effect("an agent that ends without saying how its turn ended fails the run", 
 );
 
 // Programs in this process can't get lost, so the chart is told without one.
-const lose = (state: Working | AskedForResult) =>
-  automationRun.reduce(state, "RunAgent.Lost", new Core.Lost())?.next;
+const lose = (state: Working | AskedForResult, reason?: string) =>
+  automationRun.reduce(
+    state,
+    "RunAgent.Lost",
+    new Core.Lost(reason === undefined ? {} : { reason }),
+  )?.next;
 
 it("a lost agent fails a run that has no result", () => {
-  // After "Failed: " this is the report that benchmarks recognise.
-  const lost = new RunFailed({ reason: "the runner stopped before the run finished." });
+  const lost = new RunFailed({ reason: RUNNER_LOST });
   assert.deepEqual(lose(new Working(firstTurn)), lost);
   assert.deepEqual(lose(new AskedForResult({ ...firstTurn, asksForResult: true })), lost);
 });
 
+it("a run whose sandbox died fails with what the runner says of it", () => {
+  const reason = "The sandbox ran out of memory.";
+  assert.deepEqual(lose(new Working(firstTurn), reason), new RunFailed({ reason }));
+});
+
+it("a lost agent fails a run that was started for more than its result", () => {
+  const lost = new RunFailed({ reason: RUNNER_LOST });
+  assert.deepEqual(lose(new Working({ ...firstTurn, result: { total: 1 } })), lost);
+});
+
 it("a lost agent completes a run that returned its result", () => {
   const turn = { ...firstTurn, asksForResult: true, result: { total: 1 } };
-  const completed = new Completed({ result: { total: 1 } });
+  const completed = completedWith({ total: 1 });
   assert.deepEqual(lose(new Working(turn)), completed);
   assert.deepEqual(lose(new AskedForResult(turn)), completed);
 });
@@ -330,6 +416,8 @@ it.effect("a phase doesn't count the result of the phase before as its own", () 
     const first = yield* Queue.take(turns);
     yield* run.send.RETURN_RESULT({ result: { total: 1 } });
     yield* Deferred.succeed(first.outcome, "ended");
+    yield* waitForGap(run);
+    yield* run.send.START_PHASE();
     yield* Queue.take(turns);
     assert.deepEqual(yield* run.state, new Working({ ...firstTurn, ...phaseOf(1) }));
   }),

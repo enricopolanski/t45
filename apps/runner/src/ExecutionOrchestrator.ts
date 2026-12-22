@@ -347,7 +347,6 @@ const isSandboxGone = (error: unknown): boolean => {
 
 /** The runner calls that drive an execution; the others are the runner's own. */
 const ExecutionRpcs = RunnerRpcs.omit(
-  "runScript",
   "runScriptForFile",
   "respond",
   "runProgram",

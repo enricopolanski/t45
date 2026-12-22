@@ -196,7 +196,6 @@ const question = { rootId: Session.ID, sessionId: Session.ID, formId: Form.ID };
  * also lasts as long as its `runProgram` call.
  */
 export const RunnerRpcs = RpcGroup.make(
-  Rpc.make("runScript", { payload: ScriptRequest, success: ScriptOutputs, error: ExecutionFailed }),
   Rpc.make("runScriptForFile", {
     payload: ScriptFileRequest,
     success: ScriptFileBytes,

@@ -16,7 +16,7 @@ export const RunEvents = [
   Schema.TaggedStruct("Ended", {}),
   Schema.TaggedStruct("Failed", { error: Schema.String }),
   Schema.TaggedStruct("Cancelled", {}),
-  Schema.TaggedStruct("Lost", {}),
+  Schema.TaggedStruct("Lost", { reason: Schema.optionalKey(Schema.String) }),
 ] as const;
 export type RunEvent = (typeof RunEvents)[number]["Type"];
 

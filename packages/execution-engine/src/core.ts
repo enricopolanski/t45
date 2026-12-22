@@ -334,7 +334,10 @@ type Input<C extends Contract> = C["input"] extends Schema.Top ? C["input"]["Typ
 export class Ended extends State<Ended>()("Ended", {}) {}
 export class Failed extends State<Failed>()("Failed", { error: Schema.String }) {}
 export class Cancelled extends State<Cancelled>()("Cancelled", {}) {}
-export class Lost extends State<Lost>()("Lost", {}) {}
+export class Lost extends State<Lost>()("Lost", {
+  /** What died, if the place could still say it. Without one, it's the runner that went away. */
+  reason: Schema.optionalKey(Schema.String),
+}) {}
 class Stopped extends State<Stopped>()(
   "Stopped",
   {},

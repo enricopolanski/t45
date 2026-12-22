@@ -516,17 +516,15 @@ export const layer = Automations.middleware(Authorization).toLayer(
       "automations.runNow": ({ id }) =>
         Effect.gen(function* () {
           const automation = yield* findRunnable(id);
-          yield* chats
-            .startAutomation(
-              {
-                type: "manual",
-                automationId: automation.id,
-                startedByActorId: (yield* CurrentActor).id,
-              },
-              automation.agentId,
-              { title: automation.title, input: { text: automation.prompt, attachments: [] } },
-            )
-            .pipe(Effect.catchTags({ NotFound: Effect.die }));
+          yield* chats.startAutomation(
+            {
+              type: "manual",
+              automationId: automation.id,
+              startedByActorId: (yield* CurrentActor).id,
+            },
+            automation.agentId,
+            { title: automation.title, input: { text: automation.prompt, attachments: [] } },
+          );
         }),
       "automations.archive": ({ id }) =>
         Effect.gen(function* () {

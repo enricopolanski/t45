@@ -10,6 +10,8 @@ A webhook automation gets a secret URL once saved: copy it from the automation's
 
 Give automations the same **Run queue** and at most its number of their runs work at once, whoever started them; the others show that they wait and start as runs end. Each run counts against its own automation's number. A waiting run can be stopped like any other. Don't let a run wait on runs of its own queue: once the queue is full, nothing in it can start.
 
+A run keeps the prompts, phases, agents and skills it started with: edits apply from the next run. If T45 is updated or restarted while a run works, the run ends as failed and its report says so. It isn't repeated by itself, because that could do its work twice: run it again when you're ready.
+
 ## Started by other agents
 
 Tick **Other agents' runs can start it** and an agent with the **Run automations** capability can start the automation's run with an input of its own, added after the prompt, then wait for its status, report and final answer. That run shows among the automation's runs with a link to the run that started it, and stops when that run is stopped. Runs started this way can start runs of their own, but never of an automation already running above them in the same chain. When a chat with you started the chain, its agents start only the automations you could run yourself.

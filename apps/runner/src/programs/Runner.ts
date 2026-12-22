@@ -74,7 +74,8 @@ export const makePrograms = ({
       const { lines, write, machine } = yield* place.open({ runId });
       const scope = yield* Effect.scope;
       const decided = yield* Deferred.make<Stop>();
-      const lose = Effect.andThen(Deferred.succeed(decided, { _tag: "Lost" }), Effect.never);
+      const lose = (reason: string) =>
+        Effect.andThen(Deferred.succeed(decided, { _tag: "Lost", reason }), Effect.never);
       const update: CapabilityRun["update"] = (update) => publish({ _tag: "Update", update });
       const tools = new Map(
         yield* Effect.forEach(listed, ({ capability, settings, make }) =>

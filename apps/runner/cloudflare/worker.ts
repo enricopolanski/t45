@@ -33,9 +33,9 @@ const eventsOf = (body: ReadableStream<Uint8Array>) =>
   );
 
 const handlers = RunnerRpcs.toLayer(
-  Effect.map(scripts, (scripts) =>
+  Effect.map(scripts, ({ runScriptForFile }) =>
     RunnerRpcs.of({
-      ...scripts,
+      runScriptForFile,
       execute,
       send: (payload) => Effect.promise(() => executionOf(payload.rootId).send(payload)),
       cancel: (payload) => Effect.promise(() => executionOf(payload.rootId).cancel(payload)),

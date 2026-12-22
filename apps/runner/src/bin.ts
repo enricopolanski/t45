@@ -39,7 +39,7 @@ const handlers = RunnerRpcs.toLayer(
       Config.option,
     );
     return RunnerRpcs.of({
-      ...scripts,
+      runScriptForFile: scripts.runScriptForFile,
       ...executions,
       ...(yield* makePrograms({
         implementations,

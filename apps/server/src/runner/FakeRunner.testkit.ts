@@ -1,12 +1,19 @@
 import { Form } from "@opencode/schema/form";
 import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
+import { code } from "@t45/charts/programs";
+import { programs } from "@t45/charts/programs/index";
+import { isKeyRefusal } from "@t45/contracts/models/Provider";
 import {
-  type Message,
+  type CapabilitySettings,
+  ExecutionFailed,
   type ExecutionRequest,
   type ExecutionUpdate,
+  type Message,
+  type RunEvent,
   RunnerRpcs,
 } from "@t45/contracts/resources/Runner";
+import { serve } from "@t45/execution-engine/guest";
 import { NotRunning } from "@t45/execution-engine/protocol";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -135,35 +142,99 @@ const make = () => {
       }),
   };
 
-  const handlers = RunnerRpcs.of({
-    runScript: () => Effect.succeed({}),
-    runScriptForFile: () => Effect.succeed(new Uint8Array([1])),
-    respond: () => Effect.void,
-    execute: (request) =>
-      Stream.unwrap(
-        Effect.gen(function* () {
-          fake.executions.push(request);
-          if (fake.refuse !== null) {
-            return Stream.die(fake.refuse);
+  const execute = (request: ExecutionRequest) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        fake.executions.push(request);
+        if (fake.refuse !== null) return Stream.fail(new ExecutionFailed({ reason: fake.refuse }));
+        const execution: Execution = {
+          request,
+          messages: [...request.messages],
+          events: yield* Queue.unbounded<ExecutionUpdate, Cause.Done>(),
+          ended: yield* Deferred.make<void>(),
+        };
+        running.set(request.rootId, execution);
+        begin(execution);
+        return Stream.fromQueue(execution.events).pipe(
+          Stream.ensuring(
+            Effect.suspend(() => {
+              if (running.get(request.rootId) === execution) running.delete(request.rootId);
+              return Deferred.succeed(execution.ended, undefined);
+            }),
+          ),
+        );
+      }),
+    );
+
+  /** A turn as the runner's own half of the capability answers it. */
+  const runTurn = Effect.fnUntraced(function* (
+    { request, canChangeKey }: Extract<CapabilitySettings, { _tag: "OpenCode" }>,
+    update: (update: ExecutionUpdate) => void,
+  ) {
+    let isKeyRefused = false;
+    let answer = "failed";
+    yield* execute(request).pipe(
+      Stream.runForEach((event) =>
+        Effect.sync(() => {
+          if (event._tag === "messages")
+            for (const message of event.messages)
+              if (message.type === "assistant")
+                isKeyRefused = message.error !== undefined && isKeyRefusal(message.error);
+          if (event._tag === "finished" && event.outcome === null) answer = "ended";
+          else if (event._tag === "finished" && canChangeKey && isKeyRefused) {
+            answer = "keyRefused";
+            return;
           }
-          const execution: Execution = {
-            request,
-            messages: [...request.messages],
-            events: yield* Queue.unbounded<ExecutionUpdate, Cause.Done>(),
-            ended: yield* Deferred.make<void>(),
-          };
-          running.set(request.rootId, execution);
-          begin(execution);
-          return Stream.fromQueue(execution.events).pipe(
-            Stream.ensuring(
-              Effect.suspend(() => {
-                if (running.get(request.rootId) === execution) running.delete(request.rootId);
-                return Deferred.succeed(execution.ended, undefined);
-              }),
-            ),
-          );
+          update(event);
         }),
       ),
+    );
+    return answer;
+  });
+  /** Runs the program's own code here, whose messages reach T45 as from the real runner. */
+  const runProgram = ({ code: bundle, input, capabilities }: Payload<"runProgram">) =>
+    Stream.callback<RunEvent>((events) =>
+      Effect.gen(function* () {
+        const emitEvent = (event: RunEvent) => void Queue.offerUnsafe(events, event);
+        const [name] = Object.entries(code).find(([, each]) => each === bundle)!;
+        const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+        const call = (id: string): Effect.Effect<{ output: unknown } | { error: unknown }> => {
+          const settings = capabilities.find((each) => each.id === id)?.settings;
+          if (settings?._tag !== "OpenCode") return Effect.succeed({ output: {} });
+          return runTurn(settings, (update) => emitEvent({ _tag: "Update", update })).pipe(
+            Effect.map((output) => ({ output })),
+            Effect.catchTags({
+              ExecutionFailed: ({ reason }) => Effect.succeed({ error: reason }),
+            }),
+            // The sandbox died.
+            Effect.catchDefect(() => {
+              emitEvent({ _tag: "Lost" });
+              return Effect.never;
+            }),
+          );
+        };
+        const { error, isCancelled } = yield* Effect.promise((signal) =>
+          serve(programs[name as keyof typeof programs])({
+            input,
+            signal,
+            receive: () => new Promise(() => {}),
+            emit: async (tag, payload) =>
+              emitEvent({ _tag: "Message", tag, payload: payload as Schema.Json, after: null }),
+            call: (id) => runPromise(call(id), { signal }),
+          }),
+        );
+        emitEvent(
+          error !== undefined
+            ? { _tag: "Failed", error }
+            : { _tag: isCancelled === true ? "Cancelled" : "Ended" },
+        );
+      }),
+    );
+
+  const handlers = RunnerRpcs.of({
+    runScriptForFile: () => Effect.succeed(new Uint8Array([1])),
+    respond: () => Effect.void,
+    execute,
     send: (payload) =>
       Effect.sync(() => {
         fake.sends.push(payload);
@@ -175,10 +246,9 @@ const make = () => {
     answer: (payload) => Effect.sync(() => void fake.answers.push(payload)),
     dismiss: () => Effect.void,
     cancel: (payload) => Effect.sync(() => void fake.cancels.push(payload)),
-    // Until the fake runs programs.
-    runProgram: () =>
-      Stream.succeed({ _tag: "Failed", error: "The fake runner can't run programs." }),
+    runProgram,
     sendToProgram: () => Effect.fail(new NotRunning()),
+    // Its stream closes too, which ends it.
     stopProgram: () => Effect.void,
   });
 

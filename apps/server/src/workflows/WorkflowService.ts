@@ -12,9 +12,10 @@ import { makeActiveActor } from "../auth/Authentication.ts";
 import type { Workflows } from "@t45/contracts/resources/Workflows";
 import type * as Rpc from "effect/rpc/Rpc";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
+import { SKIP_REASON_OF_CHAT_REFUSAL } from "../chats/AutomationRuns.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
-import type { ChatId, Refusal as ChatRefusal } from "@t45/contracts/models/Chat";
+import { type ChatId, Refused } from "@t45/contracts/models/Chat";
 import type { AutomationOrigin } from "@t45/contracts/models/ChatOrigin";
 import { type Agent, canUse } from "@t45/contracts/models/Agent";
 import { canWorkSteps } from "@t45/contracts/models/Workflow";
@@ -276,13 +277,6 @@ const listStepRecords = (view: StepRecords): Array<LinkedRecord> => {
 };
 const encodeCompactJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 /** Why a chat refuses to start a step's automation; it refuses a new automation chat for nothing else. */
-const SKIP_REASON_OF_CHAT_REFUSAL: Partial<Record<ChatRefusal, AutomationSkipReason>> = {
-  agent_unavailable: "automation_unavailable",
-  input_too_long: "step_too_large",
-  too_many_files: "step_too_large",
-  images_too_large: "step_too_large",
-  file_unavailable: "file_unavailable",
-};
 const isAutomationId = Schema.is(AutomationId);
 /** A person's comment that mentioned the automation, which its run answers. */
 interface Request {
@@ -665,21 +659,21 @@ const make = Effect.gen(function* () {
 
   const stepRuns = (work: Work, step: Step) =>
     chatRepository.origins.listByTrigger({ ticketId: work.ticket.id, stepId: step.id });
-  /** Stops the step's runs that `matches` names, but never `keep`, the run asking. */
+  /**
+   * Stops the step's runs that `matches` names. `closing`, the run that asks to complete the step,
+   * only skips its next phases. A run is locked before the ticket is saved, as its end does.
+   */
   const stopStepRuns = Effect.fnUntraced(function* (
     work: Work,
     step: Step,
     matches: (automationId: AutomationId) => boolean = () => true,
-    keep: ChatId | null = null,
+    closing: ChatId | null = null,
   ) {
     const stopped: Array<ChatId> = [];
-    for (const run of yield* stepRuns(work, step)) {
-      if (
-        run.chatId !== keep &&
-        matches(run.trigger.automationId) &&
-        (yield* chats.requestStop(run.chatId))
-      )
-        stopped.push(run.chatId);
+    for (const { chatId, status, trigger } of yield* stepRuns(work, step)) {
+      if (status !== "running" || !matches(trigger.automationId)) continue;
+      if (chatId === closing) yield* chats.closeStep(chatId);
+      else if (yield* chats.stopAutomation(chatId)) stopped.push(chatId);
     }
     return stopped;
   });
@@ -764,7 +758,7 @@ const make = Effect.gen(function* () {
   const buildAutomationInput = Effect.fnUntraced(function* (
     work: Work,
     step: Step,
-    automation: Automation,
+    automation: Pick<Automation, "prompt" | "stepContext">,
     handoff?: Handoff,
     request?: Request,
   ) {
@@ -814,15 +808,24 @@ const make = Effect.gen(function* () {
       ])).map(stepFileForChat),
     };
   });
-  const automationEnded = Effect.fnUntraced(function* (chatId: ChatId, actorId: string | null) {
+  /** `skipReason` is why the automation's later phases didn't start, if some were left. */
+  const automationEnded = Effect.fnUntraced(function* (
+    chatId: ChatId,
+    actorId: string | null,
+    skipReason: AutomationSkipReason | null,
+  ) {
     const origin = yield* chatRepository.origins.get(chatId);
     if (origin?.kind !== "automation" || origin.trigger.type !== "step") return;
     const loaded = yield* loadAutomationStep(origin).pipe(Effect.option);
     if (Option.isNone(loaded)) return;
     const { work, step } = loaded.value;
-    // A run someone stopped skips its next phases; the assignee hears once its last phase ends.
-    if (actorId === null && (yield* startNextPhase(chatId, origin, work, step))) return;
-    yield* startFinishedAutomations(work, step, origin.trigger.automationId);
+    const { automationId } = origin.trigger;
+    if (skipReason !== null) {
+      const skipped = { automationId, reason: skipReason, at: yield* DateTime.now };
+      putStep(work, { ...step, skippedAutomations: [...(step.skippedAutomations ?? []), skipped] });
+      yield* save(work);
+    }
+    yield* startFinishedAutomations(work, stepIn(work, step.id)!, automationId);
     yield* notify({
       kind: "automation_ended",
       to: step.assignee,
@@ -830,57 +833,6 @@ const make = Effect.gen(function* () {
       step,
       actorId,
     });
-  });
-  /**
-   * When a phase of an automation ends well on a step, starts its next phase there: that phase's
-   * agent, with its own step access and the previous phase's final answer, as a run of the same
-   * automation. True when the automation goes on.
-   */
-  const startNextPhase = Effect.fnUntraced(function* (
-    chatId: ChatId,
-    origin: AutomationOrigin,
-    work: Work,
-    step: Step,
-  ) {
-    const { trigger } = origin;
-    if (trigger.type !== "step" || step.status.type !== "working") return false;
-    if ((yield* chatRepository.get(chatId))?.status !== null) return false;
-    const automation = yield* automations.get(trigger.automationId);
-    const ended = trigger.phase ?? 1;
-    // The phases after the first are numbered from 2.
-    const next = automation?.nextPhases?.[ended - 1];
-    if (automation === null || next === undefined) return false;
-    const { startedByActorId } = trigger;
-    const answer = yield* chats.finalAnswer(chatId);
-    const reason = yield* Effect.gen(function* () {
-      if (!(yield* canRunOnSteps(next.agentId, startedByActorId, work, step)))
-        return "automation_unavailable" as const;
-      yield* startStepRun(
-        work,
-        step,
-        {
-          ...automation,
-          agentId: next.agentId,
-          prompt: next.prompt,
-          stepContext: next.stepContext ?? automation.stepContext ?? "included",
-        },
-        { startedByActorId, isAutomatic: true, phase: ended + 1 },
-        answer === null ? undefined : { title: automation.title, phase: ended, answer },
-      );
-      return null;
-    }).pipe(
-      Effect.catchTags({
-        ChatRefused: (refused) =>
-          Effect.succeed(SKIP_REASON_OF_CHAT_REFUSAL[refused.reason] ?? "automation_unavailable"),
-      }),
-      // A new chat's id is never taken.
-      Effect.orDie,
-    );
-    if (reason === null) return true;
-    const skipped = { automationId: automation.id, reason, at: yield* DateTime.now };
-    putStep(work, { ...step, skippedAutomations: [...(step.skippedAutomations ?? []), skipped] });
-    yield* save(work);
-    return false;
   });
   /** Whether `actorId` may run the agent on `step`, which the agent must see itself. */
   const canRunOnSteps = Effect.fnUntraced(function* (
@@ -913,19 +865,24 @@ const make = Effect.gen(function* () {
       return yield* refuse("invalid_automations");
     return automation;
   });
-  /** Starts the automation on the step in a new chat; execution begins once the caller commits. */
+  const runTitleOf = (work: Work, step: Step) =>
+    `${work.ticket.title} · ${nameOf(work, step)}`.slice(0, 200).trim();
+  /**
+   * Starts the automation on the step in a new chat, on the caller's commit. Whoever starts it must
+   * be able to run each phase's agent too: it goes only as far as they can.
+   */
   const startStepRun = Effect.fnUntraced(function* (
     work: Work,
     step: Step,
     automation: Automation,
-    trigger: {
-      readonly startedByActorId: string;
-      readonly isAutomatic: boolean;
-      readonly phase?: number;
-    },
-    handoff?: Handoff,
+    trigger: { readonly startedByActorId: string; readonly isAutomatic: boolean },
     request?: Request,
   ) {
+    const next = step.status.type === "working" ? (automation.nextPhases ?? []) : [];
+    const canRun = yield* Effect.forEach(next, ({ agentId }) =>
+      canRunOnSteps(agentId, trigger.startedByActorId, work, step),
+    );
+    const nextPhases = next.filter((_, index) => !canRun.slice(0, index + 1).includes(false));
     yield* chats.startAutomation(
       {
         type: "step",
@@ -936,8 +893,10 @@ const make = Effect.gen(function* () {
       },
       automation.agentId,
       {
-        title: `${work.ticket.title} · ${nameOf(work, step)}`.slice(0, 200).trim(),
-        input: yield* buildAutomationInput(work, step, automation, handoff, request),
+        title: runTitleOf(work, step),
+        input: yield* buildAutomationInput(work, step, automation, undefined, request),
+        nextPhases,
+        skipReason: nextPhases.length < next.length ? "automation_unavailable" : null,
       },
     );
   });
@@ -979,8 +938,6 @@ const make = Effect.gen(function* () {
               return reason === undefined ? Effect.die(refused) : Effect.succeed(reason);
             },
           }),
-          // A new chat's id is never taken.
-          Effect.orDie,
           Effect.map((reason) => (reason === null ? null : { automationId, reason, at })),
         ),
     );
@@ -3052,25 +3009,27 @@ const make = Effect.gen(function* () {
     if (typeof reviewed === "string")
       return yield* new WorkflowRefused({ reason: "invalid_record_review", detail: reviewed });
     putStep(work, reviewed);
-    yield* save(work);
     yield* record("workflows.confirmRecordEntry", actorId, targetOf(work, step), {
       fieldKey: `${input.groupFieldId}.${input.rowId}`,
     });
-    if (
+    const isDone =
       definition.isDoneWhenApproved === true &&
       recordReviewsOf(definition.fields, reviewed).every(({ entries }) =>
         entries.every(({ isConfirmed }) => isConfirmed),
-      )
-    )
-      // One that can't complete yet, such as when the next step can't start, stays open.
-      yield* completeStep(work, reviewed, actorId).pipe(
-        Effect.catchTags({ WorkflowRefused: () => Effect.void }),
       );
+    // One that can't complete yet, such as when the next step can't start, stays open.
+    const completed = isDone
+      ? yield* completeStep(work, reviewed, actorId).pipe(
+          Effect.catchTags({ WorkflowRefused: () => Effect.succeed(null) }),
+        )
+      : null;
+    // Completing saved it, after stopping the step's runs.
+    if (completed === null) yield* save(work);
   }, transaction);
 
   /**
    * Completes the step and enters the next one, stopping the step's runs except for the run
-   * asking, which goes on to its end.
+   * asking, whose phase goes on to its end.
    */
   const completeStep = Effect.fnUntraced(function* (work: Work, step: Step, actorId: string) {
     const definition = definitionOf(work, step);
@@ -3245,7 +3204,6 @@ const make = Effect.gen(function* () {
         step,
         yield* requireStepAutomation(automationId, actorId, work, step),
         { startedByActorId: actorId, isAutomatic: false },
-        undefined,
         {
           author: author.displayName,
           isAssignee: step.assignee === actorId,
@@ -3489,7 +3447,7 @@ const make = Effect.gen(function* () {
   ) {
     const { work, step } = yield* loadAutomation(actorId, input);
     for (const chatId of yield* stopStepRuns(work, step, (id) => id === input.automationId))
-      yield* automationEnded(chatId, actorId);
+      yield* automationEnded(chatId, actorId, null);
     yield* record("workflows.stopStepAutomation", actorId, targetOf(work, step), {
       automationId: input.automationId,
     });
@@ -3567,7 +3525,29 @@ const make = Effect.gen(function* () {
     }
     return false;
   });
-  yield* chats.onEnd((chatId) => automationEnded(chatId, null));
+  yield* chats.onEnd((chatId, skipReason) => automationEnded(chatId, null, skipReason));
+  // The next phase works on the step as the one before left it, and gets that one's final answer.
+  yield* chats.onNextPhase(
+    Effect.fnUntraced(function* (origin, automation, phase) {
+      const { work, step } = yield* loadAutomationStep(origin).pipe(
+        // The step can't be worked on anymore.
+        Effect.mapError(() => new Refused({ reason: "agent_unavailable" })),
+      );
+      const { trigger } = origin;
+      const ended = trigger.type === "step" ? (trigger.phase ?? 1) : 1;
+      const answer = yield* chats.finalAnswer(origin.chatId);
+      return {
+        trigger: { ...trigger, isAutomatic: true, phase: ended + 1 },
+        title: runTitleOf(work, step),
+        input: yield* buildAutomationInput(
+          work,
+          step,
+          phase,
+          answer === null ? undefined : { title: automation.title, phase: ended, answer },
+        ),
+      };
+    }),
+  );
 
   return {
     getProjectWorkflow,

@@ -410,7 +410,8 @@ export const makeHost = Effect.fnUntraced(function* <R = never>({
       Effect.map(({ reply }) => reply),
     );
   const tellUntilSaved = (...[run, message]: Parameters<Report>) =>
-    untilDone(`Saving how "${run}" stopped`, tell(run, message));
+    // Between two attempts, the server can stop: after a restart the chart hears that the run is lost.
+    untilDone(`Saving how "${run}" stopped`, Effect.uninterruptible(tell(run, message)));
 
   const programs: Programs = yield* makePrograms((run, message) =>
     // Without its stop, the chart would wait for ever for a program that is over.

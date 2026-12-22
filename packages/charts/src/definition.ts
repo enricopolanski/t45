@@ -20,7 +20,9 @@ export const AutomationDefinition = Schema.Struct({
   /** In the order they run; a phase of the run's state is an index into them. */
   phases: Schema.NonEmptyArray(
     Schema.Struct({
-      ...Struct.pick(Phase.fields, ["prompt", "stepContext"]),
+      ...Struct.pick(Phase.fields, ["stepContext"]),
+      /** Of a run without an automation, the text of its input. */
+      prompt: Schema.String,
       agent: Agent,
       skills: Schema.Array(Skill),
       capabilities: Schema.Array(Capability),

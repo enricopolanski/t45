@@ -12,8 +12,6 @@
     "packages/execution-engine/src/examples/decisions/*.ts": ["exports"],
     // Only the module that bundle.ts writes around each program imports `serve`.
     "packages/execution-engine/src/guest.ts": ["exports"],
-    // Until the server runs calculations as a chart.
-    "packages/charts/src/calculation.ts": ["exports"],
   },
   "workspaces": {
     ".": {
@@ -40,8 +38,7 @@
       ],
       // The Vite+ web build prerequisite.
       // `cloudflare:workers` is a module of the Workers runtime, not a package.
-      // Until the server hosts charts, only its tasks name @t45/charts.
-      "ignoreDependencies": ["@t45/web", "@t45/charts", "cloudflare"],
+      "ignoreDependencies": ["@t45/web", "cloudflare"],
     },
     "apps/runner": {
       // The OpenCode Worker's `main` is built by scripts/build-opencode-worker.ts.

@@ -1,4 +1,5 @@
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
+import * as Schedules from "../automations/Schedules.ts";
 import * as WorkflowRepository from "../workflows/WorkflowRepository.ts";
 import * as NotificationRepository from "../workflows/NotificationRepository.ts";
 import * as UserRepository from "../org/UserRepository.ts";
@@ -38,6 +39,10 @@ import * as CollectionService from "../collections/CollectionService.ts";
 import * as ServerConfig from "../config.ts";
 import * as CommandLogRepository from "../persistence/CommandLogRepository.ts";
 import * as Postgres from "../persistence/Postgres.ts";
+import * as ActorRepository from "../engine/ActorRepository.ts";
+import * as BuildVersion from "../engine/BuildVersion.ts";
+import * as DefinitionRepository from "../engine/DefinitionRepository.ts";
+import * as Engine from "../engine/Engine.ts";
 import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
 import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
@@ -84,6 +89,8 @@ const seedPresets = Effect.gen(function* () {
 const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      ActorRepository.layer,
+      DefinitionRepository.layer,
       AutomationRepository.layer,
       ChatRepository.layer,
       UserRepository.layer,
@@ -103,6 +110,8 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       Layer.provideMerge(ChatDisks.layerDirectory),
       Layer.provideMerge(BlobStore.layer),
       Layer.provideMerge(Restarts.layerNode),
+      Layer.provideMerge(BuildVersion.layerCommit),
+      Layer.provideMerge(Schedules.layerWakeupsNode),
       // The fake runner relays no requests, so its own API is never called.
       Layer.provideMerge(OwnApi.layerLoopback),
       Layer.provideMerge(ServerConfig.testLayer("t3-chats-")),
@@ -129,11 +138,17 @@ const seedApiKey = Effect.gen(function* () {
   );
 }).pipe(Effect.orDie);
 
+/** What a server start builds over what an earlier one left. */
+export const layerServerStart = Engine.layerResumed.pipe(
+  Layer.provideMerge(WorkflowService.layer),
+  Layer.provideMerge(ChatService.layer),
+  Layer.provideMerge(Engine.layer),
+);
+
 /** Chats over a fresh database. */
-export const layer = WorkflowService.layer.pipe(
+export const layer = layerServerStart.pipe(
   Layer.provideMerge(Layer.effectDiscard(seedApiKey)),
   Layer.provideMerge(CollectionService.layer),
-  Layer.provideMerge(ChatService.layer),
   Layer.provideMerge(FakeRunner.layer),
   Layer.provideMerge(layerPersistence),
 );

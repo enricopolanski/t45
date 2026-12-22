@@ -679,7 +679,7 @@ it.effect("a run is lost when its machine dies, and fails with any other reason"
       runTurn(() => () => Stream.fail(failure), agentSettings(true));
     assert.deepStrictEqual(
       (yield* failing(new ExecutionFailed({ reason: "Gone.", isSandboxGone: true }))).events,
-      [{ _tag: "Lost" }],
+      [{ _tag: "Lost", reason: "Gone." }],
     );
     assert.deepStrictEqual(
       (yield* failing(new ExecutionFailed({ reason: "No key works." }))).events,

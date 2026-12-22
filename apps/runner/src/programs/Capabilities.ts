@@ -19,8 +19,8 @@ export type CapabilityRun = {
   readonly settings: CapabilitySettings | null;
   readonly machine: Machine | undefined;
   readonly update: (update: ExecutionUpdate) => Effect.Effect<void>;
-  /** The machine died: the run is Lost. */
-  readonly lose: Effect.Effect<never>;
+  /** The machine died, and why: the run is Lost. */
+  readonly lose: (reason: string) => Effect.Effect<never>;
 };
 
 /** The runner's half of a capability: it does the work, and holds what the program must not see. */
@@ -46,9 +46,9 @@ export const implementationOf = <T extends Tools>(
 ): Implementation => ({ capability, make });
 
 const orLose =
-  (lose: Effect.Effect<never>) =>
+  (lose: CapabilityRun["lose"]) =>
   ({ reason, isSandboxGone }: ExecutionFailed) =>
-    isSandboxGone === true ? lose : Effect.fail(reason);
+    isSandboxGone === true ? lose(reason) : Effect.fail(reason);
 
 // Each script and each turn takes a sandbox of its own, so a run has one at a time.
 const scripts = implementationOf(Scripts, ({ settings, machine, lose }) =>

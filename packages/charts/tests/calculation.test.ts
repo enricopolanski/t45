@@ -7,8 +7,16 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
-import { Calculated, Calculating, calculation, Idle, NotCalculated } from "../src/calculation.ts";
+import {
+  Calculated,
+  Calculating,
+  calculation,
+  Idle,
+  NotCalculated,
+  ScriptLost,
+} from "../src/calculation.ts";
 import { Scripts } from "../src/capabilities/Scripts.ts";
 import { RunScript } from "../src/programs/run-script.ts";
 
@@ -24,7 +32,7 @@ const expected = {
 };
 
 /** A step whose scripts each wait for the test to answer. */
-const openStep = (calculated: string | null = null) =>
+const openStep = (calculated: string | null = null, initial?: ScriptLost) =>
   Effect.gen(function* () {
     type Answer = { readonly [name: string]: Schema.Json };
     const scripts = yield* Queue.unbounded<{
@@ -33,6 +41,7 @@ const openStep = (calculated: string | null = null) =>
     }>();
     const actor = yield* Adapter.createActor(calculation, {
       input: { expected, calculated },
+      ...(initial && { initial }),
     }).pipe(
       Effect.provideService(Scripts, {
         run: () =>
@@ -55,7 +64,10 @@ it.effect("a script that answers gives the step its result", () =>
     assert.deepEqual(yield* actor.state, new Idle({ expected }));
     yield* actor.send.INPUTS_CHANGED({ revision: "a" });
     const { answer } = yield* Queue.take(scripts);
-    assert.deepEqual(yield* actor.state, new Calculating({ expected, revision: "a", next: null }));
+    assert.deepEqual(
+      yield* actor.state,
+      new Calculating({ expected, revision: "a", next: null, losses: 0 }),
+    );
     yield* Deferred.succeed(answer, { total: 3 });
     assert.deepEqual(
       yield* actor.states.pipe(Core.waitFor(Calculated, NotCalculated)),
@@ -75,7 +87,10 @@ it.effect("a step that has its result runs again only once its inputs change", (
     );
     yield* actor.send.INPUTS_CHANGED({ revision: "b" });
     yield* Queue.take(scripts);
-    assert.deepEqual(yield* actor.state, new Calculating({ expected, revision: "b", next: null }));
+    assert.deepEqual(
+      yield* actor.state,
+      new Calculating({ expected, revision: "b", next: null, losses: 0 }),
+    );
     assert.equal(yield* Queue.size(scripts), 0);
   }),
 );
@@ -87,11 +102,17 @@ it.effect("changes during a script lead to one more run, on the newest inputs", 
     const first = yield* Queue.take(scripts);
     yield* actor.send.INPUTS_CHANGED({ revision: "b" });
     yield* actor.send.INPUTS_CHANGED({ revision: "c" });
-    assert.deepEqual(yield* actor.state, new Calculating({ expected, revision: "a", next: "c" }));
+    assert.deepEqual(
+      yield* actor.state,
+      new Calculating({ expected, revision: "a", next: "c", losses: 0 }),
+    );
     yield* Deferred.succeed(first.answer, { total: 1 });
     // The first script gave its answer, so nothing had interrupted it.
     const second = yield* Queue.take(scripts);
-    assert.deepEqual(yield* actor.state, new Calculating({ expected, revision: "c", next: null }));
+    assert.deepEqual(
+      yield* actor.state,
+      new Calculating({ expected, revision: "c", next: null, losses: 0 }),
+    );
     yield* Deferred.succeed(second.answer, { total: 3 });
     assert.deepEqual(
       yield* actor.states.pipe(Core.waitFor(Calculated)),
@@ -127,7 +148,10 @@ it.effect("a script that fails says why, and runs again when the step is opened"
     );
     yield* actor.send.INPUTS_CHANGED({ revision: "a" });
     yield* Queue.take(scripts);
-    assert.deepEqual(yield* actor.state, new Calculating({ expected, revision: "a", next: null }));
+    assert.deepEqual(
+      yield* actor.state,
+      new Calculating({ expected, revision: "a", next: null, losses: 0 }),
+    );
   }),
 );
 
@@ -139,7 +163,10 @@ it.effect("a script that fails on inputs that changed runs again on the new ones
     yield* actor.send.INPUTS_CHANGED({ revision: "b" });
     yield* Deferred.fail(first.answer, "The inputs changed.");
     yield* Queue.take(scripts);
-    assert.deepEqual(yield* actor.state, new Calculating({ expected, revision: "b", next: null }));
+    assert.deepEqual(
+      yield* actor.state,
+      new Calculating({ expected, revision: "b", next: null, losses: 0 }),
+    );
   }),
 );
 
@@ -192,19 +219,74 @@ it.effect("a script that ends without an answer leaves the step without a result
   }),
 );
 
+const isScriptLost = Schema.is(ScriptLost);
 // Programs in this process can't get lost, so the chart is told without one.
-const lose = (state: Calculating) => calculation.reduce(state, "RunScript.Lost", new Core.Lost());
+const lose = (state: Calculating, reason?: string) =>
+  calculation.reduce(
+    state,
+    "RunScript.Lost",
+    new Core.Lost(reason === undefined ? {} : { reason }),
+  );
+/** Loses the script until the step gives up: how many times it ran, and the last state. */
+const loseAlways = (reason?: string) => {
+  let lost = lose(new Calculating({ expected, revision: "a", next: null, losses: 0 }), reason);
+  let runs = 1;
+  while (isScriptLost(lost?.next)) {
+    lost = lose(calculation.reduce(lost.next, "RUN_AGAIN", undefined)?.next as Calculating, reason);
+    runs++;
+  }
+  return { runs, last: lost?.next };
+};
 
-it("a lost script leaves the step without a result, and isn't started again", () => {
-  const lost = lose(new Calculating({ expected, revision: "a", next: null }));
-  assert.deepEqual(lost?.next, stoppedWithoutAnswer);
+it("a lost script runs again after a pause, on the newest inputs", () => {
+  const running = new Calculating({ expected, revision: "a", next: null, losses: 0 });
+  const lost = lose(running);
+  assert.deepEqual(lost?.next, new ScriptLost({ expected, revision: "a", losses: 1 }));
   assert.isUndefined(lost?.rule.triggers);
+  assert.deepEqual(
+    lose(new Calculating({ ...running, next: "b" }))?.next,
+    new ScriptLost({ expected, revision: "b", losses: 1 }),
+  );
+  const again = calculation.reduce(lost!.next as ScriptLost, "RUN_AGAIN", undefined);
+  assert.deepEqual(again?.next, new Calculating({ ...running, losses: 1 }));
+  assert.equal(again?.rule.triggers?.definition.id, "RunScript");
 });
 
-it("a lost script runs again on inputs that changed in the meantime", () => {
-  const lost = lose(new Calculating({ expected, revision: "a", next: "b" }));
-  assert.deepEqual(lost?.next, new Calculating({ expected, revision: "b", next: null }));
-  assert.equal(lost?.rule.triggers?.definition.id, "RunScript");
+it.effect("a step whose script was lost runs it again by itself", () =>
+  Effect.gen(function* () {
+    const { actor, scripts } = yield* openStep(
+      null,
+      new ScriptLost({ expected, revision: "a", losses: 1 }),
+    );
+    yield* TestClock.adjust("2 seconds");
+    yield* Deferred.succeed((yield* Queue.take(scripts)).answer, { total: 3 });
+    assert.deepEqual(
+      yield* actor.states.pipe(Core.waitFor(Calculated, NotCalculated)),
+      new Calculated({ expected, revision: "a" }),
+    );
+  }),
+);
+
+it("a script outlasts a runner that is away for minutes, but isn't started for ever", () => {
+  const { runs, last } = loseAlways();
+  assert.equal(runs, 300);
+  assert.deepEqual(
+    last,
+    new NotCalculated({ expected, revision: "a", reason: "The script was lost too often." }),
+  );
+});
+
+it("a script whose machine dies every time is given up sooner, saying why", () => {
+  const reason = "The script ran out of memory.";
+  const { runs, last } = loseAlways(reason);
+  assert.equal(runs, 3);
+  assert.deepEqual(last, new NotCalculated({ expected, revision: "a", reason }));
+});
+
+it("asking for a lost script again doesn't use up its tries", () => {
+  const lost = new ScriptLost({ expected, revision: "a", losses: 299 });
+  const asked = calculation.reduce(lost, "INPUTS_CHANGED", { revision: "a" })?.next;
+  assert.deepEqual(asked, new Calculating({ expected, revision: "a", next: null, losses: 0 }));
 });
 
 it.effect("leaving the step stops its script, and the step can become current again", () =>

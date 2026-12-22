@@ -1,5 +1,4 @@
 /** The server's side of each run on the runner: to the host, the program works here. */
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Latch from "effect/Latch";
@@ -12,7 +11,6 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import { Cancelled, type Code, Ended, Failed, Lost, type State, stopTag } from "./core.ts";
-import { errorText } from "./guest.ts";
 import type { Programs, Report, StartedRun } from "./programs.ts";
 import { type AlreadyStarted, NotRunning, type RunEvent } from "./protocol.ts";
 import { encodeJson } from "./saved.ts";
@@ -35,7 +33,12 @@ export interface RunnerClient<Settings, Update, E> {
 
 type Stop = { readonly state: State; readonly value: object };
 const failed = (error: string): Stop => ({ state: Failed, value: new Failed({ error }) });
-const lost: Stop = { state: Lost, value: new Lost() };
+const lost = (reason?: string): Stop => ({
+  state: Lost,
+  value: new Lost(reason === undefined ? {} : { reason }),
+});
+/** Of a defect of the server's own, whose text isn't for people. */
+const BROKEN = "the run stopped unexpectedly. The server log has the details.";
 
 type Message = Parameters<Programs["send"]>[1];
 type Relay = { readonly outbox: Queue.Queue<Message>; fiber?: Fiber.Fiber<unknown> };
@@ -126,7 +129,7 @@ export const makeRelays =
             case "Cancelled":
               return Effect.succeed({ state: Cancelled, value: new Cancelled() });
             case "Lost":
-              return Effect.succeed(lost);
+              return Effect.succeed(lost(event.reason));
           }
         };
 
@@ -160,9 +163,9 @@ export const makeRelays =
             ),
           ),
         );
-        const last = Option.getOrElse(stop, () => lost);
+        const last = Option.getOrElse(stop, () => lost());
         // Nothing may work on for a chart that hears its program is lost.
-        if (last === lost) yield* stopOnRunner(runId);
+        if (last.state === Lost) yield* stopOnRunner(runId);
         return last;
       });
 
@@ -176,7 +179,6 @@ export const makeRelays =
             hasStopped: true,
           }),
         ).pipe(
-          Effect.uninterruptible,
           Effect.tapCause((cause) =>
             Effect.logError("Saving how a program stopped failed", { run: id, cause }),
           ),
@@ -195,7 +197,10 @@ export const makeRelays =
             own.fiber = yield* work(run, own.outbox).pipe(
               Effect.catch((error) => Effect.succeed(failed(error))),
               Effect.catchCause((cause) =>
-                Effect.as(stopOnRunner(run.id), failed(errorText(Cause.squash(cause)))),
+                Effect.logError("A run stopped because the server failed", {
+                  run: run.id,
+                  cause,
+                }).pipe(Effect.andThen(stopOnRunner(run.id)), Effect.as(failed(BROKEN))),
               ),
               Effect.flatMap((stop) => reportStop(run, stop)),
               Effect.ensuring(

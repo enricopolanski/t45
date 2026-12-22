@@ -15,14 +15,27 @@ const Expected = Schema.Struct({ calculator: StepCalculator, fields: Schema.Arra
 const expected = { expected: Expected };
 /** The hash of the script's files and inputs, which stay out of the state. */
 const inputs = { revision: Schema.String };
+/** How many times in a row the script was lost, since anyone asked for it. */
+const losses = { losses: Schema.Int };
+/** With the pause between them, ten minutes: a runner that restarts or is deployed is back by then. */
+const MAX_LOSSES = 300;
+/** Of a script whose own machine died, which it may have caused itself. */
+const MAX_MACHINES_LOST = 3;
 
 class Unopened extends Core.State<Unopened>()("Unopened", {}) {}
 export class Idle extends Core.State<Idle>()("Idle", expected) {}
 export class Calculating extends Core.State<Calculating>()("Calculating", {
   ...expected,
   ...inputs,
+  ...losses,
   /** The inputs changed since the script started: it runs again on these once it stops. */
   next: Schema.NullOr(Schema.String),
+}) {}
+/** A script does nothing outside its place, so a lost one runs again, once the runner is back. */
+export class ScriptLost extends Core.State<ScriptLost>()("ScriptLost", {
+  ...expected,
+  ...inputs,
+  ...losses,
 }) {}
 export class Calculated extends Core.State<Calculated>()("Calculated", {
   ...expected,
@@ -36,7 +49,10 @@ export class NotCalculated extends Core.State<NotCalculated>()("NotCalculated", 
 class CalculationState extends Core.State<CalculationState>()(
   "CalculationState",
   {},
-  { states: [Unopened, Idle, Calculating, Calculated, NotCalculated], initial: Unopened },
+  {
+    states: [Unopened, Idle, Calculating, ScriptLost, Calculated, NotCalculated],
+    initial: Unopened,
+  },
 ) {}
 
 class Calculation extends Core.Actor<Calculation>()("Calculation", {
@@ -44,6 +60,7 @@ class Calculation extends Core.Actor<Calculation>()("Calculation", {
   input: Schema.Struct({ ...expected, calculated: Schema.NullOr(Schema.String) }),
   incoming: Core.MessageGroup.make(
     Core.Message.make("INPUTS_CHANGED", { payload: inputs }),
+    Core.Message.make("RUN_AGAIN"),
     Core.Message.make("LEAVE_STEP"),
   ),
 }) {}
@@ -99,7 +116,23 @@ const chart = Calculation.statechart({
     }),
     Core.transition({ from: Calculating, when: RunScript.Stopped, to: NotCalculated }),
 
+    Core.transition({ from: Calculating, when: RunScript.Lost, to: [ScriptLost, NotCalculated] }),
+    Core.transition({
+      from: ScriptLost,
+      tag: "RUN_AGAIN",
+      after: "2 seconds",
+      to: Calculating,
+      triggers: RunScript,
+    }),
+    Core.transition({
+      from: ScriptLost,
+      tag: "INPUTS_CHANGED",
+      to: Calculating,
+      triggers: RunScript,
+    }),
+
     Core.transition({ from: Calculating, tag: "LEAVE_STEP", to: Idle }),
+    Core.transition({ from: ScriptLost, tag: "LEAVE_STEP", to: Idle }),
     Core.transition({ from: Calculated, tag: "LEAVE_STEP", to: Idle }),
     Core.transition({ from: NotCalculated, tag: "LEAVE_STEP", to: Idle }),
   ],
@@ -107,7 +140,7 @@ const chart = Calculation.statechart({
 
 /** The run on the inputs that changed while the script ran. */
 const nextRun = ({ expected, next }: Calculating) =>
-  next === null ? null : new Calculating({ expected, revision: next, next: null });
+  next === null ? null : new Calculating({ expected, revision: next, next: null, losses: 0 });
 
 export const calculation = chart.implement({
   reducers: {
@@ -119,8 +152,10 @@ export const calculation = chart.implement({
       if (state._tag === "Calculating")
         return new Calculating({ ...state, next: revision === state.revision ? null : revision });
       if (state._tag === "Calculated" && revision === state.revision) return state;
-      return new Calculating({ expected: state.expected, revision, next: null });
+      return new Calculating({ expected: state.expected, revision, next: null, losses: 0 });
     },
+    RUN_AGAIN: ({ state: { expected, revision, losses } }) =>
+      new Calculating({ expected, revision, next: null, losses }),
     CALCULATED: ({ state, payload: { output } }) => {
       const next = nextRun(state);
       if (next !== null) return next;
@@ -131,6 +166,17 @@ export const calculation = chart.implement({
         : new Calculated({ expected, revision });
     },
     RunScript: {
+      Lost: ({ state, payload: { reason } }) => {
+        const { expected, revision, next } = state;
+        const losses = next === null ? state.losses + 1 : 1;
+        return losses < (reason === undefined ? MAX_LOSSES : MAX_MACHINES_LOST)
+          ? new ScriptLost({ expected, revision: next ?? revision, losses })
+          : new NotCalculated({
+              expected,
+              revision,
+              reason: reason ?? "The script was lost too often.",
+            });
+      },
       Stopped: ({ state, payload }) =>
         nextRun(state) ??
         new NotCalculated({

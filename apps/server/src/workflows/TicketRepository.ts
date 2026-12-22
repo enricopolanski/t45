@@ -149,6 +149,13 @@ const make = Effect.gen(function* () {
     transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die })),
     get: (id: string) => read(sql`t.id = ${id}`).pipe(first),
+    /**
+     * Until the transaction ends, nobody else changes the ticket of the step. Rows that refer to it
+     * can still be added, or it would deadlock with whoever adds one and waits for this transaction.
+     */
+    lockByStepId: (stepId: string) =>
+      sql`SELECT 1 FROM tickets WHERE id = (SELECT ticket_id FROM ticket_steps WHERE step_id = ${stepId})
+          FOR NO KEY UPDATE`.pipe(Effect.asVoid, Effect.orDie),
     getByStepId: (stepId: string) =>
       sql`SELECT ${sql.literal(COLUMNS)} FROM ticket_steps ts
           JOIN tickets t ON t.id = ts.ticket_id
@@ -267,6 +274,12 @@ const make = Effect.gen(function* () {
         yield* publishChange(ticketId);
       }).pipe(Effect.orDie),
     resultHistory: {
+      /** Until the transaction ends, no other one has the ticket's calculations. */
+      lock: (ticketId: string) =>
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${`calculations:${ticketId}`}, 0))`.pipe(
+          Effect.asVoid,
+          Effect.orDie,
+        ),
       // Only the newest snapshot participates in deduplication: A → B → A is three calculations.
       append: (
         ticketId: string,

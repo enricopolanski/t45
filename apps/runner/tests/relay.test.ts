@@ -360,7 +360,7 @@ it.effect(
 );
 
 it.effect(
-  "a program whose message or update the server can't keep is stopped, and has failed",
+  "a program whose message or update the server can't keep is stopped, and has failed without quoting it",
   () =>
     Effect.gen(function* () {
       const { runner, codes, closed } = yield* startRunner;
@@ -374,9 +374,10 @@ it.effect(
         save: ({ tag }) =>
           tag === "DEAD_LINK" ? Effect.die(new Error("Disk full.")) : Effect.void,
       });
-      for (const [id, link, error] of [
-        ["message", "/gone", "Disk full."],
-        ["update", "/told", "The transcript is full."],
+      const error = "the run stopped unexpectedly. The server log has the details.";
+      for (const [id, link] of [
+        ["message", "/gone"],
+        ["update", "/told"],
       ] as const) {
         yield* start(id);
         yield* send(id, "CHECK", { links: [link, "/slow"] });

@@ -64,7 +64,7 @@ export function makeMemoryStorage(): ActorStorage {
     stopOtherCode: (code) =>
       Effect.sync(() => {
         for (const actor of listActive())
-          if (!isOfCode(actor.version, code))
+          if (!actor.isAtEnd && !isOfCode(actor.version, code))
             actors.set(actor.id, { ...actor, stop: { _tag: "Cancelled" } });
       }),
   };
