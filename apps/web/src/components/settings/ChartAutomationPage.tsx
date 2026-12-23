@@ -7,7 +7,9 @@ import {
   SourceFiles,
 } from "@t45/contracts/models/ChartAutomation";
 import { generateId } from "@t45/contracts/models/primitives";
-import { updateDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
+import type { Creating } from "@t45/dynamic-renderer/DataEditor";
+import { toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
+import { updateDataTypes, writeDataType } from "@t45/dynamic-renderer/model/dataTypes";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { ArchiveIcon, MessageCircleIcon, MoreHorizontalIcon } from "lucide-react";
@@ -39,7 +41,8 @@ import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
-import { useDataTypes, useLinkableCollections } from "./dataTypes";
+import { collectionListQuery } from "../collections/collectionQueries";
+import { dataTypeList, useDataTypes, useLinkableCollections } from "./dataTypes";
 import { type Draft, takeLatest } from "./chartAutomations.logic";
 import { ChartAutomationCode } from "./ChartAutomationCode";
 
@@ -47,6 +50,26 @@ import { ChartAutomationCode } from "./ChartAutomationCode";
 const Designer = lazy(() =>
   import("@t45/dynamic-renderer/Designer").then(({ Designer }) => ({ default: Designer })),
 );
+
+/** What people describe while they draw is there for everyone, like what is made in the settings. */
+const creating: Creating = {
+  createDataType: async (dataType) => {
+    await api("dataTypes.create", writeDataType(dataType));
+    appAtomRegistry.refresh(dataTypeList);
+  },
+  createCollection: async ({ title, dataType, key }) => {
+    const { id } = await api("collections.create", {
+      title,
+      dataType,
+      fields: [],
+      primaryKeyFieldId: toCollectionFields([key])[0]!.id,
+      memberUserIds: [],
+    });
+    appAtomRegistry.refresh(collectionListQuery);
+    return id;
+  },
+  describeFailure,
+};
 
 const isStale = Schema.is(Refused);
 const isDrawable = Schema.is(BlueprintModel.Blueprint);
@@ -352,6 +375,7 @@ function ChartAutomationEditor({
                     isTryOpenAtFirst={false}
                     {...(dataTypes && { dataTypes })}
                     collections={collections}
+                    creating={creating}
                   />
                 </Suspense>
               </div>

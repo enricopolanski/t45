@@ -46,6 +46,8 @@ export function readEntries(payload: Payload, entries: Entries): unknown {
 /** A value in words, for whoever follows a run. */
 export function describeValue(type: FieldType, value: unknown): string {
   if (type === "boolean") return value ? "yes" : "no";
+  if (typeof type === "object" && type.type === "link" && type.orNew && isEntries(value))
+    return describeValue(type.orNew, value);
   if (typeof type === "string" || type.type === "choice" || type.type === "link") {
     const text = typeof value === "object" ? JSON.stringify(value) : String(value);
     return text === "" ? "nothing yet" : text;

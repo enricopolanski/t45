@@ -95,9 +95,10 @@ export function compileBlueprint(
     };
   }
 
-  function makeBranch(transition: BlueprintTransition, { to, path = [], values }: Branch) {
+  function makeBranch(transition: BlueprintTransition, branch: Branch) {
+    const { to, path = [], values } = branch;
     const fields = findState(blueprint, to).fields.map((field) => {
-      const expression = values[field.name] ?? inferValue(blueprint, transition, to, field);
+      const expression = values[field.name] ?? inferValue(blueprint, transition, branch, field);
       return [field.name, parseExpression(expression)] as const;
     });
     return {

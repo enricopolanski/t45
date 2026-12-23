@@ -72,7 +72,8 @@ export function updateDataTypes<Part extends Drawn>(
   dataTypes: readonly NamedType[],
 ): Part {
   const update = (type: FieldType): FieldType => {
-    if (typeof type === "string" || type.type === "choice" || type.type === "link") return type;
+    if (typeof type === "string" || type.type === "choice") return type;
+    if (type.type === "link") return type.orNew ? { ...type, orNew: update(type.orNew) } : type;
     if (type.type === "list") return { ...type, of: update(type.of) };
     const known = dataTypes.find(({ name }) => name === type.dataType);
     return { ...type, fields: known?.fields ?? updateFields(type.fields) };

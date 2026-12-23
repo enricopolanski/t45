@@ -142,6 +142,34 @@ export function patchBlueprint(
           `The transition "${id}" waits for ${on.type === "stop" ? on.program : on.message}, which doesn't run in the state it leaves: a branch into that state has to start it.`,
       ),
     );
+  const unpassed = decoded.success.transitions.flatMap(({ id, branches }) => {
+    const settled = changed.transitions.find((transition) => transition.id === id)!;
+    return branches.flatMap(({ passes = [] }, index) =>
+      passes
+        .filter((name) => !settled.branches[index]?.passes?.includes(name))
+        .map(
+          (name) =>
+            `The transition "${id}" passes "${name}", which neither its message brings nor the state it leaves has.`,
+        ),
+    );
+  });
+  const unfed = decoded.success.programs.flatMap(({ name, input }) => {
+    const settled = changed.programs.find((program) => program.name === name);
+    return input
+      .filter((needed) => !settled?.input.some((field) => field.name === needed.name))
+      .map((needed) => `${name} needs ${needed.name}, which the state it runs in doesn't have.`);
+  });
+  // A state has what is passed to it: data written on it alone would come from nowhere.
+  const invented = (patch.states ?? []).flatMap(({ id, name, fields }) => {
+    const isPassed = changed.transitions.some(({ branches }) =>
+      branches.some(({ to, passes }) => to === id && passes !== undefined),
+    );
+    return fields.length === 0 || isPassed
+      ? []
+      : [`${name} has data that nothing passes to it: name it in "passes" of a branch into it.`];
+  });
+  const mistakes = [...unpassed, ...unfed, ...invented];
+  if (mistakes.length > 0) return Result.fail(mistakes);
   const before = new Set(findProblems(blueprint).map(({ message }) => message));
   const problems = findProblems(changed)
     .map(({ message }) => message)

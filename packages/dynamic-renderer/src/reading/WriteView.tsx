@@ -9,6 +9,7 @@ import {
   type Field,
   getCases,
   getFields,
+  getPassable,
   getPins,
   getQuestion,
   getProgramsOf,
@@ -28,8 +29,8 @@ import {
   removeWork,
   renameAnswer,
   renameQuestion,
-  setFieldsOf,
   setMessageOf,
+  setPassed,
   setProgramOf,
   updateMessage,
   updateProgram,
@@ -45,9 +46,17 @@ import {
   removeAnswer,
   splitBranch,
 } from "./decisions.ts";
-import { AddData, DataEditor, UsedData } from "./DataEditor.tsx";
+import { DataList, DataPicker } from "./DataDialog.tsx";
 import { expectWords, Small, Words } from "./WordsInput.tsx";
-import { readDuration, toEventWords, toName, toPlainLetters, toTitle, toWords } from "./words.ts";
+import {
+  readDuration,
+  toEventWords,
+  toLabel,
+  toName,
+  toPlainLetters,
+  toTitle,
+  toWords,
+} from "./words.ts";
 
 const toMessageName = (words: string) =>
   toPlainLetters(words)
@@ -158,6 +167,24 @@ function makeLeads({
       }
     />
   );
+  /** What goes along to where it leads. One that stays only has what is new to take in. */
+  const passing = (branch: Branch) => {
+    const offered = getPassable(blueprint, transition, branch.to);
+    const { fields } = blueprint.states.find(({ id }) => id === branch.to)!;
+    const passed =
+      branch.passes ??
+      offered.flatMap(({ name }) => (fields.some((field) => field.name === name) ? [name] : []));
+    return (
+      <div style={{ marginLeft: 10 }}>
+        <DataPicker
+          title={branch.to === from ? "takes in" : "passes on"}
+          offered={offered}
+          picked={passed}
+          onChange={(names) => editDraft((blueprint) => setPassed(blueprint, id, branch, names))}
+        />
+      </div>
+    );
+  };
   /** The question asked after this way, then each answer with where it leads or the next question. */
   const renderQuestion = (inside: readonly Branch[], path: Path): ReactNode => {
     const question = getQuestion(inside, path.length);
@@ -216,6 +243,7 @@ function makeLeads({
                   </Small>
                 ) : null}
               </div>
+              {leadsTo ? passing(leadsTo) : null}
               {leadsTo || !step ? null : renderQuestion(inside, [...path, step])}
             </div>
           );
@@ -226,6 +254,7 @@ function makeLeads({
   const isAsking = branches.some((branch) => branch.path?.length);
   return {
     target: isAsking ? null : target(branches[0]!),
+    passing: isAsking ? null : passing(branches[0]!),
     cases: isAsking ? renderQuestion(branches, []) : null,
   };
 }
@@ -238,7 +267,7 @@ function Line({
   readonly transition: BlueprintTransition;
 }) {
   const { id, on } = transition;
-  const { target, cases } = makeLeads({ blueprint, transition });
+  const { target, passing, cases } = makeLeads({ blueprint, transition });
   const { kind, text } = toEventWords(blueprint, transition);
   const timer = on.type === "message" && on.after !== undefined ? on.after : undefined;
   // Time passing carries nothing.
@@ -247,6 +276,7 @@ function Line({
       ? blueprint.messages.find(({ name }) => name === on.message)
       : undefined;
   const data = message && getFields(message.payload);
+  const brings = kind === "answer" ? "gives back" : "comes with";
   const setData = (payload: readonly Field[]) =>
     message && editDraft((blueprint) => updateMessage(blueprint, message.name, { payload }));
   return (
@@ -295,11 +325,14 @@ function Line({
             ×
           </Small>
         </span>
-        {data?.length === 0 ? <AddData owner={id} fields={data} onChange={setData} /> : null}
+        {data?.length === 0 ? <DataList title={brings} fields={data} onChange={setData} /> : null}
       </div>
       {data?.length ? (
-        <DataEditor title="comes with" owner={id} fields={data} onChange={setData} />
+        <div style={{ marginLeft: 10 }}>
+          <DataList title={brings} fields={data} onChange={setData} />
+        </div>
       ) : null}
+      {passing}
       {cases}
     </div>
   );
@@ -324,8 +357,6 @@ function Step({
     ({ from, branches }) => from !== id && branches.some(({ to }) => to === id),
   );
 
-  const setData = (fields: readonly Field[]) =>
-    editDraft((blueprint) => setFieldsOf(blueprint, id, fields));
   const addLine = () =>
     editDraft((blueprint) => {
       const line = connect(blueprint, id, undefined, id);
@@ -429,7 +460,9 @@ function Step({
         }}
       />
       {state.fields.length > 0 ? (
-        <DataEditor title="keeps" owner={id} fields={state.fields} onChange={setData} />
+        <p className="px-1" style={{ color: "#52606d", fontSize: 12 }}>
+          has {state.fields.map(toLabel).join(", ")}
+        </p>
       ) : null}
       {program ? (
         <div className="my-1 rounded px-1 pb-1" style={{ background: "#eefaf6" }}>
@@ -455,11 +488,16 @@ function Step({
             </span>
           </div>
           <div className="pl-4">
-            <UsedData
-              keeps={state.fields}
-              uses={program.input}
-              onChange={(input) =>
-                editDraft((blueprint) => updateProgram(blueprint, program.name, { input }))
+            <DataPicker
+              title="gets"
+              offered={state.fields}
+              picked={program.input.map(({ name }) => name)}
+              onChange={(names) =>
+                editDraft((blueprint) =>
+                  updateProgram(blueprint, program.name, {
+                    input: state.fields.filter(({ name }) => names.includes(name)),
+                  }),
+                )
               }
             />
             {own
@@ -495,9 +533,6 @@ function Step({
           <Line key={transition.id} blueprint={blueprint} transition={transition} />
         ))}
       <footer className="flex flex-wrap">
-        {state.fields.length > 0 ? null : (
-          <AddData owner={id} fields={state.fields} words="+ data to keep" onChange={setData} />
-        )}
         <Small onClick={addLine}>+ something happens</Small>
         <Small onClick={addTimer}>+ some time passes</Small>
         {program || !isReached ? null : (

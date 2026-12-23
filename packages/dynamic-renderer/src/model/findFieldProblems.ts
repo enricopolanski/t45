@@ -29,7 +29,7 @@ export function findTypeProblems(type: FieldType, owner: string): readonly strin
   if (typeof type === "string") return [];
   if (type.type === "choice")
     return type.options.length === 0 ? [`"${owner}" has nothing to choose from.`] : [];
-  if (type.type === "link") return [];
+  if (type.type === "link") return type.orNew ? findTypeProblems(type.orNew, owner) : [];
   return type.type === "list"
     ? findTypeProblems(type.of, owner)
     : findFieldProblems(type.fields, owner);

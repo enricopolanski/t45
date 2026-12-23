@@ -24,6 +24,9 @@ type Definition = Statechart["definition"];
 function readType(ast: SchemaAST.AST): FieldType {
   const [only, ...others] =
     ast._tag === "Union" ? ast.types.filter(({ _tag }) => _tag !== "Undefined") : [ast];
+  const link = only && readSimpleType(only);
+  if (typeof link === "object" && link.type === "link" && others.length === 1)
+    return { ...link, orNew: readType(others[0]!) };
   // Several literals are one choice, which reads as a whole.
   if (!only || others.length > 0) return readSimpleType(ast);
   if (only._tag === "Arrays" && only.elements.length === 0 && only.rest.length === 1)

@@ -133,58 +133,93 @@ test("a statechart's assistant sits beside the drawing, which follows what other
   await expect(chat.getByText("Add a step for the approval")).toBeVisible();
 });
 
-test("data drawn in a statechart moves from what happens to the step that keeps it", async ({
-  signIn,
-}) => {
+test("data is described in a dialog and goes only where a line passes it", async ({ signIn }) => {
   const page = await signIn("data-admin@example.test");
   await rpc(page, "organization.update", {
     name: "Statechart data",
     avatar: { kind: "initial", color: "slate" },
   });
-  const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Invoices" });
+  const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Offers" });
   await page.goto(`/settings/automations/statecharts/${id}`);
 
-  // What happens in the first step comes with an amount and a list of items, each with a name.
-  await page.getByRole("button", { name: "+ data", exact: true }).click();
-  const arrives = page.getByRole("group", { name: "comes with", exact: true });
-  await arrives.getByRole("textbox", { name: "Name of the data" }).fill("Invoice amount");
-  await arrives.getByRole("textbox", { name: "Name of the data" }).press("Enter");
-  await arrives.getByRole("combobox", { name: "What invoice amount is" }).selectOption("number");
-  await arrives.getByRole("button", { name: "+ data", exact: true }).click();
-  await arrives.getByRole("textbox", { name: "Name of the data" }).last().fill("Items");
-  await arrives.getByRole("textbox", { name: "Name of the data" }).last().press("Enter");
-  await arrives.getByRole("combobox", { name: "What items is" }).selectOption("list of groups");
-  const item = arrives.getByRole("group", { name: "each made of" });
-  await item.getByRole("button", { name: "+ data", exact: true }).click();
-  await item.getByRole("textbox", { name: "Name of the data" }).fill("Name");
-  await item.getByRole("textbox", { name: "Name of the data" }).press("Enter");
+  const brought = page.getByRole("group", { name: "comes with", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add data" });
+  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
+  const addData = brought.getByRole("button", { name: "+ data", exact: true });
+  await addData.click();
+  await name.fill("Price");
+  await dialog.getByRole("radio", { name: "number" }).check();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
 
-  await page.getByRole("button", { name: "+ data to keep" }).last().click();
-  const kept = page.getByRole("group", { name: "keeps", exact: true });
-  await kept.getByRole("textbox", { name: "Name of the data" }).fill("invoice amount");
-  await kept.getByRole("textbox", { name: "Name of the data" }).press("Enter");
-  await kept.getByRole("combobox", { name: "What invoice amount is" }).selectOption("number");
+  // Something new to describe, with a collection for it.
+  const describe = async (kind: string, fields: readonly string[]) => {
+    await addData.click();
+    await dialog.getByRole("tab", { name: "New" }).click();
+    await dialog.getByRole("textbox", { name: "What is it?" }).fill(kind);
+    for (const field of fields) {
+      await dialog.getByRole("button", { name: "+ data", exact: true }).click();
+      await dialog.getByRole("textbox", { name: "Name of the data" }).last().fill(field);
+      await dialog.getByRole("textbox", { name: "Name of the data" }).last().press("Enter");
+    }
+  };
+  await describe("Supplier", ["Company", "City"]);
+  await dialog.getByRole("checkbox", { name: "Also create a collection for it" }).check();
+  await expect(dialog.getByRole("textbox", { name: "Name of the collection" })).toHaveValue(
+    "Suppliers",
+  );
+  await dialog.getByRole("button", { name: "Create and add" }).click();
+  await expect(
+    brought.getByRole("button", { name: "Change supplier: record of Suppliers or a new one" }),
+  ).toBeVisible();
+  await describe("Article", ["Label"]);
+  await name.fill("Articles");
+  await dialog.getByRole("radio", { name: "a list" }).check();
+  await dialog.getByRole("button", { name: "Create and add" }).click();
+  await expect(
+    brought.getByRole("button", { name: "Change articles: list of Article" }),
+  ).toBeVisible();
+
+  // What there is by now can be chosen again.
+  await addData.click();
+  await dialog.getByRole("tab", { name: "Existing" }).click();
+  await dialog.getByRole("radio", { name: "Suppliers a record, or a new one" }).check();
+  await name.fill("Price");
+  await expect(dialog.getByText("This name is already used here.")).toBeVisible();
+  await name.fill("Sender");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+
+  // Nothing is passed on unless someone says so.
+  const passed = page.getByRole("group", { name: "passes on" });
+  await expect(passed.getByRole("checkbox", { checked: true })).toHaveCount(0);
+  const has = (words: string) => page.getByRole("paragraph").filter({ hasText: words });
+  await expect(has("has ")).toHaveCount(0);
+  await passed.getByRole("checkbox", { name: "price" }).check();
+  await passed.getByRole("checkbox", { name: "supplier" }).check();
+  await expect(has("has price, supplier")).toBeVisible();
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("All changes saved.")).toBeVisible();
   await page.reload();
-  await expect(kept.getByRole("combobox")).toHaveValue("number");
-  await expect(arrives.getByRole("combobox", { name: "What items is" })).toHaveValue(
-    "list of groups",
-  );
-  await expect(
-    page.getByTestId("rf__wrapper").getByText("something happens (invoice amount, items)"),
-  ).toBeVisible();
+  await expect(has("has price, supplier")).toBeVisible();
+  await expect(passed.getByRole("checkbox", { name: "articles" })).not.toBeChecked();
+
+  // A new name and another kind follow to where the data is passed.
+  await brought.getByRole("button", { name: "Change price" }).click();
+  const change = page.getByRole("dialog", { name: "Change data" });
+  await expect(change.getByRole("radio", { name: "number" })).toBeChecked();
+  await change.getByRole("textbox", { name: "Name", exact: true }).fill("Total");
+  await change.getByRole("button", { name: "Change", exact: true }).click();
+  await expect(has("has total, supplier")).toBeVisible();
 
   await page.getByRole("button", { name: "Show Try it" }).click();
   await page.getByRole("button", { name: "Start", exact: true }).click();
-  await page.getByRole("spinbutton", { name: "invoice amount" }).fill("1200");
-  await page.getByRole("button", { name: "+ one more" }).click();
-  await page.getByRole("textbox", { name: "name", exact: true }).fill("Paper");
+  await page.getByRole("spinbutton", { name: "total" }).fill("1200");
+  await page.getByRole("textbox", { name: "supplier" }).fill("Acme");
   await page.getByRole("button", { name: "something happens", exact: true }).click();
-  await expect(
-    page.getByRole("region", { name: "What it knows" }).getByText("invoice amount: 1200"),
-  ).toBeVisible();
+  const known = page.getByRole("region", { name: "What it knows" });
+  await expect(known.getByText("total: 1200")).toBeVisible();
+  await expect(known.getByText("supplier: Acme")).toBeVisible();
+  await expect(known.getByText("articles")).toHaveCount(0);
 });
 
 test("a data type is defined once, and drawings that use it follow its changes", async ({
@@ -229,10 +264,15 @@ test("a data type is defined once, and drawings that use it follow its changes",
 
   const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Invoices" });
   await page.goto(`/settings/automations/statecharts/${id}`);
-  await page.getByRole("button", { name: "+ data to keep" }).last().click();
-  const kept = page.getByRole("group", { name: "keeps", exact: true });
-  await kept.getByRole("combobox").selectOption("list of Supplier");
-  await expect(kept.getByText("Fälligkeit, seat")).toBeVisible();
+  const brought = page.getByRole("group", { name: "comes with", exact: true });
+  const describe = (inside: string) => brought.getByRole("button", { name: inside });
+  await brought.getByRole("button", { name: "+ data", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add data" });
+  await dialog.getByRole("radio", { name: "a list" }).check();
+  await dialog.getByRole("tab", { name: "Existing" }).click();
+  await dialog.getByRole("radio", { name: "Supplier" }).check();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(describe("Change supplier: list of Supplier")).toBeVisible();
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("All changes saved.")).toBeVisible();
 
@@ -240,11 +280,15 @@ test("a data type is defined once, and drawings that use it follow its changes",
   await addData("Supplier", "phone");
   await save("Supplier");
   await page.goto(`/settings/automations/statecharts/${id}`);
-  await expect(kept.getByText("Fälligkeit, seat, phone")).toBeVisible();
+  // The drawing has the change, still to be saved.
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("All changes saved.")).toBeVisible();
+  const { blueprint } = await rpc<{ blueprint: object }>(page, "chartAutomations.get", { id });
+  expect(JSON.stringify(blueprint)).toContain('"phone"');
   await page.reload();
-  await expect(kept.getByText("Fälligkeit, seat, phone")).toBeVisible();
+  await describe("Change supplier").click();
+  await expect(page.getByText("Fälligkeit, seat, phone")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("All changes saved.")).toBeVisible();
 });
 

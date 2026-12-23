@@ -30,8 +30,8 @@ export const layer = DataTypes.middleware(Authorization).toLayer(
       "dataTypes.listCollections": () =>
         collections.list.pipe(
           Effect.map((all) =>
-            all.flatMap(({ id, title, extension }) =>
-              extension === undefined ? [{ id, title }] : [],
+            all.flatMap(({ id, title, dataType, extension }) =>
+              extension === undefined ? [{ id, title, ...(dataType && { dataType }) }] : [],
             ),
           ),
         ),

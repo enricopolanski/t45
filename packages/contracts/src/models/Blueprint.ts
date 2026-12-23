@@ -44,7 +44,12 @@ export type FieldType =
   /** One of these texts. */
   | { readonly type: "choice"; readonly options: readonly string[] }
   /** A record of a collection, by its primary key. */
-  | { readonly type: "link"; readonly collectionId: string }
+  | {
+      readonly type: "link";
+      readonly collectionId: string;
+      /** What describes a record that the collection doesn't have yet, when it can also be one. */
+      readonly orNew?: FieldType;
+    }
   | { readonly type: "list"; readonly of: FieldType }
   | {
       readonly type: "group";
@@ -62,7 +67,11 @@ export type Field = {
 const FieldType = Schema.Union([
   SimpleType,
   Schema.Struct({ type: Schema.Literal("choice"), options: Schema.Array(Schema.String) }),
-  Schema.Struct({ type: Schema.Literal("link"), collectionId: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("link"),
+    collectionId: Schema.String,
+    orNew: Schema.optionalKey(Schema.suspend((): Schema.Codec<FieldType> => FieldType)),
+  }),
   Schema.Struct({
     type: Schema.Literal("list"),
     of: Schema.suspend((): Schema.Codec<FieldType> => FieldType),
@@ -140,6 +149,11 @@ const Branch = Schema.Struct({
   path: Schema.optionalKey(
     Schema.Array(Schema.Struct({ question: Schema.String, answer: Schema.String })),
   ),
+  /**
+   * The data handed to the target by name, from what the trigger carries or else from the state it
+   * leaves: the target has nothing else. A chart read from code doesn't say, so there it's inferred.
+   */
+  passes: Schema.optionalKey(Schema.Array(Schema.String)),
   /** Expressions over `state` and `payload`, per target field. Missing ones are inferred. */
   values: Schema.Record(Schema.String, Schema.String),
   /** The program that runs while the actor stays in the target state. */

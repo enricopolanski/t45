@@ -54,7 +54,10 @@ export function readSimpleType(
 export function makeType(type: FieldType, named = new Map<string, Schema.Top>()): Schema.Top {
   if (typeof type === "string") return schemas[type];
   if (type.type === "choice") return Schema.Literals(type.options);
-  if (type.type === "link") return Schema.String.annotate(makeLinkFormat(type.collectionId));
+  if (type.type === "link") {
+    const key = Schema.String.annotate(makeLinkFormat(type.collectionId));
+    return type.orNew ? Schema.Union([key, makeType(type.orNew, named)]) : key;
+  }
   if (type.type === "list") return Schema.Array(makeType(type.of, named));
   const { dataType, fields } = type;
   if (dataType === undefined) return Schema.Struct(makeFields(fields, named));

@@ -26,7 +26,7 @@ import {
   makeBlueprint,
   makeBranch,
   removeState,
-  setFieldsOf,
+  setPassed,
   setProgramOf,
   updateMessage,
   updateProgram,
@@ -221,7 +221,10 @@ it("a region can't start in a state that needs data", () => {
   const { blueprint, working } = makeWorkingDraft();
   const { blueprint: one, id: first } = addState(blueprint, working);
   const both = updateState(addState(one, working).blueprint, working, { isParallel: true });
-  const typed = updateState(both, first, { fields: [{ name: "page", type: "number" }] });
+  const brought = updateMessage(both, "SOMETHING_HAPPENS2", {
+    payload: [{ name: "page", type: "number" }],
+  });
+  const typed = pass(brought, blueprint.initial, first, ["page"]);
   assert.deepInclude(findProblems(typed), {
     message: "NewStep2 starts together with the others, so it can't have fields.",
     state: first,
@@ -501,32 +504,120 @@ it("a list or a group moves on only to a field that holds the same", () => {
   });
 });
 
-it("a program goes on using the data of its step when that changes", () => {
+/** The drawing with everything in `names` passed on by the branch from one state to another. */
+function pass(blueprint: Blueprint, from: string, to: string, names: readonly string[]) {
+  const transition = blueprint.transitions.find(
+    (one) => one.from === from && one.branches.some((branch) => branch.to === to),
+  )!;
+  const branch = transition.branches.find((branch) => branch.to === to)!;
+  return setPassed(blueprint, transition.id, branch, names);
+}
+const fieldNames = (blueprint: Blueprint, id: string) =>
+  findState(blueprint, id).fields.map(({ name }) => name);
+
+it("a state has the data that is passed to it and nothing else", () => {
   const { blueprint, working } = makeWorkingDraft();
+  const first = blueprint.initial;
   const program = blueprint.programs[0]!.name;
-  const kept = setFieldsOf(blueprint, working, [invoiceFields[0], supplier]);
-  const using = updateProgram(kept, program, { input: [invoiceFields[0], supplier] });
+  const brought = updateMessage(blueprint, "SOMETHING_HAPPENS2", { payload: invoiceFields });
+  assert.deepEqual(fieldNames(brought, working), []);
+
+  const passed = pass(brought, first, working, ["amount", "supplier"]);
+  assert.deepEqual(fieldNames(passed, working), ["amount", "supplier"]);
+  const using = updateProgram(passed, program, { input: [invoiceFields[0], supplier] });
+
+  // A new name goes along with the data, to the program too, and so does a new type.
   const total = { name: "total", type: "string" } as const;
-  const renamed = setFieldsOf(using, working, [total, supplier]);
+  const renamed = updateMessage(using, "SOMETHING_HAPPENS2", {
+    payload: [total, ...invoiceFields.slice(1)],
+  });
+  assert.deepEqual(findState(renamed, working).fields, [total, supplier]);
   assert.deepEqual(renamed.programs[0]?.input, [total, supplier]);
-  const removed = setFieldsOf(renamed, working, [supplier]);
+  assert.deepEqual(findProblems(renamed), []);
+
+  const removed = updateMessage(renamed, "SOMETHING_HAPPENS2", { payload: [supplier] });
+  assert.deepEqual(fieldNames(removed, working), ["supplier"]);
   assert.deepEqual(removed.programs[0]?.input, [supplier]);
   assert.deepEqual(findProblems(removed), []);
 });
 
+it("data that only goes in circles is gone once nothing brings it", () => {
+  const draft = makeBlueprint("Job");
+  const [first, second] = draft.states.map(({ id }) => id) as [string, string];
+  const third = addState(draft, null);
+  const there = connect(third.blueprint, second, undefined, third.id).blueprint;
+  const back = connect(there, third.id, undefined, second).blueprint;
+  const brought = updateMessage(back, "SOMETHING_HAPPENS", { payload: [invoiceFields[0]] });
+  const names = ["amount"];
+  const around = pass(
+    pass(pass(brought, first, second, names), second, third.id, names),
+    third.id,
+    second,
+    names,
+  );
+  assert.deepEqual(
+    [second, third.id].map((id) => fieldNames(around, id)),
+    [names, names],
+  );
+  assert.deepEqual(findProblems(around), []);
+  const without = pass(around, first, second, []);
+  assert.deepEqual(
+    [second, third.id].map((id) => fieldNames(without, id)),
+    [[], []],
+  );
+});
+
+it("every way into a state has to pass the data that it has", () => {
+  const draft = makeBlueprint("Job");
+  const [first, done] = draft.states.map(({ id }) => id) as [string, string];
+  const brought = updateMessage(draft, "SOMETHING_HAPPENS", { payload: [invoiceFields[0]] });
+  const passed = pass(brought, first, done, ["amount"]);
+  const { blueprint } = connect(passed, first, undefined, done);
+  assert.match(findProblems(blueprint)[0]?.message ?? "", /Finished gets amount from elsewhere/u);
+  // One that stays keeps what the state has.
+  const staying = connect(passed, done, undefined, done).blueprint;
+  assert.deepEqual(findProblems(staying), []);
+  const { reduce, definition } = compileBlueprint(staying);
+  const { next } = reduce(definition.initial.make({}), "SOMETHING_HAPPENS", { amount: 3 })!;
+  const { next: after } = reduce(next as never, "SOMETHING_HAPPENS2", undefined)!;
+  assert.deepInclude(after as object, { amount: 3 });
+});
+
+it("a record that may be new survives becoming a chart, and its code typechecks", () => {
+  const type = {
+    type: "link",
+    collectionId: "suppliers",
+    orNew: { ...supplier.type, dataType: "Supplier" },
+  } as const;
+  const { blueprint, working } = makeWorkingDraft();
+  const brought = updateMessage(blueprint, "SOMETHING_HAPPENS2", {
+    payload: [{ name: "supplier", type }],
+  });
+  const passed = pass(brought, blueprint.initial, working, ["supplier"]);
+  assert.deepEqual(findProblems(passed), []);
+  const read = readBlueprint(compileBlueprint(passed).definition);
+  assert.deepEqual(read.messages.find(({ name }) => name === "SOMETHING_HAPPENS2")?.payload, [
+    { name: "supplier", type: { ...type, orNew: supplier.type } },
+  ]);
+  const files = { "chart.ts": writeChart(passed), ...writeStarterFiles(passed) };
+  const written = Object.fromEntries(
+    Object.entries(files).map(([path, source]) => [
+      path,
+      source.replace("const work: Effect.Effect<void> = undefined;", "const work = Effect.void;"),
+    ]),
+  );
+  assert.deepEqual(findRefusedLines(written), []);
+});
+
 it("the code made from a drawing with lists and groups typechecks, and moves the data on", () => {
   const { blueprint, working } = makeWorkingDraft();
-  const { on } = blueprint.transitions.find(({ branches }) =>
-    branches.some(({ to }) => to === working),
-  )!;
-  assert.equal(on.type, "message");
-  const message = on.type === "message" ? on.message : "";
-  const kept = setFieldsOf(
-    updateMessage(blueprint, message, { payload: invoiceFields }),
+  const passed = pass(
+    updateMessage(blueprint, "SOMETHING_HAPPENS2", { payload: invoiceFields }),
+    blueprint.initial,
     working,
-    invoiceFields,
+    invoiceFields.map(({ name }) => name),
   );
-  const typed = updateProgram(kept, blueprint.programs[0]!.name, { input: invoiceFields });
+  const typed = updateProgram(passed, blueprint.programs[0]!.name, { input: invoiceFields });
   assert.deepEqual(findProblems(typed), []);
   const files = { "chart.ts": writeChart(typed), ...writeStarterFiles(typed) };
   const written = Object.fromEntries(

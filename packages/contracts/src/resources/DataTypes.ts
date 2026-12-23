@@ -29,7 +29,13 @@ export const DataTypes = RpcGroup.make(
   }),
   /** The collections whose records data can link. */
   Rpc.make("listCollections", {
-    success: Schema.Array(Schema.Struct({ id: StringId, title: Schema.String })),
+    success: Schema.Array(
+      Schema.Struct({
+        id: StringId,
+        title: Schema.String,
+        dataType: Schema.optionalKey(Schema.String),
+      }),
+    ),
   }),
   /** Drawings that use it keep it as it is. */
   Rpc.make("remove", { payload: Struct.pick(DataType.fields, ["name"]), error: Refused }),

@@ -7,10 +7,24 @@ import { isTaken } from "../model/findFieldProblems.ts";
 import { expectWords, Small, Words } from "./WordsInput.tsx";
 import { nameField, toLabel } from "./words.ts";
 
+/** Makes what people describe while they draw. Each fails with a cause that can be described. */
+export type Creating = {
+  readonly createDataType: (dataType: NamedType) => Promise<void>;
+  /** A collection for records of a data type, told apart by `key`. Answers with its id. */
+  readonly createCollection: (collection: {
+    readonly title: string;
+    readonly dataType: string;
+    readonly key: Field;
+  }) => Promise<string>;
+  readonly describeFailure: (cause: unknown) => string;
+};
+
 /** What people can choose besides text, numbers and so on: data types, and records of collections. */
 export const DataChoicesContext = createContext<{
   readonly dataTypes: readonly NamedType[];
   readonly collections: readonly Linkable[];
+  /** Without it, people only choose from what there is. */
+  readonly creating?: Creating | undefined;
 }>({ dataTypes: [], collections: [] });
 
 /** The group that a type is, or is a list of. */
@@ -19,11 +33,11 @@ function getGroup(type: FieldType): Extract<FieldType, { type: "group" }> | unde
   return type.type === "group" ? type : getGroup(type.of);
 }
 /** What there is to choose from, when the type is a choice, or a list of them. */
-function getOptions(type: FieldType): readonly string[] | undefined {
+export function getOptions(type: FieldType): readonly string[] | undefined {
   if (typeof type === "string" || type.type === "group" || type.type === "link") return undefined;
   return type.type === "choice" ? type.options : getOptions(type.of);
 }
-const readOptions = (words: string) => [
+export const readOptions = (words: string) => [
   ...new Set(
     words
       .split(",")
@@ -83,21 +97,19 @@ const addField = (fields: readonly Field[], owner: string): readonly Field[] => 
   return [...fields, { name, type: "string" }];
 };
 
-export function AddData({
+function AddData({
   owner,
   fields,
-  words = "+ data",
   onChange,
 }: {
   readonly owner: string;
   readonly fields: readonly Field[];
-  readonly words?: string;
   readonly onChange: (fields: readonly Field[]) => void;
 }) {
-  return <Small onClick={() => onChange(addField(fields, owner))}>{words}</Small>;
+  return <Small onClick={() => onChange(addField(fields, owner))}>+ data</Small>;
 }
 
-/** Data by name, each with what it is: what a message comes with, what a step keeps, what is in a group. */
+/** Data by name, each with what it is: what a data type or a group is made of. */
 export function DataEditor({
   title,
   owner,
@@ -212,42 +224,6 @@ export function DataEditor({
         );
       })}
       <AddData owner={owner} fields={fields} onChange={onChange} />
-    </div>
-  );
-}
-
-/** Which of the data that a step keeps the work in it gets to see. */
-export function UsedData({
-  keeps,
-  uses,
-  onChange,
-}: {
-  readonly keeps: readonly Field[];
-  readonly uses: readonly Field[];
-  readonly onChange: (uses: readonly Field[]) => void;
-}) {
-  const isUsed = ({ name }: Field) => uses.some((used) => used.name === name);
-  // The work may need something that this step doesn't keep: it stays in sight, to take it away.
-  const missing = uses.filter(({ name }) => !keeps.some((kept) => kept.name === name));
-  const offered = [...keeps, ...missing];
-  if (offered.length === 0) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-x-2" style={{ color: "#52606d", fontSize: 12 }}>
-      uses
-      {offered.map((field) => (
-        <label key={field.name} className="inline-flex items-center gap-1">
-          <input
-            type="checkbox"
-            checked={isUsed(field)}
-            onChange={() =>
-              onChange(
-                isUsed(field) ? uses.filter(({ name }) => name !== field.name) : [...uses, field],
-              )
-            }
-          />
-          {toLabel(field)}
-        </label>
-      ))}
     </div>
   );
 }

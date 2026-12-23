@@ -38,7 +38,7 @@ const ALSO_WIDTH = 230;
 /** What a card says under its title: the words people gave its state, what it keeps, then who else leads to it. */
 export const getHeadLines = (card: Card, width: number) => [
   ...wrap(card.description?.split(/\s+/) ?? [], width - 28),
-  ...wrap(card.keeps ? `keeps ${card.keeps.join(", ")}`.split(" ") : [], width - 28),
+  ...wrap(card.keeps ? `has ${card.keeps.join(", ")}`.split(" ") : [], width - 28),
   ...getAlsoLines(card, width),
 ];
 

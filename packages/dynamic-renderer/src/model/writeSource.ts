@@ -58,8 +58,10 @@ function writeType(type: FieldType): string {
   if (typeof type === "string") return schemaSources[type];
   if (type.type === "choice")
     return `Schema.Literals([${type.options.map((option) => JSON.stringify(option)).join(", ")}])`;
-  if (type.type === "link")
-    return `Schema.String.annotate({ format: "record", collection: ${JSON.stringify(type.collectionId)} })`;
+  if (type.type === "link") {
+    const key = `Schema.String.annotate({ format: "record", collection: ${JSON.stringify(type.collectionId)} })`;
+    return type.orNew ? `Schema.Union([${key}, ${writeType(type.orNew)}])` : key;
+  }
   if (type.type === "group" && type.dataType !== undefined) return type.dataType;
   return type.type === "list"
     ? `Schema.Array(${writeType(type.of)})`
@@ -366,11 +368,12 @@ function writeResult(blueprint: Blueprint, transition: BlueprintTransition): Res
       ].join("\n"),
     };
   }
-  const [{ to, values }] = transition.branches as [Branch];
+  const [branch] = transition.branches as [Branch];
+  const { to, values } = branch;
   const { name, fields } = findState(blueprint, to);
   const entries = fields.map(
     (field) =>
-      `${field.name}: ${values[field.name] ?? inferValue(blueprint, transition, to, field)}`,
+      `${field.name}: ${values[field.name] ?? inferValue(blueprint, transition, branch, field)}`,
   );
   const value = entries.length === 0 ? `new ${name}()` : `new ${name}(${object(entries)})`;
   return { value, statement: `return ${value};` };

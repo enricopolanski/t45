@@ -73,4 +73,5 @@ export const pointBranch = (
   branches.with(index, {
     ...makeBranch(blueprint, from, to, isAgain),
     path: pathOf(branches[index]!),
+    passes: branches[index]!.passes ?? [],
   });

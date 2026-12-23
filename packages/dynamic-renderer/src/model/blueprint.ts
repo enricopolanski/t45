@@ -35,8 +35,9 @@ export const hasNamedFields = (payload: Payload): payload is readonly Field[] =>
 /** The data types used in a drawing, each after those it is made of. */
 export function getDataTypes({ states, messages, programs }: Blueprint) {
   const found = new Map<string, readonly Field[]>();
-  const visit = (type: FieldType) => {
-    if (typeof type === "string" || type.type === "choice" || type.type === "link") return;
+  const visit = (type: FieldType): void => {
+    if (typeof type === "string" || type.type === "choice") return;
+    if (type.type === "link") return type.orNew && visit(type.orNew);
     if (type.type === "list") return visit(type.of);
     for (const field of type.fields) visit(field.type);
     if (type.dataType !== undefined && !found.has(type.dataType))
@@ -63,7 +64,12 @@ export function isSameType(one: FieldType, other: FieldType): boolean {
       one.options.length === other.options.length &&
       one.options.every((option) => other.options.includes(option))
     );
-  if (one.type === "link") return other.type === "link" && one.collectionId === other.collectionId;
+  if (one.type === "link")
+    return (
+      other.type === "link" &&
+      one.collectionId === other.collectionId &&
+      (one.orNew && other.orNew ? isSameType(one.orNew, other.orNew) : one.orNew === other.orNew)
+    );
   if (one.type === "list") return other.type === "list" && isSameType(one.of, other.of);
   return (
     other.type === "group" &&
@@ -92,7 +98,12 @@ const typeNames = {
 >;
 
 /** A collection that data can link records of. */
-export type Linkable = { readonly id: string; readonly title: string };
+export type Linkable = {
+  readonly id: string;
+  readonly title: string;
+  /** The data type that its records are of. */
+  readonly dataType?: string | undefined;
+};
 
 /** A type as people say it: "number", "list of texts", "record of Suppliers". */
 export function describeType(
@@ -105,7 +116,9 @@ export function describeType(
   if (type.type === "list") return `${name} of ${describeType(type.of, collections, "many")}`;
   const linked =
     type.type === "link" ? collections.find(({ id }) => id === type.collectionId) : undefined;
-  return linked === undefined ? name : `${name} of ${linked.title}`;
+  const words = linked === undefined ? name : `${name} of ${linked.title}`;
+  if (type.type !== "link" || !type.orNew) return words;
+  return `${words} or ${count === "one" ? "a new one" : "new ones"}`;
 }
 
 /** The question asked at this depth. */
@@ -267,14 +280,30 @@ function writeEmptyValue(type: FieldType): string {
   return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;
 }
 
-/** What a target field is set to when the author wrote nothing: the closest value in reach. */
+/** The data that a branch can pass on. A state that stays only takes in what is new: it has the rest. */
+export function getPassable(
+  blueprint: Blueprint,
+  { from, all = [], on }: Pick<BlueprintTransition, "from" | "all" | "on">,
+  to: string,
+): readonly Field[] {
+  const payload = getPayload(blueprint, on);
+  const fields = [
+    ...(hasNamedFields(payload) ? payload : []),
+    ...(to === from ? [] : [from, ...all].flatMap((id) => findState(blueprint, id).fields)),
+  ];
+  return fields.filter(({ name }, index) => fields.findIndex((one) => one.name === name) === index);
+}
+
+/** What a target field is set to when the author wrote nothing: what is passed, or the closest value in reach. */
 export function inferValue(
   blueprint: Blueprint,
   transition: BlueprintTransition,
-  to: string,
+  { to, passes }: Branch,
   field: Field,
 ) {
   const { from, all, on } = transition;
+  if (passes && !passes.includes(field.name))
+    return to === from ? `state.${field.name}` : writeEmptyValue(field.type);
   const state = findState(blueprint, from).fields;
   const payload = getPayload(blueprint, on);
   const has = (fields: readonly Field[]) =>

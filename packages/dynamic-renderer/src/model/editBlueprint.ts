@@ -8,10 +8,10 @@ import {
   type BlueprintState,
   type BlueprintTransition,
   type Branch,
-  type Field,
   findState,
   getChildren,
   getPins,
+  getPassable,
   getProgramsOf,
   hasNamedFields,
   type Trigger,
@@ -122,7 +122,138 @@ export function tidyReferences(blueprint: Blueprint): Blueprint {
     [from, ...getDescendants(next, from)].some((id) =>
       getProgramsOf(next, id).some(({ name }) => name === on.program),
     );
-  return { ...next, transitions: connected.filter(canLeave) };
+  return settleData({ ...next, transitions: connected.filter(canLeave) });
+}
+
+/**
+ * Gives each state exactly the data that the branches into it pass, once one of them says what it
+ * passes. Whatever no longer comes from anywhere goes, also from the programs that used it.
+ */
+function settleData(blueprint: Blueprint): Blueprint {
+  const drawn = new Set(
+    blueprint.transitions.flatMap(({ branches }) =>
+      branches.flatMap(({ to, passes }) => (passes ? [to] : [])),
+    ),
+  );
+  if (drawn.size === 0) return blueprint;
+  // Next to one that says what it passes, the others mean what they have passed so far.
+  const transitions = blueprint.transitions.map((transition) => ({
+    ...transition,
+    branches: transition.branches.map((branch) => {
+      if (branch.passes || !drawn.has(branch.to)) return branch;
+      const { fields } = findState(blueprint, branch.to);
+      const passes = getPassable(blueprint, transition, branch.to).flatMap(({ name }) =>
+        fields.some((field) => field.name === name) ? [name] : [],
+      );
+      return { ...branch, passes };
+    }),
+  }));
+  const written = (id: string) =>
+    transitions.flatMap(({ branches }) =>
+      branches.flatMap(({ to, values }) => (to === id ? Object.keys(values) : [])),
+    );
+  // It starts from nothing, so data that only goes in circles isn't data.
+  let settled: Blueprint = {
+    ...blueprint,
+    transitions,
+    states: blueprint.states.map((state) =>
+      drawn.has(state.id)
+        ? { ...state, fields: state.fields.filter(({ name }) => written(state.id).includes(name)) }
+        : state,
+    ),
+  };
+  for (let isDone = false; !isDone;) {
+    isDone = true;
+    for (const transition of transitions)
+      for (const { to, passes = [] } of transition.branches) {
+        const { fields } = findState(settled, to);
+        const added = getPassable(settled, transition, to).filter(
+          ({ name }) => passes.includes(name) && !fields.some((field) => field.name === name),
+        );
+        if (added.length === 0) continue;
+        isDone = false;
+        settled = {
+          ...settled,
+          states: settled.states.map((state) =>
+            state.id === to ? { ...state, fields: [...fields, ...added] } : state,
+          ),
+        };
+      }
+  }
+  return {
+    ...settled,
+    transitions: transitions.map((transition) => ({
+      ...transition,
+      branches: transition.branches.map((branch) => {
+        if (!branch.passes) return branch;
+        const known = getPassable(settled, transition, branch.to);
+        const passes = branch.passes.filter((name) => known.some((field) => field.name === name));
+        return { ...branch, passes };
+      }),
+    })),
+    programs: blueprint.programs.map((program) => {
+      const homes = settled.states.filter(({ id }) =>
+        getProgramsOf(settled, id).some(({ name }) => name === program.name),
+      );
+      if (!homes.some(({ id }) => drawn.has(id))) return program;
+      const fields = homes.flatMap(({ fields }) => fields);
+      const input = program.input.flatMap(
+        ({ name }) => fields.find((field) => field.name === name) ?? [],
+      );
+      return { ...program, input };
+    }),
+  };
+}
+
+/** Says what a branch passes on, by name. */
+export function setPassed(
+  blueprint: Blueprint,
+  id: string,
+  branch: Branch,
+  passes: readonly string[],
+) {
+  const { branches } = blueprint.transitions.find((transition) => transition.id === id)!;
+  return updateTransition(blueprint, id, {
+    branches: branches.map((one) => (one === branch ? { ...one, passes } : one)),
+  });
+}
+
+/** Has everything that data was passed on to call it by its new name too. */
+function followNames(
+  blueprint: Blueprint,
+  isSource: (transition: BlueprintTransition) => boolean,
+  names: ReadonlyMap<string, string>,
+): Blueprint {
+  const rename = (name: string) => names.get(name) ?? name;
+  const reached = new Set<string>();
+  const visit = (current: Blueprint, isFrom: typeof isSource): Blueprint => {
+    const next: string[] = [];
+    const transitions = current.transitions.map((transition) => {
+      if (!isFrom(transition)) return transition;
+      return {
+        ...transition,
+        branches: transition.branches.map((branch) => {
+          if (!branch.passes?.some((name) => names.has(name))) return branch;
+          if (!reached.has(branch.to)) next.push(branch.to);
+          reached.add(branch.to);
+          return { ...branch, passes: branch.passes.map(rename) };
+        }),
+      };
+    });
+    const programs = current.programs.map((program) =>
+      next.some((id) => getProgramsOf(current, id).some(({ name }) => name === program.name))
+        ? { ...program, input: program.input.map((one) => ({ ...one, name: rename(one.name) })) }
+        : program,
+    );
+    const states = current.states.map((state) =>
+      next.includes(state.id)
+        ? { ...state, fields: state.fields.map((one) => ({ ...one, name: rename(one.name) })) }
+        : state,
+    );
+    const renamed = { ...current, states, programs, transitions };
+    return next.length === 0 ? renamed : visit(renamed, ({ from }) => next.includes(from));
+  };
+  return visit(blueprint, isSource);
 }
 
 /** An actor is never in a compound state itself, so its first child takes over its wires. */
@@ -193,24 +324,6 @@ export function updateState(
   });
 }
 
-/** Changes the data a state keeps. The programs that run in it follow: they read it by name. */
-export function setFieldsOf(blueprint: Blueprint, id: string, fields: readonly Field[]) {
-  const before = findState(blueprint, id).fields;
-  const names = matchNames(before, fields);
-  const changed = updateState(blueprint, id, { fields });
-  return getProgramsOf(blueprint, id).reduce(
-    (next, program) =>
-      updateProgram(next, program.name, {
-        input: program.input.flatMap((needed) => {
-          if (!before.some(({ name }) => name === needed.name)) return [needed];
-          const name = names.get(needed.name) ?? needed.name;
-          return fields.find((field) => field.name === name) ?? [];
-        }),
-      }),
-    changed,
-  );
-}
-
 /** Without words, the state has no description. */
 export const describeState = (blueprint: Blueprint, id: string, words: string): Blueprint => ({
   ...blueprint,
@@ -274,7 +387,7 @@ export function makeBranch(
   isAgain = false,
 ): Branch {
   const program = to === from && !isAgain ? undefined : getProgramsOf(blueprint, to)[0];
-  return { to, values: {}, ...(program && { starts: program.name }) };
+  return { to, passes: [], values: {}, ...(program && { starts: program.name }) };
 }
 
 /** Wires an output pin to a state. Without a trigger it is a new message's pin. */
@@ -284,8 +397,12 @@ export function connect(blueprint: Blueprint, from: string, on: Trigger | undefi
     on &&
     blueprint.transitions.find((transition) => transition.from === from && transition.on === on);
   if (known) {
-    const { path } = known.branches.at(-1)!;
-    const last = { ...makeBranch(blueprint, from, target), ...(path && { path }) };
+    const { path, passes } = known.branches.at(-1)!;
+    const last = {
+      ...makeBranch(blueprint, from, target),
+      ...(path && { path }),
+      ...(passes && { passes }),
+    };
     const branches = [...known.branches.slice(0, -1), last];
     return {
       id: known.id,
@@ -374,19 +491,25 @@ export function updateMessage(
       : new Map<string, string>();
   const isMerged =
     patch.name !== name && blueprint.messages.some((message) => message.name === patch.name);
-  return {
-    ...blueprint,
+  const isHeard = ({ on }: BlueprintTransition) => on.type === "message" && on.message === name;
+  const followed = followNames(
+    blueprint,
+    isHeard,
+    new Map([...fieldNames].filter(([before, after]) => before !== after)),
+  );
+  return tidyReferences({
+    ...followed,
     messages: isMerged
       ? blueprint.messages.filter((message) => message.name !== name)
       : blueprint.messages.map((message) =>
           message.name === name ? { ...message, ...patch } : message,
         ),
-    programs: blueprint.programs.map((program) => ({
+    programs: followed.programs.map((program) => ({
       ...program,
       accepts: [...new Set(program.accepts.map(rename))],
       emits: [...new Set(program.emits.map(rename))],
     })),
-    transitions: blueprint.transitions.map((transition) =>
+    transitions: followed.transitions.map((transition) =>
       transition.on.type === "message" && transition.on.message === name
         ? {
             ...transition,
@@ -397,7 +520,7 @@ export function updateMessage(
           }
         : transition,
     ),
-  };
+  });
 }
 
 /** Has one transition listen for another message, and leaves the others that hear the old one alone. */

@@ -119,3 +119,31 @@ it("a patch with a mistake is refused with what is wrong", () => {
     /used more than once/u,
   );
 });
+
+it("a patch passes only data that is there, and never writes it on a state alone", () => {
+  const amount = { name: "amount", type: "number" } as const;
+  const paid = { id: "paid", name: "Paid", parent: null, fields: [amount] };
+  assert.match(problemsOf(review, { states: [paid] }).join(), /nothing passes to it/u);
+
+  const passes = ["amount"];
+  const decide = review.transitions.find(({ id }) => id === "decide")!;
+  const passing = {
+    transitions: [
+      { ...decide, branches: decide.branches.map((branch) => ({ ...branch, passes })) },
+    ],
+  };
+  assert.match(problemsOf(review, passing).join(), /passes "amount", which neither/u);
+  const messages = [{ name: "PASSED", payload: [amount] }];
+  // The other way into the state for rejected ones has no amount to pass.
+  assert.match(problemsOf(review, { ...passing, messages }).join(), /gets amount from elsewhere/u);
+  const broken = review.transitions.find(({ id }) => id === "broken")!;
+  const next = change(review, {
+    messages,
+    states: [{ id: "unclear", name: "Unclear", parent: null, fields: [] }],
+    transitions: [
+      ...passing.transitions,
+      { ...broken, branches: [{ to: "unclear", passes: [], values: {} }] },
+    ],
+  });
+  assert.deepEqual(next.states.find(({ id }) => id === "paid")?.fields, [amount]);
+});

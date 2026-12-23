@@ -6,6 +6,7 @@ import {
   type Field,
   findState,
   getDataTypes,
+  getPassable,
   getProgramsOf,
   getTag,
   hasNamedFields,
@@ -79,6 +80,28 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
     if (running.length > 1)
       problems.push({ message: `${name} runs more than one program.`, state: id });
   }
+  for (const transition of transitions)
+    for (const { to, passes, values } of transition.branches) {
+      if (!passes) continue;
+      const { name: target, fields } = findState(blueprint, to);
+      const passable = getPassable(blueprint, transition, to);
+      for (const { name, type } of fields) {
+        if (values[name] !== undefined || (to === transition.from && !passes.includes(name)))
+          continue;
+        const passed = passes.includes(name) && passable.find((field) => field.name === name);
+        const [from, what] = [findState(blueprint, transition.from).name, getTag(transition.on)];
+        if (!passed)
+          problems.push({
+            message: `${target} gets ${name} from elsewhere, but not on ${what} from ${from}. Pass it there too, or lead to another step.`,
+            state: transition.from,
+          });
+        else if (!isSameType(passed.type, type))
+          problems.push({
+            message: `${target} has ${name} as ${describeType(type)}, but ${what} from ${from} passes ${describeType(passed.type)}.`,
+            state: transition.from,
+          });
+      }
+    }
   if (!states.some(({ id }) => id === blueprint.initial))
     problems.push({ message: "The actor needs a state to start in." });
   if (problems.length > 0) return problems;

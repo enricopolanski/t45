@@ -44,7 +44,7 @@ import {
 } from "../store.ts";
 import type { Linkable } from "../model/blueprint.ts";
 import type { NamedType } from "../model/dataTypes.ts";
-import { DataChoicesContext } from "./DataEditor.tsx";
+import { type Creating, DataChoicesContext } from "./DataEditor.tsx";
 import { EntryForm } from "./EntryForm.tsx";
 import { describeValue, type Entries } from "../run/entries.ts";
 import type { ActorView } from "../run/trace.ts";
@@ -218,7 +218,7 @@ function History({ blueprint, run }: { readonly blueprint: Blueprint; readonly r
   );
 }
 
-/** The values of what each step the process is in keeps. */
+/** The values of what each step the process is in has. */
 function KeptData({
   blueprint,
   view,
@@ -281,6 +281,7 @@ export function Designer({
   implementation,
   dataTypes = noDataTypes,
   collections = noCollections,
+  creating,
   ...slots
 }: Slots & {
   /** Tells one chart from another. */
@@ -293,6 +294,8 @@ export function Designer({
   readonly dataTypes?: readonly NamedType[];
   /** The collections whose records data can link. */
   readonly collections?: readonly Linkable[];
+  /** Makes the data types and collections that people describe while they draw. */
+  readonly creating?: Creating;
 }) {
   const open = useStore(({ open }) => open);
   useLayoutEffect(
@@ -300,7 +303,10 @@ export function Designer({
     [id, blueprint, onChange, implementation],
   );
   useEffect(() => stopRun, []);
-  const choices = useMemo(() => ({ dataTypes, collections }), [dataTypes, collections]);
+  const choices = useMemo(
+    () => ({ dataTypes, collections, creating }),
+    [dataTypes, collections, creating],
+  );
   return open ? (
     <ReactFlowProvider>
       <DataChoicesContext value={choices}>
