@@ -1,7 +1,7 @@
 import type { Fields } from "@t45/contracts/models/Field";
 
 import { toLabel } from "../reading/words.ts";
-import type { Field, FieldType } from "./blueprint.ts";
+import type { Field } from "./blueprint.ts";
 
 /** A collection's field as it is stored. */
 type CollectionField = (typeof Fields.Encoded)[number];
@@ -16,29 +16,25 @@ const kinds = {
   url: "url",
 } as const;
 
+/** Names alone can be too short for the id of a field. */
 const PREFIX = "data-";
 const toId = ({ name }: Field) => `${PREFIX}${name}`;
-/** Whether a collection has this field from its data type, not as one of its own. */
-export const isFromDataType = ({ id }: Pick<CollectionField, "id">) => id.startsWith(PREFIX);
 
-/** The fields of a collection whose records are what the data describes. */
+/** The fields of a collection whose records are what the data describes: exactly those. */
 export function toCollectionFields(
   fields: readonly Field[],
-  /** The fields it has: they keep how they show, and its own stay. */
+  /** The fields it has: they keep how they show. */
   current: readonly CollectionField[] = [],
   isTopLevel = true,
 ): readonly CollectionField[] {
-  const next = [
-    ...fields.flatMap(
-      (field) =>
-        toCollectionField(
-          field,
-          current.find(({ id }) => id === toId(field)),
-          isTopLevel,
-        ) ?? [],
-    ),
-    ...current.filter((field) => !isFromDataType(field)),
-  ];
+  const next = fields.flatMap(
+    (field) =>
+      toCollectionField(
+        field,
+        current.find(({ id }) => id === toId(field)),
+        isTopLevel,
+      ) ?? [],
+  );
   return next.map((field) => {
     if (field.type !== "url" || next.some(({ id }) => id === field.displayLinkOn)) return field;
     const { displayLinkOn: _, ...rest } = field;
@@ -91,6 +87,8 @@ function toCollectionField(
   if (type === "unknown") return undefined;
   if (typeof type === "string") return keep({ id, label, type: kinds[type] });
   if (type.type === "choice") return makeSelect(type.options, false);
+  if (type.type === "link")
+    return keep({ id, label, type: "foreignKey", collectionId: type.collectionId });
   if (type.type === "group") return makeGroup(type.fields, false);
   const { of } = type;
   if (typeof of !== "string" && of.type === "group") return makeGroup(of.fields, true);

@@ -41,6 +41,7 @@ export function findReferences(schema: Schema.Json): ReadonlySet<string> {
 const REFUSALS = {
   unknown_data_type: "It is made of a data type that doesn't exist.",
   in_use: "Another data type is made of this one.",
+  unknown_collection: "It links records of a collection that doesn't exist.",
   has_collection: "A collection's records are of this data type.",
   name_taken: "There is already a data type with this name.",
   invalid_fields: "Its data isn't complete.",
@@ -57,3 +58,24 @@ export class Refused extends Schema.TaggedError<Refused>()("DataTypeRefused", {
       : `${REFUSALS[this.reason]} ${this.detail}`;
   }
 }
+
+/** What records would lose if their data type changed like this: nothing changes until someone accepts it. */
+export class LosesValues extends Schema.TaggedError<LosesValues>()("DataTypeLosesValues", {
+  losses: Schema.Array(
+    Schema.Struct({
+      /** The collection's title. */
+      collection: Schema.String,
+      label: Schema.String,
+      recordCount: Schema.Int,
+      /** Some of the values, as text. */
+      examples: Schema.Array(Schema.String),
+    }),
+  ),
+}) {
+  override get message(): string {
+    return this.losses
+      .map(({ collection, label, recordCount }) => `${collection}: ${label} in ${recordCount}.`)
+      .join(" ");
+  }
+}
+export type Loss = LosesValues["losses"][number];

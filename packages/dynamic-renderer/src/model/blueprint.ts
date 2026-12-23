@@ -36,7 +36,7 @@ export const hasNamedFields = (payload: Payload): payload is readonly Field[] =>
 export function getDataTypes({ states, messages, programs }: Blueprint) {
   const found = new Map<string, readonly Field[]>();
   const visit = (type: FieldType) => {
-    if (typeof type === "string" || type.type === "choice") return;
+    if (typeof type === "string" || type.type === "choice" || type.type === "link") return;
     if (type.type === "list") return visit(type.of);
     for (const field of type.fields) visit(field.type);
     if (type.dataType !== undefined && !found.has(type.dataType))
@@ -63,6 +63,7 @@ export function isSameType(one: FieldType, other: FieldType): boolean {
       one.options.length === other.options.length &&
       one.options.every((option) => other.options.includes(option))
     );
+  if (one.type === "link") return other.type === "link" && one.collectionId === other.collectionId;
   if (one.type === "list") return other.type === "list" && isSameType(one.of, other.of);
   return (
     other.type === "group" &&
@@ -82,15 +83,29 @@ const typeNames = {
   url: { one: "web address", many: "web addresses" },
   unknown: { one: "anything", many: "anything" },
   choice: { one: "choice", many: "choices" },
+  link: { one: "record", many: "records" },
   group: { one: "group", many: "groups" },
   list: { one: "list", many: "lists" },
-} satisfies Record<SimpleType | "choice" | "group" | "list", { one: string; many: string }>;
+} satisfies Record<
+  SimpleType | "choice" | "link" | "group" | "list",
+  { one: string; many: string }
+>;
 
-/** A type as people say it: "number", "list of texts". */
-export function describeType(type: FieldType, count: "one" | "many" = "one"): string {
+/** A collection that data can link records of. */
+export type Linkable = { readonly id: string; readonly title: string };
+
+/** A type as people say it: "number", "list of texts", "record of Suppliers". */
+export function describeType(
+  type: FieldType,
+  collections: readonly Linkable[] = [],
+  count: "one" | "many" = "one",
+): string {
   if (typeof type === "string") return typeNames[type][count];
   const name = (type.type === "group" && type.dataType) || typeNames[type.type][count];
-  return type.type === "list" ? `${name} of ${describeType(type.of, "many")}` : name;
+  if (type.type === "list") return `${name} of ${describeType(type.of, collections, "many")}`;
+  const linked =
+    type.type === "link" ? collections.find(({ id }) => id === type.collectionId) : undefined;
+  return linked === undefined ? name : `${name} of ${linked.title}`;
 }
 
 /** The question asked at this depth. */
@@ -246,6 +261,7 @@ function writeEmptyValue(type: FieldType): string {
   if (typeof type === "string") return emptyValues[type];
   if (type.type === "list") return "[]";
   // Nothing isn't among the options, so it starts with the first, as a number starts with 0.
+  if (type.type === "link") return '""';
   if (type.type === "choice") return JSON.stringify(type.options[0] ?? "");
   const fields = type.fields.map(({ name, type }) => `${name}: ${writeEmptyValue(type)}`);
   return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;

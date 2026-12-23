@@ -1,7 +1,7 @@
 import { translate, useTranslation } from "~/i18n/locale";
 import type { Collection } from "@t45/contracts/models/Collection";
 import { Fields } from "@t45/contracts/models/Field";
-import { isFromDataType, toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
+import { toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
 import type { NamedType } from "@t45/dynamic-renderer/model/dataTypes";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
@@ -225,13 +225,13 @@ export function CollectionEditor({
       />
     );
   const { hasRecords } = detail;
-  const isFromType = (field: DraftField) => draft.dataType !== undefined && isFromDataType(field);
+  // Only the data type changes its fields; here people choose how they show.
+  const hasDataType = draft.dataType !== undefined;
   // A layout's columns replace "Show in table".
   const hasLayoutColumns = layout.table?.columns !== undefined;
   // Fields the records were saved with lead the draft; removing one leaves the rest in place.
   const savedIds = hasRecords ? (detail.collection?.fields ?? []).map(({ id }) => id) : [];
-  // Those from the data type come first too, and only the data type changes them.
-  const isLocked = (field: DraftField) => savedIds.includes(field.id) || isFromType(field);
+  const isLocked = (field: DraftField) => hasDataType || savedIds.includes(field.id);
   const locked = draft.fields.filter(isLocked);
   const editable = draft.fields.filter((field) => !isLocked(field));
   const keyChoices = draft.fields.filter(
@@ -335,7 +335,7 @@ export function CollectionEditor({
           {draft.dataType === undefined ? null : (
             <p className="text-xs text-muted-foreground">
               {t(
-                "The first fields come from the data type {0} and follow its changes. You can add fields that only this collection has.",
+                "The fields are those of the data type {0}. Change them there; here you choose how they show.",
                 draft.dataType,
               )}{" "}
               <Link to="/settings/data-types" className="underline">
@@ -343,7 +343,7 @@ export function CollectionEditor({
               </Link>
             </p>
           )}
-          {hasRecords ? (
+          {hasRecords && !hasDataType ? (
             <p className="text-xs text-muted-foreground">
               {t(
                 "This collection has records: add fields, but its fields and primary key stay as they are. You can change which show in the table and where links are displayed, and remove fields or select options that no record holds.",
@@ -361,10 +361,10 @@ export function CollectionEditor({
                       field={field}
                       fields={draft.fields}
                       isColumn={!hasLayoutColumns && field.id !== draft.primaryKeyFieldId}
-                      isTopLevel={!isFromType(field)}
+                      isTopLevel={!hasDataType}
                       onChange={setField}
                       onRemove={
-                        field.id === draft.primaryKeyFieldId || isFromType(field)
+                        field.id === draft.primaryKeyFieldId || hasDataType
                           ? undefined
                           : () =>
                               setDraft({
@@ -379,17 +379,19 @@ export function CollectionEditor({
               })}
             </ul>
           ) : null}
-          <FieldsEditor
-            fields={editable}
-            siblings={draft.fields}
-            depth={0}
-            areColumns={!hasLayoutColumns}
-            keyFieldId={draft.primaryKeyFieldId}
-            collections={linkable}
-            areCollectionFields
-            onChange={(fields) => setDraft({ ...draft, fields: [...locked, ...fields] })}
-            disabled={busy}
-          />
+          {hasDataType ? null : (
+            <FieldsEditor
+              fields={editable}
+              siblings={draft.fields}
+              depth={0}
+              areColumns={!hasLayoutColumns}
+              keyFieldId={draft.primaryKeyFieldId}
+              collections={linkable}
+              areCollectionFields
+              onChange={(fields) => setDraft({ ...draft, fields: [...locked, ...fields] })}
+              disabled={busy}
+            />
+          )}
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${id}-key`}>{t("Primary key")}</Label>

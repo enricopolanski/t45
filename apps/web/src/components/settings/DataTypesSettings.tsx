@@ -1,12 +1,14 @@
 import { ClassName } from "@t45/contracts/models/Blueprint";
-import { DataEditor, DataTypesContext } from "@t45/dynamic-renderer/DataEditor";
-import { type NamedType, writeDataType } from "@t45/dynamic-renderer/model/dataTypes";
+import { LosesValues, type Loss } from "@t45/contracts/models/DataType";
+import { linkFields } from "@t45/contracts/models/Field";
+import { DataChoicesContext, DataEditor } from "@t45/dynamic-renderer/DataEditor";
+import { findLinks, type NamedType, writeDataType } from "@t45/dynamic-renderer/model/dataTypes";
 import { findFieldProblems } from "@t45/dynamic-renderer/model/findFieldProblems";
 import { toName } from "@t45/dynamic-renderer/words";
 import * as Schema from "effect/Schema";
 import { Link } from "@tanstack/react-router";
 import { DatabaseIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { useTranslation } from "~/i18n/locale";
 
@@ -18,6 +20,7 @@ import { useApiQuery } from "../../state/rpc";
 import { collectionListQuery } from "../collections/collectionQueries";
 import { Button } from "../ui/button";
 import {
+  AlertDialog,
   Dialog,
   DialogClose,
   DialogDescription,
@@ -30,14 +33,10 @@ import {
 import { ErrorText } from "../ui/error-text";
 import { Field, Fieldset } from "../ui/field";
 import { Input } from "../ui/input";
-import { dataTypeList, useDataTypes } from "./dataTypes";
+import { dataTypeList, useDataTypes, useLinkableCollections } from "./dataTypes";
 
 const isName = Schema.is(ClassName);
-
-const save = async (operation: "dataTypes.create" | "dataTypes.update", dataType: NamedType) => {
-  await api(operation, writeDataType(dataType));
-  appAtomRegistry.refresh(dataTypeList);
-};
+const isLoss = Schema.is(LosesValues);
 
 /** The kinds of things that the data in statechart automations can be, for admins to define. */
 export function DataTypesSettings() {
@@ -64,11 +63,7 @@ export function DataTypesSettings() {
           <p className="text-sm text-muted-foreground">{t("No data types yet.")}</p>
         )}
         {dataTypes?.map((dataType) => (
-          <DataTypeCard
-            key={dataType.name}
-            saved={dataType}
-            others={dataTypes.filter(({ name }) => name !== dataType.name)}
-          />
+          <DataTypeCard key={dataType.name} saved={dataType} all={dataTypes} />
         ))}
       </div>
       {isCreating && (
@@ -87,21 +82,31 @@ const isSame = (one: NamedType, other: NamedType) =>
 
 function DataTypeCard({
   saved,
-  others,
+  all,
 }: {
   readonly saved: NamedType;
-  readonly others: readonly NamedType[];
+  readonly all: readonly NamedType[];
 }) {
   const t = useTranslation();
   const { name } = saved;
   const [draft, setDraft] = useState(saved);
   const [isRemoving, setIsRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
-  const { error, pending, onSubmit } = useSubmit(async () => {
-    await save("dataTypes.update", draft);
-    // Their fields followed.
+  const [losses, setLosses] = useState<ReadonlyArray<Loss>>([]);
+  const save = async (acceptsLoss: boolean) => {
+    try {
+      await api("dataTypes.update", { ...writeDataType(draft), acceptsLoss });
+    } catch (cause) {
+      if (!isLoss(cause)) throw cause;
+      setLosses(cause.losses);
+      return;
+    }
+    setLosses([]);
+    appAtomRegistry.refresh(dataTypeList);
+    // The collections followed.
     appAtomRegistry.refresh(collectionListQuery);
-  });
+  };
+  const { error, pending, onSubmit } = useSubmit(() => save(false));
   const remove = async () => {
     if (!window.confirm(t('Delete "{0}"?', name))) return;
     setIsRemoving(true);
@@ -117,9 +122,22 @@ function DataTypeCard({
   };
   const isBusy = pending || isRemoving;
   const [problem] = findFieldProblems(draft.fields, name);
-  const uses = (useApiQuery(collectionListQuery).data ?? []).filter(
-    ({ dataType }) => dataType === name,
-  );
+  const collections = useLinkableCollections();
+  const others = useMemo(() => all.filter((other) => other.name !== name), [all, name]);
+  const choices = useMemo(() => ({ dataTypes: others, collections }), [others, collections]);
+  const uses = collections.filter(({ dataType }) => dataType === name);
+  const isUse = (id: string) => uses.some((use) => use.id === id);
+  // Whatever links records of this data type: data types, and collections without one.
+  const linking = [
+    ...all.filter(({ fields }) => findLinks(fields).some(isUse)).map((type) => type.name),
+    ...collections
+      .filter(
+        ({ dataType, fields }) =>
+          dataType === undefined &&
+          linkFields(fields).some(({ field }) => isUse(field.collectionId)),
+      )
+      .map(({ title }) => title),
+  ];
   return (
     <form
       aria-label={name}
@@ -139,7 +157,7 @@ function DataTypeCard({
         className="rounded-lg p-2"
         style={{ background: "#fff", color: "#1f2933", fontSize: 13, colorScheme: "light" }}
       >
-        <DataTypesContext value={others}>
+        <DataChoicesContext value={choices}>
           <DataEditor
             title="made of"
             owner={name}
@@ -147,10 +165,13 @@ function DataTypeCard({
             saved={saved.fields}
             onChange={(fields) => setDraft((draft) => ({ ...draft, fields }))}
           />
-        </DataTypesContext>
+        </DataChoicesContext>
       </div>
       {(error ?? removeError) !== null && <ErrorText text={(error ?? removeError)!} />}
       {problem !== undefined && <ErrorText text={problem} />}
+      {linking.length === 0 ? null : (
+        <p className="text-xs text-muted-foreground">{t("Linked from {0}", linking.join(", "))}</p>
+      )}
       <div className="flex flex-wrap items-center gap-2 text-sm">
         {uses.map(({ id, title }) => (
           <Link
@@ -189,7 +210,75 @@ function DataTypeCard({
           {t("Save")}
         </Button>
       </div>
+      {losses.length === 0 ? null : (
+        <LossDialog losses={losses} onAccept={() => save(true)} onClose={() => setLosses([])} />
+      )}
     </form>
+  );
+}
+
+/** What records would lose, for an admin to decide: until then nothing has changed. */
+function LossDialog({
+  losses,
+  onAccept,
+  onClose,
+}: {
+  readonly losses: ReadonlyArray<Loss>;
+  readonly onAccept: () => Promise<void>;
+  readonly onClose: () => void;
+}) {
+  const t = useTranslation();
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const accept = async () => {
+    setIsBusy(true);
+    setError(null);
+    try {
+      await onAccept();
+    } catch (cause) {
+      setError(describeFailure(cause));
+    } finally {
+      setIsBusy(false);
+    }
+  };
+  return (
+    <AlertDialog open onOpenChange={(open) => (open || isBusy ? undefined : onClose())}>
+      <DialogPopup closeButton={false}>
+        <DialogHeader>
+          <DialogTitle>{t("Records would lose data")}</DialogTitle>
+          <DialogDescription>
+            {t("These values have no place after your change. The rest of each record stays.")}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          <ul className="flex flex-col gap-2 text-sm">
+            {losses.map(({ collection, label, recordCount, examples }) => (
+              <li key={`${collection} ${label}`}>
+                <span className="font-medium">
+                  {collection}: {label}
+                </span>{" "}
+                <span className="text-muted-foreground">
+                  {recordCount === 1 ? t("1 record") : t("{0} records", recordCount)}
+                </span>
+                <div className="text-xs wrap-anywhere text-muted-foreground">
+                  {examples.join(", ")}
+                  {recordCount > examples.length ? ", …" : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {error === null ? null : <ErrorText text={error} />}
+        </DialogPanel>
+        <DialogFooter>
+          <DialogClose render={<Button variant="outline" size="sm" disabled={isBusy} />}>
+            {t("Cancel")}
+          </DialogClose>
+          <Button size="sm" variant="destructive" disabled={isBusy} onClick={() => void accept()}>
+            {t("Save and remove these values")}
+          </Button>
+        </DialogFooter>
+      </DialogPopup>
+    </AlertDialog>
   );
 }
 
@@ -205,7 +294,8 @@ function NewDataTypeDialog({
   const name = toName(words);
   const isTaken = names.some((other) => other.toLowerCase() === name.toLowerCase());
   const { error, pending, onSubmit } = useSubmit(async () => {
-    await save("dataTypes.create", { name, description: "", fields: [] });
+    await api("dataTypes.create", writeDataType({ name, description: "", fields: [] }));
+    appAtomRegistry.refresh(dataTypeList);
     onClose();
   });
   return (

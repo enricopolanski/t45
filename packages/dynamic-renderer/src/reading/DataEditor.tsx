@@ -1,23 +1,26 @@
-import { createContext, useContext } from "react";
+import { type ContextType, createContext, useContext } from "react";
 
-import { describeType, type Field, type FieldType } from "../model/blueprint.ts";
+import { describeType, type Field, type FieldType, type Linkable } from "../model/blueprint.ts";
 import type { NamedType } from "../model/dataTypes.ts";
 import { makeUnique } from "../model/editBlueprint.ts";
 import { isTaken } from "../model/findFieldProblems.ts";
 import { expectWords, Small, Words } from "./WordsInput.tsx";
 import { nameField, toLabel } from "./words.ts";
 
-/** The data types that people can choose besides text, numbers and so on. */
-export const DataTypesContext = createContext<readonly NamedType[]>([]);
+/** What people can choose besides text, numbers and so on: data types, and records of collections. */
+export const DataChoicesContext = createContext<{
+  readonly dataTypes: readonly NamedType[];
+  readonly collections: readonly Linkable[];
+}>({ dataTypes: [], collections: [] });
 
 /** The group that a type is, or is a list of. */
 function getGroup(type: FieldType): Extract<FieldType, { type: "group" }> | undefined {
-  if (typeof type === "string" || type.type === "choice") return undefined;
+  if (typeof type === "string" || type.type === "choice" || type.type === "link") return undefined;
   return type.type === "group" ? type : getGroup(type.of);
 }
 /** What there is to choose from, when the type is a choice, or a list of them. */
 function getOptions(type: FieldType): readonly string[] | undefined {
-  if (typeof type === "string" || type.type === "group") return undefined;
+  if (typeof type === "string" || type.type === "group" || type.type === "link") return undefined;
   return type.type === "choice" ? type.options : getOptions(type.of);
 }
 const readOptions = (words: string) => [
@@ -34,9 +37,12 @@ const replaceInside = (type: FieldType, next: FieldType): FieldType =>
     ? { ...type, of: replaceInside(type.of, next) }
     : next;
 
-/** What people choose from. A group keeps its fields when it becomes a list of groups, and back. */
-function getChoices(current: FieldType, dataTypes: readonly NamedType[]) {
-  const single: readonly FieldType[] = [
+/** What people choose from, by what they read, in groups. A group keeps its fields when it becomes a list of groups, and back. */
+function getChoices(
+  current: FieldType,
+  { dataTypes, collections }: ContextType<typeof DataChoicesContext>,
+) {
+  const simple: readonly FieldType[] = [
     "string",
     "number",
     "boolean",
@@ -45,12 +51,27 @@ function getChoices(current: FieldType, dataTypes: readonly NamedType[]) {
     "url",
     { type: "choice", options: getOptions(current) ?? [] },
     { type: "group", fields: getGroup(current)?.fields ?? [] },
-    ...dataTypes.map(({ name, fields }): FieldType => ({ type: "group", fields, dataType: name })),
   ];
-  const choices = [...single, ...single.map((of): FieldType => ({ type: "list", of }))];
-  const byName = new Map(choices.map((type) => [describeType(type), type]));
+  const named = dataTypes.map(({ name, fields }): FieldType => ({
+    type: "group",
+    fields,
+    dataType: name,
+  }));
+  const links = collections.map(({ id }): FieldType => ({ type: "link", collectionId: id }));
+  const groups: readonly (readonly [string, readonly FieldType[]])[] = [
+    ["Data", simple],
+    ["Data types", named],
+    ["Records of collections", links],
+    ["Lists", [...simple, ...named, ...links].map((of) => ({ type: "list", of }))],
+  ];
+  const offered = groups.map(
+    ([label, types]) =>
+      [label, new Map(types.map((type) => [describeType(type, collections), type]))] as const,
+  );
   // Code can have types that nobody can choose here, such as a list of lists.
-  return byName.set(describeType(current), current);
+  const name = describeType(current, collections);
+  const isOffered = offered.some(([, types]) => types.has(name));
+  return isOffered ? offered : [...offered, ["Other", new Map([[name, current]])] as const];
 }
 
 const addField = (fields: readonly Field[], owner: string): readonly Field[] => {
@@ -92,7 +113,7 @@ export function DataEditor({
   readonly saved?: readonly Field[];
   readonly onChange: (fields: readonly Field[]) => void;
 }) {
-  const dataTypes = useContext(DataTypesContext);
+  const context = useContext(DataChoicesContext);
   return (
     <div
       role="group"
@@ -104,7 +125,7 @@ export function DataEditor({
         const { type } = field;
         const words = toLabel(field);
         const change = (next: Field) => onChange(fields.with(index, next));
-        const choices = getChoices(type, dataTypes);
+        const choices = getChoices(type, context);
         const inside = getGroup(type);
         const options = getOptions(type);
         const others = fields.toSpliced(index, 1);
@@ -130,14 +151,23 @@ export function DataEditor({
               />
               <select
                 aria-label={`What ${words} is`}
-                value={describeType(type)}
+                value={describeType(type, context.collections)}
                 className="ml-1 rounded px-1 hover:bg-[#eef2f6]"
                 style={{ background: "#f7f9fb", border: "1px solid #dde3ea", fontSize: 12 }}
-                onChange={({ target }) => change({ ...field, type: choices.get(target.value)! })}
+                onChange={({ target }) => {
+                  const chosen = choices.find(([, types]) => types.has(target.value));
+                  if (chosen) change({ ...field, type: chosen[1].get(target.value)! });
+                }}
               >
-                {[...choices.keys()].map((choice) => (
-                  <option key={choice}>{choice}</option>
-                ))}
+                {choices.map(([label, types]) =>
+                  types.size === 0 ? null : (
+                    <optgroup key={label} label={label}>
+                      {[...types.keys()].map((choice) => (
+                        <option key={choice}>{choice}</option>
+                      ))}
+                    </optgroup>
+                  ),
+                )}
               </select>
               <Small label={`Remove ${words}`} onClick={() => onChange(fields.toSpliced(index, 1))}>
                 ×

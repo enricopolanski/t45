@@ -1,6 +1,6 @@
 import { DataType, findReferences, Refused } from "@t45/contracts/models/DataType";
 import { NotFound } from "@t45/contracts/resources/errors";
-import { readDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
+import { findLinks, readDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
 import { findFieldProblems } from "@t45/dynamic-renderer/model/findFieldProblems";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -13,16 +13,20 @@ const encodeRow = Schema.encodeEffect(
 );
 const decodeDataTypes = Schema.decodeUnknownEffect(Schema.Array(DataType));
 
-/** Its data has names of its own, and the data types in it are there. */
+/** Its data has names of its own, and the data types and collections in it are there. */
 const requireComplete = Effect.fnUntraced(function* (
   dataType: DataType,
   others: ReadonlyArray<DataType>,
+  collectionIds: ReadonlySet<string>,
 ) {
   const known = [dataType, ...others];
   for (const reference of findReferences(dataType.schema))
     if (!known.some(({ name }) => name === reference))
       return yield* new Refused({ reason: "unknown_data_type" });
-  const [problem] = findFieldProblems(readDataTypes(known)[0]!.fields, dataType.name);
+  const { fields } = readDataTypes(known)[0]!;
+  if (findLinks(fields).some((id) => !collectionIds.has(id)))
+    return yield* new Refused({ reason: "unknown_collection" });
+  const [problem] = findFieldProblems(fields, dataType.name);
   if (problem !== undefined)
     return yield* new Refused({ reason: "invalid_fields", detail: problem });
 });
@@ -47,6 +51,10 @@ export const layer = Layer.effect(
       Effect.flatMap(decodeDataTypes),
       Effect.orDie,
     );
+    const collectionIds = sql<{ readonly id: string }>`SELECT id FROM collections`.pipe(
+      Effect.map((rows) => new Set(rows.map(({ id }) => id))),
+      Effect.orDie,
+    );
     /** One change at a time, so that no reference loses its data type meanwhile. */
     const change = <E>(make: Effect.Effect<void, E>) =>
       sql`LOCK TABLE data_types IN SHARE ROW EXCLUSIVE MODE`.pipe(
@@ -65,7 +73,7 @@ export const layer = Layer.effect(
             const name = dataType.name.toLowerCase();
             if (others.some((other) => other.name.toLowerCase() === name))
               return yield* new Refused({ reason: "name_taken" });
-            yield* requireComplete(dataType, others);
+            yield* requireComplete(dataType, others, yield* collectionIds);
             const row = yield* encodeRow(dataType).pipe(Effect.orDie);
             yield* sql`INSERT INTO data_types (name, description, schema)
               VALUES (${row.name}, ${row.description}, ${row.schema}::jsonb)`.pipe(Effect.orDie);
@@ -77,7 +85,7 @@ export const layer = Layer.effect(
             const all = yield* list;
             const others = all.filter(({ name }) => name !== dataType.name);
             if (others.length === all.length) return yield* new NotFound();
-            yield* requireComplete(dataType, others);
+            yield* requireComplete(dataType, others, yield* collectionIds);
             const row = yield* encodeRow(dataType).pipe(Effect.orDie);
             yield* sql`UPDATE data_types SET description = ${row.description},
               schema = ${row.schema}::jsonb WHERE name = ${row.name}`.pipe(Effect.orDie);

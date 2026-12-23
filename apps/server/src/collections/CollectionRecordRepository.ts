@@ -1,4 +1,5 @@
 import { CollectionRecord, type RecordFilters } from "@t45/contracts/models/Collection";
+import type { Field } from "@t45/contracts/models/Field";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -31,6 +32,8 @@ const encodeRecord = Schema.encodeEffect(
 
 /** The fewest letters of a word the trigram text index finds. */
 const TRIGRAM = 3;
+/** How many of the records linking one are listed. */
+const LINKING_LIMIT = 20;
 /** How many records one transaction of the background indexing reads. */
 const INDEX_BATCH = 500;
 /** How many batches one run indexes; runs come a minute apart. */
@@ -87,6 +90,15 @@ export class CollectionRecordRepository extends Context.Service<
     readonly hasAny: (collectionId: string) => Effect.Effect<boolean>;
     /** Whether any record holds a value of the top-level field, or within it for a group. */
     readonly holdsField: (collectionId: string, fieldId: string) => Effect.Effect<boolean>;
+    /** The records linking the one with `key` by the field at the end of `path`: how many, and the first. */
+    readonly listLinking: (
+      collectionId: string,
+      path: ReadonlyArray<Field>,
+      key: string,
+    ) => Effect.Effect<{
+      readonly recordCount: number;
+      readonly keys: ReadonlyArray<string>;
+    }>;
     /** A page of matches in key order, with counts and choices for the requested filters. */
     readonly searchPage: (
       search: RecordPage,
@@ -624,6 +636,33 @@ export const layer = Layer.effect(
           Effect.map((rows) => rows.length > 0),
           Effect.orDie,
         ),
+      listLinking: (collectionId, path, key) => {
+        const value = sql`${JSON.stringify(key)}::jsonb`;
+        const [field] = path;
+        // Ids have only letters, digits, "_" and "-", which stand for themselves in a pattern.
+        const pattern = path
+          .map((field, at) =>
+            at < path.length - 1 && field.type === "group" && field.repeatable
+              ? `${field.id}[.][^.]+`
+              : field.id,
+          )
+          .join("[.]");
+        const holdsKey =
+          path.length === 1
+            ? sql`${valueOf(field!.id)} = ${value}`
+            : sql`EXISTS (SELECT 1 FROM jsonb_each(field_values) AS entry
+                WHERE entry.value = ${value} AND entry.key ~ ${`^${pattern}$`})`;
+        return sql<{ readonly key: string; readonly count: number }>`
+          SELECT key, (COUNT(*) OVER ())::int AS count FROM collection_records
+          WHERE collection_id = ${collectionId} AND ${holdsKey}
+          ORDER BY key LIMIT ${LINKING_LIMIT}`.pipe(
+          Effect.map((rows) => ({
+            recordCount: rows[0]?.count ?? 0,
+            keys: rows.map(({ key }) => key),
+          })),
+          Effect.orDie,
+        );
+      },
       searchPage,
       listValues: (collectionId, field) =>
         Effect.gen(function* () {

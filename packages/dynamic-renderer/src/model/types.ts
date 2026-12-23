@@ -6,6 +6,11 @@ import type { Field, FieldType, SimpleType } from "./blueprint.ts";
 
 /** What tells a date, a file and a web address from any other text. */
 export const formats = { date: "date", file: "file", url: "uri" } as const;
+/** How a link to a record of a collection is told from any other text. */
+const makeLinkFormat = (collectionId: string) => ({
+  format: "record",
+  collection: collectionId,
+});
 
 const schemas = {
   string: Schema.String,
@@ -23,7 +28,9 @@ export function readSimpleType(
 ): FieldType {
   switch (schema._tag) {
     case "String": {
-      const format = schema.annotations?.format;
+      const { format, collection } = schema.annotations ?? {};
+      if (format === "record" && typeof collection === "string")
+        return { type: "link", collectionId: collection };
       return (
         (["date", "file", "url"] as const).find((type) => formats[type] === format) ?? "string"
       );
@@ -47,6 +54,7 @@ export function readSimpleType(
 export function makeType(type: FieldType, named = new Map<string, Schema.Top>()): Schema.Top {
   if (typeof type === "string") return schemas[type];
   if (type.type === "choice") return Schema.Literals(type.options);
+  if (type.type === "link") return Schema.String.annotate(makeLinkFormat(type.collectionId));
   if (type.type === "list") return Schema.Array(makeType(type.of, named));
   const { dataType, fields } = type;
   if (dataType === undefined) return Schema.Struct(makeFields(fields, named));

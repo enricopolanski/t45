@@ -354,8 +354,15 @@ export const it = {
     "Usa lettere e numeri, iniziando con una lettera.",
   "Create data type": "Crea tipo di dati",
   "Data type": "Tipo di dati",
-  "The first fields come from the data type {0} and follow its changes. You can add fields that only this collection has.":
-    "I primi campi provengono dal tipo di dati {0} e ne seguono le modifiche. Puoi aggiungere campi che solo questa collezione possiede.",
+  "The fields are those of the data type {0}. Change them there; here you choose how they show.":
+    "I campi sono quelli del tipo di dati {0}. Modificali lì; qui scegli come vengono mostrati.",
+  "Linked from {0}": "Collegato da {0}",
+  "Linked from": "Collegato da",
+  "Records would lose data": "I record perderebbero dati",
+  "These values have no place after your change. The rest of each record stays.":
+    "Questi valori non hanno più posto dopo la modifica. Il resto di ogni record rimane.",
+  "Save and remove these values": "Salva e rimuovi questi valori",
+  "1 record": "1 record",
   "Archive for good": "Archivia definitivamente",
   "Archive this project": "Archivia il progetto",
   "Archive workflow": "Archivia flusso di lavoro",

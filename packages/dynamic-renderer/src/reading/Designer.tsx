@@ -42,8 +42,9 @@ import {
   undo,
   useStore,
 } from "../store.ts";
+import type { Linkable } from "../model/blueprint.ts";
 import type { NamedType } from "../model/dataTypes.ts";
-import { DataTypesContext } from "./DataEditor.tsx";
+import { DataChoicesContext } from "./DataEditor.tsx";
 import { EntryForm } from "./EntryForm.tsx";
 import { describeValue, type Entries } from "../run/entries.ts";
 import type { ActorView } from "../run/trace.ts";
@@ -257,6 +258,7 @@ function findSpent(frames: readonly Frame[]) {
 }
 
 const noDataTypes: readonly NamedType[] = [];
+const noCollections: readonly Linkable[] = [];
 
 type Slots = {
   /** What comes before the name, and after it. */
@@ -278,6 +280,7 @@ export function Designer({
   onChange,
   implementation,
   dataTypes = noDataTypes,
+  collections = noCollections,
   ...slots
 }: Slots & {
   /** Tells one chart from another. */
@@ -288,6 +291,8 @@ export function Designer({
   readonly implementation?: RunnableChart;
   /** The data types to choose from while editing. */
   readonly dataTypes?: readonly NamedType[];
+  /** The collections whose records data can link. */
+  readonly collections?: readonly Linkable[];
 }) {
   const open = useStore(({ open }) => open);
   useLayoutEffect(
@@ -295,11 +300,12 @@ export function Designer({
     [id, blueprint, onChange, implementation],
   );
   useEffect(() => stopRun, []);
+  const choices = useMemo(() => ({ dataTypes, collections }), [dataTypes, collections]);
   return open ? (
     <ReactFlowProvider>
-      <DataTypesContext value={dataTypes}>
+      <DataChoicesContext value={choices}>
         <OpenDesigner open={open} {...slots} />
-      </DataTypesContext>
+      </DataChoicesContext>
     </ReactFlowProvider>
   ) : null;
 }

@@ -8,6 +8,7 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
 import { api, type ApiSuccess } from "../../rpc/api";
+import { apiQuery, useApiQuery } from "../../state/rpc";
 import { useSession } from "../../state/session";
 import { PageBreadcrumbLink } from "../PageBreadcrumb";
 import { Button } from "../ui/button";
@@ -25,7 +26,7 @@ import { FormGrid, ReadOnlyFields } from "../work/StepFields";
 import { WorkFrame } from "../work/WorkFrame";
 import { RecordShowcase } from "./RecordDisplay";
 import { RecordExtension } from "./RecordExtension";
-import { formatRecordValue, useRecordForm } from "./Records";
+import { formatRecordValue, RecordLink, useRecordForm } from "./Records";
 
 /**
  * A record of a collection on a page of its own, edited and saved whole; with a showcase layout, shown
@@ -108,15 +109,20 @@ export function RecordPage({
       : formatRecordValue(titleField, record.values[titleField.id], record.files).trim() ||
         recordKey;
   const canEdit = viewer !== null && canEditRecords({ ...viewer, id: viewer.userId }, collection);
-  const sections = loaded.extensions.map(({ collection: child, record: detail }) => (
-    <RecordExtension
-      key={child.id}
-      collection={child}
-      record={detail}
-      recordKey={recordKey}
-      canEdit={canEdit}
-    />
-  ));
+  const sections = (
+    <>
+      {loaded.extensions.map(({ collection: child, record: detail }) => (
+        <RecordExtension
+          key={child.id}
+          collection={child}
+          record={detail}
+          recordKey={recordKey}
+          canEdit={canEdit}
+        />
+      ))}
+      <LinkingRecords collectionId={collectionId} recordKey={recordKey} />
+    </>
+  );
   if ((!isEditing || !canEdit) && display.template === "showcase")
     return (
       <WorkFrame
@@ -159,6 +165,40 @@ export function RecordPage({
       sections={sections}
       onSaved={() => void navigate({ to: collectionRoute, params: { collectionId } })}
     />
+  );
+}
+
+const linkingRecords = apiQuery("collections.listLinks");
+
+/** The records that link this one, by the collection and field they do it with. */
+function LinkingRecords({
+  collectionId,
+  recordKey,
+}: {
+  readonly collectionId: string;
+  readonly recordKey: string;
+}) {
+  const t = useTranslation();
+  const { data } = useApiQuery(linkingRecords({ collectionId, key: recordKey }));
+  if (data === null || data.length === 0) return null;
+  return (
+    <section
+      aria-label={t("Linked from")}
+      className="flex flex-col gap-2 rounded-xl border border-border bg-card p-5"
+    >
+      <h2 className="text-sm font-medium">{t("Linked from")}</h2>
+      {data.map(({ collectionId, title, label, recordCount, keys }) => (
+        <p key={`${collectionId} ${label}`} className="flex flex-wrap gap-x-2 text-sm">
+          <span className="text-muted-foreground">
+            {title} › {label} ({recordCount})
+          </span>
+          {keys.map((key) => (
+            <RecordLink key={key} collectionId={collectionId} recordKey={key} />
+          ))}
+          {recordCount > keys.length ? "…" : null}
+        </p>
+      ))}
+    </section>
   );
 }
 

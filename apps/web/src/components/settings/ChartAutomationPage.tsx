@@ -39,7 +39,7 @@ import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
-import { useDataTypes } from "./dataTypes";
+import { useDataTypes, useLinkableCollections } from "./dataTypes";
 import { type Draft, takeLatest } from "./chartAutomations.logic";
 import { ChartAutomationCode } from "./ChartAutomationCode";
 
@@ -171,6 +171,7 @@ function ChartAutomationEditor({
 
   // The drawing takes each data type as it is now. That is a change like any other, to save or undo.
   const dataTypes = useDataTypes();
+  const collections = useLinkableCollections();
   const [seenDataTypes, setSeenDataTypes] = useState<typeof dataTypes>();
   if (dataTypes !== seenDataTypes) {
     setSeenDataTypes(dataTypes);
@@ -350,6 +351,7 @@ function ChartAutomationEditor({
                     }
                     isTryOpenAtFirst={false}
                     {...(dataTypes && { dataTypes })}
+                    collections={collections}
                   />
                 </Suspense>
               </div>

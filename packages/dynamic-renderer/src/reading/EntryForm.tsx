@@ -40,7 +40,7 @@ function Entry({
         {label}
       </label>
     );
-  if (typeof type === "string")
+  if (typeof type === "string" || type.type === "link")
     return (
       <label className="grid grid-cols-[6rem_1fr] items-center gap-2">
         {label}

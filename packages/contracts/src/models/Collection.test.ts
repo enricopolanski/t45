@@ -16,7 +16,7 @@ import {
   removedOptions,
   showsPage,
 } from "./Collection.ts";
-import { Fields } from "./Field.ts";
+import { Fields, foreignKeys, linkFields, valuesProblem } from "./Field.ts";
 
 const decodeCollection = Schema.decodeUnknownOption(Collection);
 const decodeFields = Schema.decodeUnknownSync(Fields);
@@ -264,24 +264,35 @@ describe("links to another collection's record", () => {
     assert.isNotNull(recordProblem({ ...tapes, fields: specs }, { f_product: ["wurth-0992619"] }));
   });
 
-  it("only sit at the top level of a collection", () => {
-    assert.throws(() =>
-      decodeFields([
-        {
-          id: "f_specs",
-          label: "Specs",
-          type: "group",
-          repeatable: false,
-          fields: [
-            {
-              id: "f_product",
-              label: "Product",
-              type: "foreignKey",
-              collectionId: "competitor_products",
-            },
-          ],
-        },
-      ]),
+  it("also sit in groups, in each of their rows", () => {
+    const fields = decodeFields([
+      {
+        id: "f_lines",
+        label: "Lines",
+        type: "group",
+        repeatable: true,
+        fields: [
+          {
+            id: "f_product",
+            label: "Product",
+            type: "foreignKey",
+            collectionId: "competitor_products",
+          },
+        ],
+      },
+    ]);
+    const values = { f_lines: ["line_1"], "f_lines.line_1.f_product": "wurth-0992619" };
+    assert.isNull(valuesProblem(fields, values));
+    assert.deepEqual(
+      foreignKeys(fields, values).map(({ path, recordKey }) => [path, recordKey]),
+      [["f_lines.line_1.f_product", "wurth-0992619"]],
+    );
+    assert.deepEqual(
+      linkFields(fields).map(({ field, groups }) => [field.id, groups.map(({ id }) => id)]),
+      [["f_product", ["f_lines"]]],
+    );
+    assert.isNotNull(
+      relinkProblem(fields, values, { ...values, "f_lines.line_1.f_product": "wurth-0992620" }),
     );
   });
 

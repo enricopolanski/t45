@@ -22,18 +22,20 @@ import {
   removedOptions,
   showsPage,
 } from "@t45/contracts/models/Collection";
-import { Refused as DataTypeRefused } from "@t45/contracts/models/DataType";
+import { type Loss, Refused as DataTypeRefused } from "@t45/contracts/models/DataType";
 import {
   Fields,
   fileKeys,
-  type FieldValues,
+  FieldValues,
   foreignKeys,
   holdsData,
   isSecretField,
   isSecretMask,
+  linkFields,
   secretMask,
 } from "@t45/contracts/models/Field";
 import { resolveRecordSearch } from "@t45/contracts/models/Layout";
+import { migrateValues } from "@t45/contracts/models/recordMigration";
 import { AttachmentId } from "@t45/contracts/models/Attachment";
 import {
   COLLECTIONS_CAPABILITY_ID,
@@ -67,9 +69,12 @@ type Payload<Tag extends string> = Rpc.Payload<
 >;
 
 const SEARCH_LIMIT = 25;
+const MIGRATION_BATCH = 500;
+const LOSS_EXAMPLES = 3;
 const encodeFields = Schema.encodeSync(Fields);
 const decodeFields = Schema.decodeEffect(Fields);
 const isSameFields = Schema.toEquivalence(Fields);
+const isSameValues = Schema.toEquivalence(FieldValues);
 const isSameTitle = (one: Pick<Collection, "title">, other: Pick<Collection, "title">) =>
   one.title.toLowerCase() === other.title.toLowerCase();
 const isAttachmentId = Schema.is(AttachmentId);
@@ -196,18 +201,20 @@ const make = Effect.gen(function* () {
   ) {
     const reason = primaryKeyRefusal(draft);
     if (reason !== null) return yield* new Refused({ reason });
-    for (const field of draft.fields)
-      if (field.type === "foreignKey" && (yield* collections.get(field.collectionId)) === null)
+    for (const { field } of linkFields(draft.fields))
+      if ((yield* collections.get(field.collectionId)) === null)
         return yield* new Refused({
           reason: "invalid_link",
           detail: `${field.id} links collection ${field.collectionId}, which doesn't exist.`,
         });
   });
 
-  /** Gives a collection other settings, as far as its records and subcollections allow it. */
-  const change = Effect.fnUntraced(function* (
+  /** Gives a collection other settings, as far as its subcollections allow it. */
+  const change = Effect.fnUntraced(function* <A, E>(
     before: Collection,
     draft: Omit<Payload<"update">, "collectionId">,
+    /** Makes sure that the records fit the new fields. */
+    fitRecords: Effect.Effect<A, E>,
   ) {
     yield* requireDraft(draft);
     if (
@@ -222,6 +229,21 @@ const make = Effect.gen(function* () {
           reason: "invalid_extension",
           detail: "A subcollection uses that category.",
         });
+    const fitted = yield* fitRecords;
+    const collection = extensions.reduce<Collection>(
+      (parent, { extension }) =>
+        extension === undefined ? parent : withCategoryFilter(parent, extension),
+      { ...before, ...draft, updatedAt: yield* DateTime.now },
+    );
+    yield* collections.save(collection);
+    return { collection, fitted };
+  });
+
+  /** Refuses new fields that the records there are don't fit. */
+  const requireFit = Effect.fnUntraced(function* (
+    before: Collection,
+    draft: Pick<Collection, "fields" | "primaryKeyFieldId">,
+  ) {
     if (yield* records.hasAny(before.id)) {
       const reason = fieldsChangeRefusal(before, draft);
       if (reason !== null) return yield* new Refused({ reason });
@@ -243,21 +265,84 @@ const make = Effect.gen(function* () {
           });
       }
     }
-    const collection = extensions.reduce<Collection>(
-      (parent, { extension }) =>
-        extension === undefined ? parent : withCategoryFilter(parent, extension),
-      { ...before, ...draft, updatedAt: yield* DateTime.now },
-    );
-    yield* collections.save(collection);
-    return collection;
   });
 
-  /** The fields given, with those of the data type as it is now in place of the ones from it. */
-  const fieldsOf = Effect.fnUntraced(function* (
-    name: string | undefined,
-    fields: Collection["fields"],
+  /**
+   * Carries the records over to new fields, and answers what they lose on the way. A link is lost
+   * when its collection has no such record.
+   */
+  const migrateRecords = Effect.fnUntraced(function* (
+    before: Collection,
+    after: Pick<Collection, "fields" | "primaryKeyFieldId">,
   ) {
-    if (name === undefined) return fields;
+    const isAddition =
+      fieldsChangeRefusal(before, after) === null &&
+      removedFields(before.fields, after.fields).length === 0 &&
+      removedOptions(before.fields, after.fields).length === 0;
+    const lost = new Map<string, { recordCount: number; examples: Array<string> }>();
+    if (isAddition) return [];
+    const keys = yield* records.keys(before.id);
+    for (let start = 0; start < keys.length; start += MIGRATION_BATCH) {
+      const batch = yield* records.listByKeys(
+        before.id,
+        keys.slice(start, start + MIGRATION_BATCH),
+      );
+      const migrated = batch.map((record) => ({
+        record,
+        ...migrateValues(before.fields, after.fields, record.values),
+      }));
+      const known = yield* findLinked(
+        migrated.flatMap(({ values }) => foreignKeys(after.fields, values)),
+      );
+      for (const { record, values, losses } of migrated) {
+        const broken = foreignKeys(after.fields, values).filter((link) => !known(link));
+        const kept = Object.fromEntries(
+          Object.entries(values).filter(([path]) => !broken.some((link) => link.path === path)),
+        );
+        if (recordKeyOf(after, kept) !== record.key)
+          return yield* new Refused({
+            reason: "invalid_primary_key",
+            detail: `${record.key} would lose its key.`,
+          });
+        const all = [
+          ...losses,
+          ...broken.map(({ field, recordKey }) => ({ label: field.label, value: recordKey })),
+        ];
+        for (const label of new Set(all.map((loss) => loss.label))) {
+          const loss = lost.get(label) ?? { recordCount: 0, examples: [] };
+          const [first] = all.filter((one) => one.label === label);
+          loss.recordCount += 1;
+          if (loss.examples.length < LOSS_EXAMPLES) loss.examples.push(first!.value.slice(0, 80));
+          lost.set(label, loss);
+        }
+        if (isSameValues(kept, record.values)) continue;
+        const held = new Set(Object.values(kept));
+        for (const path of fileKeys(before.fields, record.values)) {
+          const id = record.values[path];
+          if (isAttachmentId(id) && !held.has(id)) yield* files.detach(id);
+        }
+        yield* records.save({ ...record, values: kept });
+      }
+    }
+    return [...lost].map(([label, loss]) => ({ collection: before.title, label, ...loss }));
+  });
+
+  /** Tells which of these links lead to a record. */
+  const findLinked = Effect.fnUntraced(function* (links: ReturnType<typeof foreignKeys>) {
+    const found = new Map<string, ReadonlySet<string>>();
+    for (const collectionId of new Set(links.map(({ field }) => field.collectionId))) {
+      const keys = links.flatMap(({ field, recordKey }) =>
+        field.collectionId === collectionId ? [recordKey] : [],
+      );
+      const linked = yield* records.listByKeys(collectionId, [...new Set(keys)]);
+      found.set(collectionId, new Set(linked.map(({ key }) => key)));
+    }
+    return ({ field, recordKey }: (typeof links)[number]) =>
+      found.get(field.collectionId)?.has(recordKey) === true;
+  });
+
+  /** The fields of the data type as it is now, showing as the given ones do. */
+  const fieldsOf = Effect.fnUntraced(function* (name: string, fields: Collection["fields"]) {
     const dataType = readDataTypes(yield* dataTypes.list).find(
       (dataType) => dataType.name === name,
     );
@@ -267,9 +352,49 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** A draft with the fields of the data type, when there is one: then it can't have others. */
+  const withDataType = Effect.fnUntraced(function* <Draft extends Pick<Collection, "fields">>(
+    name: string | undefined,
+    draft: Draft,
+  ) {
+    if (name === undefined) return draft;
+    const fields = yield* fieldsOf(name, draft.fields);
+    if (removedFields(draft.fields, fields).length > 0)
+      return yield* new Refused({ reason: "data_type_fields" });
+    return { ...draft, fields };
+  });
+
   const requireFreeTitle = Effect.fnUntraced(function* (draft: Pick<Collection, "title">) {
     if ((yield* collections.list).some((other) => isSameTitle(other, draft)))
       return yield* new Refused({ reason: "title_taken" });
+  });
+
+  /**
+   * Which records of `linking` link this one, by the field that does. A list of links and what is in
+   * it have one name.
+   */
+  const linksTo = Effect.fnUntraced(function* (
+    collectionId: string,
+    key: string,
+    linking: ReadonlyArray<Collection>,
+  ) {
+    const links = linking.flatMap(({ id, title, fields }) =>
+      linkFields(fields).flatMap(({ field, groups }) =>
+        field.collectionId === collectionId
+          ? [{ collectionId: id, title, path: [...groups, field] }]
+          : [],
+      ),
+    );
+    const found = yield* Effect.forEach(links, ({ path, ...link }) =>
+      records.listLinking(link.collectionId, path, key).pipe(
+        Effect.map((linked) => ({
+          ...link,
+          label: [...new Set(path.map(({ label }) => label))].join(" › "),
+          ...linked,
+        })),
+      ),
+    );
+    return found.filter(({ recordCount }) => recordCount > 0);
   });
 
   /** Hands the record's new files to the collection and lets go of those it no longer holds. */
@@ -349,12 +474,12 @@ const make = Effect.gen(function* () {
       const problem = recordProblem(collection, values);
       if (problem !== null)
         return yield* new Refused({ reason: "invalid_record", detail: problem });
-      for (const { field, recordKey } of foreignKeys(collection.fields, values)) {
+      for (const { field, path, recordKey } of foreignKeys(collection.fields, values)) {
         yield* find(caller, field.collectionId);
         if ((yield* records.get(field.collectionId, recordKey)) === null)
           return yield* new Refused({
             reason: "invalid_link",
-            detail: `${field.id}: collection ${field.collectionId} holds no record ${recordKey}.`,
+            detail: `${path}: collection ${field.collectionId} holds no record ${recordKey}.`,
           });
       }
       prepared.push({ key: recordKeyOf(collection, values)!, values });
@@ -406,13 +531,12 @@ const make = Effect.gen(function* () {
           message: "Creating a collection needs an admin.",
         });
       yield* requireFreeTitle(input);
-      const fields = yield* fieldsOf(input.dataType, input.fields);
-      yield* requireDraft({ ...input, fields });
+      const draft = yield* withDataType(input.dataType, input);
+      yield* requireDraft(draft);
       const now = yield* DateTime.now;
       const collection = {
         id: yield* random.uuidV4(),
-        ...input,
-        fields,
+        ...draft,
         isPublished: input.isPublished ?? false,
         createdAt: now,
         updatedAt: now,
@@ -451,30 +575,42 @@ const make = Effect.gen(function* () {
           const before = yield* collections.get(collectionId);
           if (before === null) return yield* new NotFound();
           if (!isSameTitle(before, draft)) yield* requireFreeTitle(draft);
-          const fields = yield* fieldsOf(before.dataType, draft.fields);
-          return yield* change(before, { ...draft, fields });
+          const next = yield* withDataType(before.dataType, draft);
+          return (yield* change(before, next, requireFit(before, next))).collection;
         }),
       ),
 
-    /** Every collection with a data type gets its fields as they are now, or none does. */
+    /**
+     * Gives every collection with a data type its fields as they are now, carries the records over,
+     * and answers what they lose; or changes nothing when one of them can't follow.
+     */
     followDataTypes: records.transaction(
       Effect.gen(function* () {
-        for (const before of yield* collections.list)
-          if (before.dataType !== undefined)
-            yield* fieldsOf(before.dataType, before.fields).pipe(
-              Effect.flatMap((fields) =>
-                isSameFields(fields, before.fields)
-                  ? Effect.void
-                  : change(before, { ...before, fields }),
-              ),
-              Effect.mapError(
-                ({ message }) =>
-                  new DataTypeRefused({
-                    reason: "collection_refuses",
-                    detail: `${before.title}: ${message}`,
-                  }),
-              ),
-            );
+        const losses: Array<Loss> = [];
+        for (const before of yield* collections.list) {
+          const { dataType, title, primaryKeyFieldId } = before;
+          if (dataType === undefined) continue;
+          yield* Effect.gen(function* () {
+            const fields = yield* fieldsOf(dataType, before.fields);
+            if (isSameFields(fields, before.fields)) return;
+            const next = { ...before, fields };
+            if (primaryKeyRefusal(next) !== null)
+              return yield* new Refused({
+                reason: "invalid_primary_key",
+                detail: `It is ${before.fields.find(({ id }) => id === primaryKeyFieldId)?.label}.`,
+              });
+            losses.push(...(yield* change(before, next, migrateRecords(before, next))).fitted);
+          }).pipe(
+            Effect.mapError(
+              ({ message }) =>
+                new DataTypeRefused({
+                  reason: "collection_refuses",
+                  detail: `${title}: ${message}`,
+                }),
+            ),
+          );
+        }
+        return losses;
       }),
     ),
 
@@ -594,6 +730,12 @@ const make = Effect.gen(function* () {
       });
     }),
 
+    /** The records that link this one, in the collections that the caller reads. */
+    listLinks: Effect.fnUntraced(function* (caller: Caller, input: Payload<"listLinks">) {
+      yield* find(caller, input.collectionId);
+      return yield* linksTo(input.collectionId, input.key, yield* visible(caller));
+    }),
+
     /** Adds the record or replaces the one with its key. */
     saveRecord: (caller: Caller, { collectionId, values }: Payload<"saveRecord">) =>
       saveRecords(caller, { collectionId, records: [values] }).pipe(
@@ -611,27 +753,12 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const record = yield* records.get(collection.id, input.key);
           if (record === null) return yield* new NotFound();
-          for (const linking of yield* collections.list)
-            for (const field of linking.fields) {
-              if (field.type !== "foreignKey" || field.collectionId !== collection.id) continue;
-              const { matchCount } = yield* records.searchPage(
-                {
-                  collectionId: linking.id,
-                  words: [],
-                  fields: null,
-                  filters: { [field.id]: input.key },
-                  listFieldIds: [],
-                  offset: 0,
-                  limit: 1,
-                },
-                [],
-              );
-              if (matchCount > 0)
-                return yield* new Refused({
-                  reason: "linked",
-                  detail: `${matchCount} in ${linking.title} through ${field.label}.`,
-                });
-            }
+          const [link] = yield* linksTo(collection.id, input.key, yield* collections.list);
+          if (link !== undefined)
+            return yield* new Refused({
+              reason: "linked",
+              detail: `${link.recordCount} in ${link.title} through ${link.label}.`,
+            });
           const linkingTickets = yield* tickets.countLinking(collection.id, input.key);
           if (linkingTickets > 0)
             return yield* new Refused({

@@ -58,6 +58,8 @@ function writeType(type: FieldType): string {
   if (typeof type === "string") return schemaSources[type];
   if (type.type === "choice")
     return `Schema.Literals([${type.options.map((option) => JSON.stringify(option)).join(", ")}])`;
+  if (type.type === "link")
+    return `Schema.String.annotate({ format: "record", collection: ${JSON.stringify(type.collectionId)} })`;
   if (type.type === "group" && type.dataType !== undefined) return type.dataType;
   return type.type === "list"
     ? `Schema.Array(${writeType(type.of)})`

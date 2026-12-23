@@ -91,6 +91,11 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
         call: async () => JSON.stringify(await listDataTypes()),
       },
       rpcTool(
+        "list_collections",
+        "dataTypes.listCollections",
+        "List the collections by id and title. Data can link their records.",
+      ),
+      rpcTool(
         "list_statecharts",
         "chartAutomations.list",
         "List the statechart automations by id and title.",

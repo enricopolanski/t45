@@ -72,7 +72,7 @@ export function updateDataTypes<Part extends Drawn>(
   dataTypes: readonly NamedType[],
 ): Part {
   const update = (type: FieldType): FieldType => {
-    if (typeof type === "string" || type.type === "choice") return type;
+    if (typeof type === "string" || type.type === "choice" || type.type === "link") return type;
     if (type.type === "list") return { ...type, of: update(type.of) };
     const known = dataTypes.find(({ name }) => name === type.dataType);
     return { ...type, fields: known?.fields ?? updateFields(type.fields) };
@@ -96,3 +96,13 @@ export function updateDataTypes<Part extends Drawn>(
   // The same object when nothing changed, so that nobody takes it for an edit.
   return JSON.stringify(next) === JSON.stringify(part) ? part : next;
 }
+
+/** The collections whose records the data links, by id. */
+export const findLinks = (fields: readonly Field[]): readonly string[] => {
+  const visit = (type: FieldType): readonly string[] => {
+    if (typeof type === "string" || type.type === "choice") return [];
+    if (type.type === "link") return [type.collectionId];
+    return type.type === "list" ? visit(type.of) : findLinks(type.fields);
+  };
+  return [...new Set(fields.flatMap(({ type }) => visit(type)))];
+};

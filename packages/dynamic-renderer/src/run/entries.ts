@@ -26,7 +26,7 @@ function readEntry(type: FieldType, entry: unknown): unknown {
       return entry;
     }
   }
-  if (typeof type === "string") return entry ?? "";
+  if (typeof type === "string" || type.type === "link") return entry ?? "";
   if (type.type === "choice") return entry ?? type.options[0] ?? "";
   if (type.type === "list") return getItems(entry).map((item) => readEntry(type.of, item));
   return readFields(type.fields, getEntries(entry));
@@ -46,7 +46,7 @@ export function readEntries(payload: Payload, entries: Entries): unknown {
 /** A value in words, for whoever follows a run. */
 export function describeValue(type: FieldType, value: unknown): string {
   if (type === "boolean") return value ? "yes" : "no";
-  if (typeof type === "string" || type.type === "choice") {
+  if (typeof type === "string" || type.type === "choice" || type.type === "link") {
     const text = typeof value === "object" ? JSON.stringify(value) : String(value);
     return text === "" ? "nothing yet" : text;
   }

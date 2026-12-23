@@ -323,16 +323,120 @@ test("a collection keeps records of a data type and follows its changes", async 
   await expect(page.getByRole("columnheader", { name: "Phone" })).toBeVisible();
   await expect(page.getByText("Acme", { exact: true })).toBeVisible();
 
-  // What records hold can't go.
+  // A change carries the records over, and asks before they lose something.
   await page.goto("/settings/data-types");
-  await card.getByRole("button", { name: "Remove website" }).click();
+  await card.getByRole("combobox", { name: "What website is" }).selectOption("text");
+  await card.getByRole("combobox", { name: "What since is" }).selectOption("list of dates");
+  await card.getByRole("combobox", { name: "What standing is" }).selectOption("number");
   await save.click();
-  await expect(card.getByText("Records hold Website.")).toBeVisible();
-  await page.reload();
-  await expect(card.getByRole("combobox", { name: "What website is" })).toBeVisible();
+  const dialog = page.getByRole("alertdialog", { name: "Records would lose data" });
+  await expect(dialog.getByText("Suppliers: Standing")).toBeVisible();
+  await expect(dialog.getByText("trusted")).toBeVisible();
+  await expect(dialog.getByRole("listitem")).toHaveCount(1);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  const readRecord = async () =>
+    (
+      await rpc<{ values: Record<string, unknown> }>(page, "collections.getRecord", {
+        collectionId,
+        key: "Acme",
+      })
+    ).values;
+  expect(await readRecord()).toMatchObject({ "data-standing": "trusted" });
+  await save.click();
+  await dialog.getByRole("button", { name: "Save and remove these values" }).click();
+  await expect(save).toBeDisabled();
+  expect(await readRecord()).toEqual({
+    "data-company": "Acme",
+    "data-since": ["row-first"],
+    "data-since.row-first.data-value": "2026-01-31",
+    "data-website": "https://acme.example",
+  });
+  await card.getByRole("button", { name: "Remove Firma" }).click();
+  await save.click();
+  await expect(card.getByText("It is Firma.")).toBeVisible();
 
   await page.goto("/settings/collections/new");
   await page.getByRole("textbox", { name: "Title" }).fill("suppliers");
   await page.getByRole("button", { name: "Create collection" }).click();
   await expect(page.getByText("There is already a collection with this name.")).toBeVisible();
+});
+
+test("data links records of a collection, and both sides know", async ({ signIn }) => {
+  const page = await signIn("links-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Links",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const textField = (id: string, label: string) => ({ id, label, type: "text" });
+  const { id: suppliers } = await rpc<{ id: string }>(page, "collections.create", {
+    title: "Suppliers",
+    fields: [textField("supplier_name", "Name")],
+    primaryKeyFieldId: "supplier_name",
+    memberUserIds: [],
+  });
+  await rpc(page, "collections.saveRecord", {
+    collectionId: suppliers,
+    values: { supplier_name: "Acme" },
+  });
+
+  await page.goto("/settings/data-types");
+  await page.getByRole("button", { name: "New data type" }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Invoice");
+  await page.getByRole("button", { name: "Create data type" }).click();
+  const card = page.getByRole("form", { name: "Invoice" });
+  const save = card.getByRole("button", { name: "Save" });
+  for (const name of ["number", "supplier", "others"]) {
+    await card.getByRole("button", { name: "+ data", exact: true }).click();
+    await card.getByRole("textbox", { name: "Name of the data" }).last().fill(name);
+    await card.getByRole("textbox", { name: "Name of the data" }).last().press("Enter");
+  }
+  await save.click();
+  await expect(save).toBeDisabled();
+  const { id: invoices } = await rpc<{ id: string }>(page, "collections.create", {
+    title: "Invoices",
+    fields: [],
+    primaryKeyFieldId: "data-number",
+    memberUserIds: [],
+    dataType: "Invoice",
+  });
+  for (const [number, supplier] of [
+    ["1", "Acme"],
+    ["2", "Unknown Ltd"],
+  ])
+    await rpc(page, "collections.saveRecord", {
+      collectionId: invoices,
+      values: { "data-number": number, "data-supplier": supplier },
+    });
+
+  // A text becomes a link where there is such a record.
+  await page.reload();
+  const kindOf = (name: string) => card.getByRole("combobox", { name: `What ${name} is` });
+  await kindOf("supplier").selectOption("record of Suppliers");
+  await kindOf("others").selectOption("list of records of Suppliers");
+  await save.click();
+  const dialog = page.getByRole("alertdialog", { name: "Records would lose data" });
+  await expect(dialog.getByText("Unknown Ltd")).toBeVisible();
+  await expect(dialog.getByText("1 record")).toBeVisible();
+  await dialog.getByRole("button", { name: "Save and remove these values" }).click();
+  await expect(save).toBeDisabled();
+  await page.reload();
+  await expect(kindOf("supplier")).toHaveValue("record of Suppliers");
+
+  // People pick the record, also in a list.
+  await page.goto(`/settings/collections/${invoices}/records/2`);
+  await page.getByRole("button", { name: "Add" }).click();
+  await page.getByRole("button", { name: "Others, entry 1" }).click();
+  await page.getByRole("dialog").getByText("Acme", { exact: true }).click();
+  await page.getByRole("button", { name: "Save record" }).click();
+  await expect(page.getByRole("button", { name: "New record" })).toBeVisible();
+
+  await page.goto(`/settings/collections/${suppliers}/records/Acme`);
+  const linked = page.getByRole("region", { name: "Linked from" });
+  await expect(linked.getByText("Invoices › Supplier (1)")).toBeVisible();
+  await expect(linked.getByText("Invoices › Others (1)")).toBeVisible();
+  await expect(linked.getByRole("link", { name: "1" })).toBeVisible();
+  await expect(linked.getByRole("link", { name: "2" })).toBeVisible();
+  await page.getByRole("button", { name: "Delete record" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("1 in Invoices through Supplier.")).toBeVisible();
 });

@@ -353,8 +353,15 @@ export const de = {
     "Buchstaben und Zahlen verwenden, mit einem Buchstaben am Anfang.",
   "Create data type": "Datentyp erstellen",
   "Data type": "Datentyp",
-  "The first fields come from the data type {0} and follow its changes. You can add fields that only this collection has.":
-    "Die ersten Felder kommen aus dem Datentyp {0} und folgen seinen Änderungen. Du kannst Felder hinzufügen, die nur diese Sammlung hat.",
+  "The fields are those of the data type {0}. Change them there; here you choose how they show.":
+    "Die Felder sind die des Datentyps {0}. Ändere sie dort; hier wählst du, wie sie angezeigt werden.",
+  "Linked from {0}": "Verlinkt aus {0}",
+  "Linked from": "Verlinkt aus",
+  "Records would lose data": "Datensätze würden Daten verlieren",
+  "These values have no place after your change. The rest of each record stays.":
+    "Diese Werte haben nach deiner Änderung keinen Platz mehr. Der Rest jedes Datensatzes bleibt.",
+  "Save and remove these values": "Speichern und diese Werte entfernen",
+  "1 record": "1 Datensatz",
   "Archive for good": "Endgültig archivieren",
   "Archive this project": "Dieses Projekt archivieren",
   "Archive workflow": "Workflow archivieren",

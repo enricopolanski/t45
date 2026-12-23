@@ -7,6 +7,7 @@ import type { Blueprint, Field, FieldType } from "../src/model/blueprint.ts";
 import { toCollectionFields } from "../src/model/collectionFields.ts";
 import { compileBlueprint } from "../src/model/compileBlueprint.ts";
 import {
+  findLinks,
   type NamedType,
   readDataTypes,
   updateDataTypes,
@@ -39,6 +40,8 @@ const supplier = {
     { name: "standing", type: { type: "choice", options: ["new", "trusted"] } },
     { name: "tags", type: { type: "list", of: { type: "choice", options: ["only"] } } },
     { name: "notes", type: { type: "list", of: "string" } },
+    { name: "parent", type: { type: "link", collectionId: "suppliers" } },
+    { name: "partners", type: { type: "list", of: { type: "link", collectionId: "suppliers" } } },
   ],
 } satisfies NamedType;
 
@@ -133,33 +136,31 @@ it("a collection has a field for each detail of its data type", () => {
       ["Standing", "select"],
       ["Tags", "select"],
       ["Notes", "group"],
+      ["Parent", "foreignKey"],
+      ["Partners", "group"],
     ],
   );
 });
 
-it("a collection's fields follow the data type and keep how they show", () => {
+it("a collection's fields are those of the data type, and keep how they show", () => {
   const name: Field = { name: "name", type: "string" };
   const website: Field = { name: "website", type: "url" };
-  const own = { id: "field-own", label: "Rating", type: "number" } as const;
-  const current = [
-    { id: "data-name", label: "Name", type: "text", description: "As on the invoice" },
-    {
-      id: "data-website",
-      label: "Website",
-      type: "url",
-      displayLinkOn: "field-own",
-      isDetailOnly: true,
-    },
-    own,
-  ] as const;
+  const shown = {
+    id: "data-name",
+    label: "Name",
+    type: "text",
+    description: "As on the invoice",
+  } as const;
+  const link = { id: "data-website", label: "Website", type: "url", isDetailOnly: true } as const;
+  const current = [shown, { ...link, displayLinkOn: "data-name" }];
   assert.deepEqual(toCollectionFields([name, website], current), current);
-  assert.deepEqual(toCollectionFields([{ ...name, label: "Firma" }, website], current), [
-    { ...current[0], label: "Firma" },
-    current[1],
-    own,
+  assert.deepEqual(toCollectionFields([{ ...name, label: "Firma" }], current), [
+    { ...shown, label: "Firma" },
   ]);
   // What the data type lost goes, and with it the place where the link showed.
-  assert.deepEqual(toCollectionFields([website], [{ ...current[1], displayLinkOn: "data-name" }]), [
-    { id: "data-website", label: "Website", type: "url", isDetailOnly: true },
-  ]);
+  assert.deepEqual(toCollectionFields([website], current), [link]);
+});
+
+it("a data type says which collections it links", () => {
+  assert.deepEqual(findLinks(supplier.fields), ["suppliers"]);
 });

@@ -64,6 +64,7 @@ const STATECHART_OPERATIONS = new Set([
   "chartAutomations.get",
   "chartAutomations.save",
   "dataTypes.list",
+  "dataTypes.listCollections",
   "agents.list",
   "agents.get",
   "automations.list",

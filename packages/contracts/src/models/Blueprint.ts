@@ -43,6 +43,8 @@ export type FieldType =
   | SimpleType
   /** One of these texts. */
   | { readonly type: "choice"; readonly options: readonly string[] }
+  /** A record of a collection, by its primary key. */
+  | { readonly type: "link"; readonly collectionId: string }
   | { readonly type: "list"; readonly of: FieldType }
   | {
       readonly type: "group";
@@ -60,6 +62,7 @@ export type Field = {
 const FieldType = Schema.Union([
   SimpleType,
   Schema.Struct({ type: Schema.Literal("choice"), options: Schema.Array(Schema.String) }),
+  Schema.Struct({ type: Schema.Literal("link"), collectionId: Schema.String }),
   Schema.Struct({
     type: Schema.Literal("list"),
     of: Schema.suspend((): Schema.Codec<FieldType> => FieldType),
