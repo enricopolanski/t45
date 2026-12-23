@@ -32,6 +32,25 @@ export type {
 
 export const hasNamedFields = (payload: Payload): payload is readonly Field[] =>
   Array.isArray(payload);
+/** The data types used in a drawing, each after those it is made of. */
+export function getDataTypes({ states, messages, programs }: Blueprint) {
+  const found = new Map<string, readonly Field[]>();
+  const visit = (type: FieldType) => {
+    if (typeof type === "string") return;
+    if (type.type === "list") return visit(type.of);
+    for (const field of type.fields) visit(field.type);
+    if (type.dataType !== undefined && !found.has(type.dataType))
+      found.set(type.dataType, type.fields);
+  };
+  const fields = [
+    ...states.flatMap(({ fields }) => fields),
+    ...messages.flatMap(({ payload }) => getFields(payload)),
+    ...programs.flatMap(({ input }) => input),
+  ];
+  for (const { type } of fields) visit(type);
+  return found;
+}
+
 /** What a message carries, by name: a value without one is called "value". */
 export const getFields = (payload: Payload): readonly Field[] =>
   hasNamedFields(payload) ? payload : [{ name: "value", type: payload }];
@@ -60,7 +79,7 @@ const typeNames = {
 /** A type as people say it: "number", "list of texts". */
 export function describeType(type: FieldType, count: "one" | "many" = "one"): string {
   if (typeof type === "string") return typeNames[type][count];
-  const name = typeNames[type.type][count];
+  const name = (type.type === "group" && type.dataType) || typeNames[type.type][count];
   return type.type === "list" ? `${name} of ${describeType(type.of, "many")}` : name;
 }
 

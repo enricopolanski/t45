@@ -1,6 +1,7 @@
 import * as Core from "@t45/execution-engine/core";
 import * as Schema from "effect/Schema";
 
+import { makeFields, makeType } from "./types.ts";
 import {
   type Blueprint,
   type BlueprintState,
@@ -8,33 +9,14 @@ import {
   type Branch,
   type Field,
   findState,
-  type FieldType,
   getChildren,
   inferValue,
   isFromProgram,
   hasNamedFields,
   type Payload,
-  type SimpleType,
   stops,
   toAnswers,
 } from "./blueprint.ts";
-
-const schemas = {
-  string: Schema.String,
-  number: Schema.Number,
-  boolean: Schema.Boolean,
-  unknown: Schema.Unknown,
-} satisfies Record<SimpleType, Schema.Top>;
-
-function makeType(type: FieldType): Schema.Top {
-  if (typeof type === "string") return schemas[type];
-  return type.type === "list"
-    ? Schema.Array(makeType(type.of))
-    : Schema.Struct(makeFields(type.fields));
-}
-
-const makeFields = (fields: readonly Field[]): Schema.Struct.Fields =>
-  Object.fromEntries(fields.map(({ name, type }) => [name, makeType(type)]));
 
 const makeClass = (name: string, fields: readonly Field[], options: object) =>
   Core.State()(name, makeFields(fields), options as never) as Core.State;

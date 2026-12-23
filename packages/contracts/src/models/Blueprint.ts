@@ -22,7 +22,7 @@ export const isClassName = (name: string) => isIdentifier(name) && !reservedName
 const Identifier = Schema.String.check(
   Schema.makeFilter(isIdentifier, { expected: "a name that's valid in code" }),
 );
-const ClassName = Schema.String.check(
+export const ClassName = Schema.String.check(
   Schema.makeFilter(isClassName, { expected: "a name that's valid for a class" }),
 );
 
@@ -33,8 +33,18 @@ export type SimpleType = typeof SimpleType.Type;
 export type FieldType =
   | SimpleType
   | { readonly type: "list"; readonly of: FieldType }
-  | { readonly type: "group"; readonly fields: readonly Field[] };
-export type Field = { readonly name: string; readonly type: FieldType };
+  | {
+      readonly type: "group";
+      readonly fields: readonly Field[];
+      /** The data type that the fields are from, as it was when it came into the drawing. */
+      readonly dataType?: string;
+    };
+export type Field = {
+  readonly name: string;
+  readonly type: FieldType;
+  /** What people call it, when its name in code doesn't say so, such as "Fälligkeit". */
+  readonly label?: string;
+};
 
 const FieldType = Schema.Union([
   SimpleType,
@@ -45,11 +55,14 @@ const FieldType = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("group"),
     fields: Schema.Array(Schema.suspend((): Schema.Codec<Field> => Field)),
+    dataType: Schema.optionalKey(ClassName),
   }),
 ]).annotate({ identifier: "FieldType" });
-const Field = Schema.Struct({ name: Identifier, type: FieldType }).annotate({
-  identifier: "Field",
-});
+const Field = Schema.Struct({
+  name: Identifier,
+  type: FieldType,
+  label: Schema.optionalKey(Schema.String),
+}).annotate({ identifier: "Field" });
 
 /** One value, or named fields. No fields means the message carries nothing. */
 const Payload = Schema.Union([FieldType, Schema.Array(Field)]);

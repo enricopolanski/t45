@@ -47,10 +47,10 @@ import {
 } from "./decisions.ts";
 import { AddData, DataEditor, UsedData } from "./DataEditor.tsx";
 import { expectWords, Small, Words } from "./WordsInput.tsx";
-import { readDuration, toEventWords, toName, toTitle, toWords } from "./words.ts";
+import { readDuration, toEventWords, toName, toPlainLetters, toTitle, toWords } from "./words.ts";
 
 const toMessageName = (words: string) =>
-  words
+  toPlainLetters(words)
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
     .join("_")

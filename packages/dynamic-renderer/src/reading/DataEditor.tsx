@@ -1,12 +1,18 @@
+import { createContext, useContext } from "react";
+
 import { describeType, type Field, type FieldType } from "../model/blueprint.ts";
+import type { NamedType } from "../model/dataTypes.ts";
 import { makeUnique } from "../model/editBlueprint.ts";
 import { expectWords, Small, Words } from "./WordsInput.tsx";
-import { toFieldName, toWords } from "./words.ts";
+import { nameField, toLabel } from "./words.ts";
 
-/** The fields of the group a type is, or is a list of. */
-function getGroupFields(type: FieldType): readonly Field[] | undefined {
+/** The data types that people can choose besides text, numbers and so on. */
+export const DataTypesContext = createContext<readonly NamedType[]>([]);
+
+/** The group that a type is, or is a list of. */
+function getGroup(type: FieldType): Extract<FieldType, { type: "group" }> | undefined {
   if (typeof type === "string") return undefined;
-  return type.type === "group" ? type.fields : getGroupFields(type.of);
+  return type.type === "group" ? type : getGroup(type.of);
 }
 function setGroupFields(type: FieldType, fields: readonly Field[]): FieldType {
   if (typeof type === "string") return type;
@@ -16,12 +22,13 @@ function setGroupFields(type: FieldType, fields: readonly Field[]): FieldType {
 }
 
 /** What people choose from. A group keeps its fields when it becomes a list of groups, and back. */
-function getChoices(current: FieldType) {
+function getChoices(current: FieldType, dataTypes: readonly NamedType[]) {
   const single: readonly FieldType[] = [
     "string",
     "number",
     "boolean",
-    { type: "group", fields: getGroupFields(current) ?? [] },
+    { type: "group", fields: getGroup(current)?.fields ?? [] },
+    ...dataTypes.map(({ name, fields }): FieldType => ({ type: "group", fields, dataType: name })),
   ];
   const choices = [...single, ...single.map((of): FieldType => ({ type: "list", of }))];
   const byName = new Map(choices.map((type) => [describeType(type), type]));
@@ -65,6 +72,7 @@ export function DataEditor({
   readonly fields: readonly Field[];
   readonly onChange: (fields: readonly Field[]) => void;
 }) {
+  const dataTypes = useContext(DataTypesContext);
   return (
     <div
       role="group"
@@ -72,11 +80,12 @@ export function DataEditor({
       style={{ marginLeft: 10, paddingLeft: 10, borderLeft: "1px solid #cbd2d9" }}
     >
       <div style={{ color: "#7b8794", fontSize: 12 }}>{title}</div>
-      {fields.map(({ name, type }, index) => {
-        const change = (patch: Partial<Field>) =>
-          onChange(fields.with(index, { name, type, ...patch }));
-        const choices = getChoices(type);
-        const inside = getGroupFields(type);
+      {fields.map((field, index) => {
+        const { type } = field;
+        const words = toLabel(field);
+        const change = (next: Field) => onChange(fields.with(index, next));
+        const choices = getChoices(type, dataTypes);
+        const inside = getGroup(type);
         const key = `${owner}.${index}`;
         return (
           <div key={key}>
@@ -84,33 +93,34 @@ export function DataEditor({
               <Words
                 label="Name of the data"
                 of={key}
-                value={toWords(name)}
-                onFinish={(words) => change({ name: toFieldName(words) })}
+                value={words}
+                onFinish={(words) => change({ ...nameField(words), type })}
               />
               <select
-                aria-label={`What ${toWords(name)} is`}
+                aria-label={`What ${words} is`}
                 value={describeType(type)}
                 className="ml-1 rounded px-1 hover:bg-[#eef2f6]"
                 style={{ background: "#f7f9fb", border: "1px solid #dde3ea", fontSize: 12 }}
-                onChange={({ target }) => change({ type: choices.get(target.value)! })}
+                onChange={({ target }) => change({ ...field, type: choices.get(target.value)! })}
               >
                 {[...choices.keys()].map((choice) => (
                   <option key={choice}>{choice}</option>
                 ))}
               </select>
-              <Small
-                label={`Remove ${toWords(name)}`}
-                onClick={() => onChange(fields.toSpliced(index, 1))}
-              >
+              <Small label={`Remove ${words}`} onClick={() => onChange(fields.toSpliced(index, 1))}>
                 ×
               </Small>
             </div>
-            {inside ? (
+            {inside?.dataType !== undefined ? (
+              <div style={{ marginLeft: 20, color: "#7b8794", fontSize: 12 }}>
+                {inside.fields.map(toLabel).join(", ")}
+              </div>
+            ) : inside ? (
               <DataEditor
                 title={`${typeof type !== "string" && type.type === "list" ? "each " : ""}made of`}
                 owner={key}
-                fields={inside}
-                onChange={(fields) => change({ type: setGroupFields(type, fields) })}
+                fields={inside.fields}
+                onChange={(fields) => change({ ...field, type: setGroupFields(type, fields) })}
               />
             ) : null}
           </div>
@@ -150,7 +160,7 @@ export function UsedData({
               )
             }
           />
-          {toWords(field.name)}
+          {toLabel(field)}
         </label>
       ))}
     </div>

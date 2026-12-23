@@ -186,3 +186,64 @@ test("data drawn in a statechart moves from what happens to the step that keeps 
     page.getByRole("region", { name: "What it knows" }).getByText("invoice amount: 1200"),
   ).toBeVisible();
 });
+
+test("a data type is defined once, and drawings that use it follow its changes", async ({
+  signIn,
+}) => {
+  const page = await signIn("types-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Data types",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const addType = async (name: string) => {
+    await page.getByRole("button", { name: "New data type" }).click();
+    await page.getByRole("textbox", { name: "Name" }).fill(name);
+    await page.getByRole("button", { name: "Create data type" }).click();
+  };
+  const addData = async (type: string, name: string) => {
+    const card = page.getByRole("form", { name: type });
+    await card.getByRole("button", { name: "+ data", exact: true }).click();
+    await card.getByRole("textbox", { name: "Name of the data" }).last().fill(name);
+    await card.getByRole("textbox", { name: "Name of the data" }).last().press("Enter");
+    return card;
+  };
+  const save = async (type: string) => {
+    const button = page.getByRole("form", { name: type }).getByRole("button", { name: "Save" });
+    await button.click();
+    await expect(button).toBeDisabled();
+  };
+  await page.goto("/settings/data-types");
+  await addType("Address");
+  await addData("Address", "city");
+  await save("Address");
+  await addType("Supplier");
+  await addData("Supplier", "Fälligkeit");
+  const supplier = await addData("Supplier", "seat");
+  await supplier.getByRole("combobox", { name: "What seat is" }).selectOption("Address");
+  await save("Supplier");
+  await page.reload();
+  await expect(supplier.getByRole("combobox", { name: "What seat is" })).toHaveValue("Address");
+  await expect(supplier.getByRole("textbox", { name: "Name of the data" }).first()).toHaveValue(
+    "Fälligkeit",
+  );
+
+  const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Invoices" });
+  await page.goto(`/settings/automations/statecharts/${id}`);
+  await page.getByRole("button", { name: "+ data to keep" }).last().click();
+  const kept = page.getByRole("group", { name: "keeps", exact: true });
+  await kept.getByRole("combobox").selectOption("list of Supplier");
+  await expect(kept.getByText("Fälligkeit, seat")).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("All changes saved.")).toBeVisible();
+
+  await page.goto("/settings/data-types");
+  await addData("Supplier", "phone");
+  await save("Supplier");
+  await page.goto(`/settings/automations/statecharts/${id}`);
+  await expect(kept.getByText("Fälligkeit, seat, phone")).toBeVisible();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("All changes saved.")).toBeVisible();
+  await page.reload();
+  await expect(kept.getByText("Fälligkeit, seat, phone")).toBeVisible();
+  await expect(page.getByText("All changes saved.")).toBeVisible();
+});

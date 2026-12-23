@@ -10,6 +10,7 @@ import {
   type FieldType,
   findState,
   getChildren,
+  getDataTypes,
   inferValue,
   isFromProgram,
   hasNamedFields,
@@ -48,6 +49,7 @@ const object = (items: readonly string[]) => wrap("{", items, "}");
 
 function writeType(type: FieldType): string {
   if (typeof type === "string") return schemaSources[type];
+  if (type.type === "group" && type.dataType !== undefined) return type.dataType;
   return type.type === "list"
     ? `Schema.Array(${writeType(type.of)})`
     : `Schema.Struct(${writeFields(type.fields)})`;
@@ -150,6 +152,9 @@ function writeDefinition(blueprint: Blueprint): string {
     });
 
   return [
+    [...getDataTypes(blueprint)]
+      .map(([name, fields]) => `const ${name} = Schema.Struct(${writeFields(fields)});`)
+      .join("\n"),
     blueprint.states
       .filter(({ parent }) => parent === null)
       .flatMap(writeState)

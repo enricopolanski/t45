@@ -1,5 +1,7 @@
 import type { AutomationSummary } from "@t45/contracts/resources/Automations";
 import type { ChartAutomation } from "@t45/contracts/models/ChartAutomation";
+import type { DataType } from "@t45/contracts/models/DataType";
+import { readDataTypes, updateDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
 import { findProblems } from "@t45/dynamic-renderer/model/findProblems";
 import { BlueprintPatch, patchBlueprint } from "@t45/dynamic-renderer/model/patchBlueprint";
 import * as Result from "effect/Result";
@@ -60,8 +62,11 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
           if (Result.isFailure(input))
             return refuse(`Nothing was saved. The arguments don't fit: ${input.failure.message}`);
           const { title, ...patch } = input.success;
-          const current = await read(openId);
-          const patched = patchBlueprint(current.blueprint, patch);
+          const [current, dataTypes] = await Promise.all([read(openId), listDataTypes()]);
+          const patched = patchBlueprint(
+            updateDataTypes(current.blueprint, dataTypes),
+            updateDataTypes(patch, dataTypes),
+          );
           if (Result.isFailure(patched))
             return refuse(`Nothing was saved:\n${patched.failure.join("\n")}`);
           const { id, revision, files } = current;
@@ -76,6 +81,14 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
             return refuse(`Nothing was saved: ${saved.failure} Read it with get_drawing first.`);
           return show(saved.success as ChartAutomation);
         },
+      },
+      {
+        name: "list_data_types",
+        description:
+          "List the data types that admins defined, by name, with their fields. Drawings use them by name.",
+        inputSchema: noInput,
+        annotations: { readOnlyHint: true },
+        call: async () => JSON.stringify(await listDataTypes()),
       },
       rpcTool(
         "list_statecharts",
@@ -145,6 +158,10 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
     ],
     failure: "The statechart tool failed.",
   };
+
+  async function listDataTypes() {
+    return readDataTypes((await readOperation("dataTypes.list", undefined)) as readonly DataType[]);
+  }
 
   async function listAutomations() {
     return (await readOperation("automations.list", {})) as ReadonlyArray<

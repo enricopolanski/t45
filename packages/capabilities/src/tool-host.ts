@@ -4,6 +4,7 @@ import { Agents } from "@t45/contracts/resources/Agents";
 import { Automations } from "@t45/contracts/resources/Automations";
 import { Benchmarks } from "@t45/contracts/resources/Benchmarks";
 import { ChartAutomations } from "@t45/contracts/resources/ChartAutomations";
+import { DataTypes } from "@t45/contracts/resources/DataTypes";
 import { ReportProgress, ReturnRunResult, WriteRunReport } from "@t45/contracts/resources/Chats";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
 import { Workflows } from "@t45/contracts/resources/Workflows";
@@ -71,6 +72,7 @@ const operations = Workflows.omit("workflows.watchStep")
       "chartAutomations.create",
       "chartAutomations.check",
     ),
+    DataTypes.omit("dataTypes.save", "dataTypes.remove"),
   )
   .middleware(Authorization);
 const client = RpcClient.make(operations, { disableTracing: true, flatten: true });

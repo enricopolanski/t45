@@ -9,6 +9,7 @@ import * as AttachmentsHttp from "./attachments/http.ts";
 import * as Authentication from "./auth/Authentication.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as AutomationRepository from "./automations/AutomationRepository.ts";
+import * as DataTypeRepository from "./automations/DataTypeRepository.ts";
 import * as ChartAutomationRepository from "./automations/ChartAutomationRepository.ts";
 import * as AutomationsHttp from "./automations/http.ts";
 import * as Schedules from "./automations/Schedules.ts";
@@ -44,6 +45,7 @@ const Store = BuiltIns.layer.pipe(
       AttachmentRepository.layer,
       AgentRepository.layer,
       SkillRepository.layer,
+      DataTypeRepository.layer,
       CapabilityRepository.layer,
       CollectionRecordRepository.layer,
     ),

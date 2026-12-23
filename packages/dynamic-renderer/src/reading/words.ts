@@ -1,4 +1,4 @@
-import type { Blueprint, BlueprintTransition, Stop, Trigger } from "../model/blueprint.ts";
+import type { Blueprint, BlueprintTransition, Field, Stop, Trigger } from "../model/blueprint.ts";
 import { getFields, isAnswer } from "../model/blueprint.ts";
 
 /** "InReview", "in_review" and "IN-REVIEW" all read "in review". */
@@ -14,17 +14,31 @@ export function toWords(name: string) {
     .map((word) => (word === "i" ? "I" : word))
     .join(" ");
 }
+const plainLetters: Readonly<Record<string, string>> = { ä: "ae", ö: "oe", ü: "ue", ß: "ss" };
+/** Without the letters that names in code can't have: "Prüfung" becomes "Pruefung". */
+export const toPlainLetters = (words: string) =>
+  words
+    .normalize("NFC")
+    .replaceAll(/[äöüß]/g, (letter) => plainLetters[letter]!)
+    .replaceAll(/[ÄÖÜ]/g, (letter) => toUpperFirst(plainLetters[letter.toLowerCase()]!))
+    .normalize("NFD")
+    .replaceAll(/\p{M}/gu, "");
+const toUpperFirst = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+
 /** Words as the name of a state or a program: "is it paid" becomes "IsItPaid". */
 export const toName = (words: string) =>
-  words
+  toPlainLetters(words)
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .map(toUpperFirst)
     .join("");
-/** Words as the name of a field: "Due date" becomes "dueDate". */
-export const toFieldName = (words: string) => {
-  const name = toName(words);
-  return name.charAt(0).toLowerCase() + name.slice(1);
+/** What people call a field. */
+export const toLabel = ({ name, label }: Field) => label ?? toWords(name);
+/** A field's name from what people call it: "Due date" becomes `dueDate`, and "Fälligkeit" keeps its label. */
+export const nameField = (words: string): Pick<Field, "name" | "label"> => {
+  const joined = toName(words);
+  const name = joined.charAt(0).toLowerCase() + joined.slice(1);
+  return { name, ...(toWords(name) !== words.toLowerCase() && { label: words }) };
 };
 export const toTitle = (name: string) => {
   const words = toWords(name);
@@ -93,7 +107,7 @@ const MOST_NAMES = 3;
 export function toDataWords({ messages }: Blueprint, { on }: BlueprintTransition) {
   const message =
     on.type === "message" ? messages.find(({ name }) => name === on.message) : undefined;
-  const names = message ? getFields(message.payload).map(({ name }) => toWords(name)) : [];
+  const names = message ? getFields(message.payload).map(toLabel) : [];
   if (names.length === 0) return "";
   const more = names.length > MOST_NAMES ? ["…"] : [];
   return ` (${[...names.slice(0, MOST_NAMES), ...more].join(", ")})`;

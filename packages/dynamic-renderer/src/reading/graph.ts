@@ -9,7 +9,7 @@ import {
   getTag,
   isEnd,
 } from "../model/blueprint.ts";
-import { toDataWords, toEventWords, toList, toTitle, toWords } from "./words.ts";
+import { toDataWords, toEventWords, toLabel, toList, toTitle, toWords } from "./words.ts";
 
 /** How the picture shows a decision, and a step back to an earlier state. */
 export type Style = {
@@ -545,7 +545,7 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       isStart: starts.has(state.id),
       isEnd: isEnd(blueprint, state.id),
       ...(state.description !== undefined && { description: state.description }),
-      ...(state.fields.length > 0 && { keeps: state.fields.map(({ name }) => toWords(name)) }),
+      ...(state.fields.length > 0 && { keeps: state.fields.map(toLabel) }),
       ...(!isBare && awaited.length > 0 && { note: `waits for ${toList(awaited)}` }),
       ...(!isBare && regions.length > 0 && { note: `${toList(regions)} at the same time` }),
       ...(isBare && programs.length > 0 && { does: programs.map(({ name }) => toTitle(name)) }),

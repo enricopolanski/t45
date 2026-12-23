@@ -42,13 +42,15 @@ import {
   undo,
   useStore,
 } from "../store.ts";
+import type { NamedType } from "../model/dataTypes.ts";
+import { DataTypesContext } from "./DataEditor.tsx";
 import { EntryForm } from "./EntryForm.tsx";
 import { describeValue, type Entries } from "../run/entries.ts";
 import type { ActorView } from "../run/trace.ts";
 import { findProblems } from "../model/findProblems.ts";
 import { Legend, Outline, ReadingView, type Standing } from "./ReadingView.tsx";
 import type { Style } from "./graph.ts";
-import { toDuration, toName, toTitle, toWords } from "./words.ts";
+import { toDuration, toLabel, toName, toTitle, toWords } from "./words.ts";
 import { Words } from "./WordsInput.tsx";
 import { WriteView } from "./WriteView.tsx";
 
@@ -231,9 +233,9 @@ function KeptData({
   return (
     <section aria-label="What it knows" className="rounded p-2" style={{ background: "#f7f9fb" }}>
       <p style={{ color: "#616e7c" }}>What it knows:</p>
-      {kept.map(({ id, name, type, value }) => (
-        <p key={`${id}.${name}`}>
-          {toWords(name)}: {describeValue(type, value)}
+      {kept.map(({ id, value, ...field }) => (
+        <p key={`${id}.${field.name}`}>
+          {toLabel(field)}: {describeValue(field.type, value)}
         </p>
       ))}
     </section>
@@ -254,6 +256,8 @@ function findSpent(frames: readonly Frame[]) {
   return spent;
 }
 
+const noDataTypes: readonly NamedType[] = [];
+
 type Slots = {
   /** What comes before the name, and after it. */
   readonly start?: ReactNode;
@@ -273,6 +277,7 @@ export function Designer({
   blueprint,
   onChange,
   implementation,
+  dataTypes = noDataTypes,
   ...slots
 }: Slots & {
   /** Tells one chart from another. */
@@ -281,6 +286,8 @@ export function Designer({
   readonly onChange?: (blueprint: Blueprint) => void;
   /** What runs. Without it, whoever watches the run plays the part of the code. */
   readonly implementation?: RunnableChart;
+  /** The data types to choose from while editing. */
+  readonly dataTypes?: readonly NamedType[];
 }) {
   const open = useStore(({ open }) => open);
   useLayoutEffect(
@@ -290,7 +297,9 @@ export function Designer({
   useEffect(() => stopRun, []);
   return open ? (
     <ReactFlowProvider>
-      <OpenDesigner open={open} {...slots} />
+      <DataTypesContext value={dataTypes}>
+        <OpenDesigner open={open} {...slots} />
+      </DataTypesContext>
     </ReactFlowProvider>
   ) : null;
 }

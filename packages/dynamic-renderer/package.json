@@ -8,6 +8,14 @@
       "types": "./src/reading/Designer.tsx",
       "import": "./src/reading/Designer.tsx"
     },
+    "./DataEditor": {
+      "types": "./src/reading/DataEditor.tsx",
+      "import": "./src/reading/DataEditor.tsx"
+    },
+    "./words": {
+      "types": "./src/reading/words.ts",
+      "import": "./src/reading/words.ts"
+    },
     "./model/*": {
       "types": "./src/model/*.ts",
       "import": "./src/model/*.ts"

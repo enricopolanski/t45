@@ -20,6 +20,7 @@ import { Route as ChatsIndexRouteImport } from './routes/chats.index'
 import { Route as BoardsIndexRouteImport } from './routes/boards.index'
 import { Route as SettingsPeopleRouteImport } from './routes/settings.people'
 import { Route as SettingsOrganizationRouteImport } from './routes/settings.organization'
+import { Route as SettingsDataTypesRouteImport } from './routes/settings.data-types'
 import { Route as MyWorkStepIdRouteImport } from './routes/my-work.$stepId'
 import { Route as CollectionsCollectionIdRouteImport } from './routes/collections.$collectionId'
 import { Route as ChatsChatIdRouteImport } from './routes/chats.$chatId'
@@ -103,6 +104,11 @@ const SettingsPeopleRoute = SettingsPeopleRouteImport.update({
 const SettingsOrganizationRoute = SettingsOrganizationRouteImport.update({
   id: '/organization',
   path: '/organization',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsDataTypesRoute = SettingsDataTypesRouteImport.update({
+  id: '/data-types',
+  path: '/data-types',
   getParentRoute: () => SettingsRoute,
 } as any)
 const MyWorkStepIdRoute = MyWorkStepIdRouteImport.update({
@@ -275,6 +281,7 @@ export interface FileRoutesByFullPath {
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
   '/my-work/$stepId': typeof MyWorkStepIdRoute
+  '/settings/data-types': typeof SettingsDataTypesRoute
   '/settings/organization': typeof SettingsOrganizationRoute
   '/settings/people': typeof SettingsPeopleRoute
   '/boards/': typeof BoardsIndexRoute
@@ -317,6 +324,7 @@ export interface FileRoutesByTo {
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
   '/my-work/$stepId': typeof MyWorkStepIdRoute
+  '/settings/data-types': typeof SettingsDataTypesRoute
   '/settings/organization': typeof SettingsOrganizationRoute
   '/settings/people': typeof SettingsPeopleRoute
   '/boards': typeof BoardsIndexRoute
@@ -360,6 +368,7 @@ export interface FileRoutesById {
   '/chats/$chatId': typeof ChatsChatIdRoute
   '/collections/$collectionId': typeof CollectionsCollectionIdRoute
   '/my-work/$stepId': typeof MyWorkStepIdRoute
+  '/settings/data-types': typeof SettingsDataTypesRoute
   '/settings/organization': typeof SettingsOrganizationRoute
   '/settings/people': typeof SettingsPeopleRoute
   '/boards/': typeof BoardsIndexRoute
@@ -404,6 +413,7 @@ export interface FileRouteTypes {
     | '/chats/$chatId'
     | '/collections/$collectionId'
     | '/my-work/$stepId'
+    | '/settings/data-types'
     | '/settings/organization'
     | '/settings/people'
     | '/boards/'
@@ -446,6 +456,7 @@ export interface FileRouteTypes {
     | '/chats/$chatId'
     | '/collections/$collectionId'
     | '/my-work/$stepId'
+    | '/settings/data-types'
     | '/settings/organization'
     | '/settings/people'
     | '/boards'
@@ -488,6 +499,7 @@ export interface FileRouteTypes {
     | '/chats/$chatId'
     | '/collections/$collectionId'
     | '/my-work/$stepId'
+    | '/settings/data-types'
     | '/settings/organization'
     | '/settings/people'
     | '/boards/'
@@ -634,6 +646,13 @@ declare module '@tanstack/react-router' {
       path: '/organization'
       fullPath: '/settings/organization'
       preLoaderRoute: typeof SettingsOrganizationRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/data-types': {
+      id: '/settings/data-types'
+      path: '/data-types'
+      fullPath: '/settings/data-types'
+      preLoaderRoute: typeof SettingsDataTypesRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/my-work/$stepId': {
@@ -843,6 +862,7 @@ declare module '@tanstack/react-router' {
 }
 
 interface SettingsRouteChildren {
+  SettingsDataTypesRoute: typeof SettingsDataTypesRoute
   SettingsOrganizationRoute: typeof SettingsOrganizationRoute
   SettingsPeopleRoute: typeof SettingsPeopleRoute
   SettingsAutomationsBenchmarksRoute: typeof SettingsAutomationsBenchmarksRoute
@@ -852,6 +872,7 @@ interface SettingsRouteChildren {
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsDataTypesRoute: SettingsDataTypesRoute,
   SettingsOrganizationRoute: SettingsOrganizationRoute,
   SettingsPeopleRoute: SettingsPeopleRoute,
   SettingsAutomationsBenchmarksRoute: SettingsAutomationsBenchmarksRoute,

@@ -7,6 +7,7 @@ import {
   SourceFiles,
 } from "@t45/contracts/models/ChartAutomation";
 import { generateId } from "@t45/contracts/models/primitives";
+import { updateDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { ArchiveIcon, MessageCircleIcon, MoreHorizontalIcon } from "lucide-react";
@@ -38,6 +39,7 @@ import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SidebarInset } from "../ui/sidebar";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
+import { useDataTypes } from "./dataTypes";
 import { type Draft, takeLatest } from "./chartAutomations.logic";
 import { ChartAutomationCode } from "./ChartAutomationCode";
 
@@ -165,6 +167,15 @@ function ChartAutomationEditor({
       setDraft(taken.draft);
       if (failure?.isStale) setFailure(undefined);
     }
+  }
+
+  // The drawing takes each data type as it is now. That is a change like any other, to save or undo.
+  const dataTypes = useDataTypes();
+  const [seenDataTypes, setSeenDataTypes] = useState<typeof dataTypes>();
+  if (dataTypes !== seenDataTypes) {
+    setSeenDataTypes(dataTypes);
+    const blueprint = updateDataTypes(draft.blueprint, dataTypes ?? []);
+    if (blueprint !== draft.blueprint) setDraft({ ...draft, blueprint });
   }
 
   const saveDraft = async (): Promise<ChartAutomation | undefined> => {
@@ -338,6 +349,7 @@ function ChartAutomationEditor({
                       setDraft((draft) => ({ ...draft, blueprint }))
                     }
                     isTryOpenAtFirst={false}
+                    {...(dataTypes && { dataTypes })}
                   />
                 </Suspense>
               </div>

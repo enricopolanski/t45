@@ -26,6 +26,7 @@ export type NavLink = {
     | "/chats"
     | "/settings/projects"
     | "/settings/collections"
+    | "/settings/data-types"
     | "/settings/agents"
     | "/settings/automations/benchmarks"
     | "/settings/automations"

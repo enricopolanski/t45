@@ -6,7 +6,7 @@ import {
   type FieldType,
   getFields,
 } from "../model/blueprint.ts";
-import { toWords } from "./words.ts";
+import { toLabel, toWords } from "./words.ts";
 import { type Entries, getEntries, getItems, readEntries } from "../run/entries.ts";
 
 function Box({ label, children }: { readonly label: string; readonly children: ReactNode }) {
@@ -103,13 +103,13 @@ function FieldEntries({
   readonly entries: Entries;
   readonly onChange: (entries: Entries) => void;
 }) {
-  return fields.map(({ name, type }) => (
+  return fields.map((field) => (
     <Entry
-      key={name}
-      label={toWords(name)}
-      type={type}
-      entry={entries[name]}
-      onChange={(entry) => onChange({ ...entries, [name]: entry })}
+      key={field.name}
+      label={toLabel(field)}
+      type={field.type}
+      entry={entries[field.name]}
+      onChange={(entry) => onChange({ ...entries, [field.name]: entry })}
     />
   ));
 }

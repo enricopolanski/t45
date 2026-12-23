@@ -340,6 +340,21 @@ export const de = {
   "approved a proposal": "hat einen Vorschlag genehmigt",
   Archive: "Archivieren",
   'Archive "{0}"?': "„{0}“ archivieren?",
+  "Data types": "Datentypen",
+  "New data type": "Neuer Datentyp",
+  "Data types describe things that come up again and again, such as a supplier or an invoice. Define them once, then choose them for the data in statechart automations.":
+    "Datentypen beschreiben Dinge, die immer wieder vorkommen, etwa einen Lieferanten oder eine Rechnung. Einmal festlegen, dann für die Daten in Statechart-Automatisierungen auswählen.",
+  "No data types yet.": "Noch keine Datentypen.",
+  "e.g. Supplier": "z. B. Lieferant",
+  "The name can't be changed later.": "Der Name kann später nicht geändert werden.",
+  "There is already a data type with this name.":
+    "Es gibt bereits einen Datentyp mit diesem Namen.",
+  "Use letters and numbers, starting with a letter.":
+    "Buchstaben und Zahlen verwenden, mit einem Buchstaben am Anfang.",
+  "Create data type": "Datentyp erstellen",
+  "Another data type is made of this one.": "Ein anderer Datentyp besteht aus diesem.",
+  "It is made of a data type that doesn't exist.":
+    "Er besteht aus einem Datentyp, den es nicht gibt.",
   "Archive for good": "Endgültig archivieren",
   "Archive this project": "Dieses Projekt archivieren",
   "Archive workflow": "Workflow archivieren",

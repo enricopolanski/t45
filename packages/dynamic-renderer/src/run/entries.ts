@@ -5,7 +5,7 @@ import {
   hasNamedFields,
   type Payload,
 } from "../model/blueprint.ts";
-import { toWords } from "../reading/words.ts";
+import { toLabel } from "../reading/words.ts";
 
 /** What someone typed for each field: the text of a number, a list of such entries, or a group's by name. */
 export type Entries = Readonly<Record<string, unknown>>;
@@ -55,6 +55,6 @@ export function describeValue(type: FieldType, value: unknown): string {
   }
   const values = getEntries(value);
   return type.fields
-    .map(({ name, type }) => `${toWords(name)} ${describeValue(type, values[name])}`)
+    .map((field) => `${toLabel(field)} ${describeValue(field.type, values[field.name])}`)
     .join(", ");
 }

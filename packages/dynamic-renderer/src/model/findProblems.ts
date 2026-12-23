@@ -6,6 +6,7 @@ import {
   type Field,
   type FieldType,
   findState,
+  getDataTypes,
   getProgramsOf,
   getTag,
   hasNamedFields,
@@ -50,6 +51,7 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
     blueprint.rootName,
     ...states.map(({ name }) => name),
     ...programs.map(({ name }) => name),
+    ...getDataTypes(blueprint).keys(),
   ];
   checkNames(classes);
   for (const name of classes)
