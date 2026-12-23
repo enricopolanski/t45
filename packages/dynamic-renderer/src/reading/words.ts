@@ -1,5 +1,5 @@
 import type { Blueprint, BlueprintTransition, Stop, Trigger } from "../model/blueprint.ts";
-import { isAnswer } from "../model/blueprint.ts";
+import { getFields, isAnswer } from "../model/blueprint.ts";
 
 /** "InReview", "in_review" and "IN-REVIEW" all read "in review". */
 export function toWords(name: string) {
@@ -14,6 +14,18 @@ export function toWords(name: string) {
     .map((word) => (word === "i" ? "I" : word))
     .join(" ");
 }
+/** Words as the name of a state or a program: "is it paid" becomes "IsItPaid". */
+export const toName = (words: string) =>
+  words
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join("");
+/** Words as the name of a field: "Due date" becomes "dueDate". */
+export const toFieldName = (words: string) => {
+  const name = toName(words);
+  return name.charAt(0).toLowerCase() + name.slice(1);
+};
 export const toTitle = (name: string) => {
   const words = toWords(name);
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -74,6 +86,17 @@ function toStopWords(stop: Stop, others: ReadonlySet<Stop>, hasAnswers: boolean)
         ? "this work goes wrong"
         : "this work is done or fails";
   }
+}
+
+const MOST_NAMES = 3;
+/** What a message comes with, as UML writes it after the message: "(amount, supplier)". */
+export function toDataWords({ messages }: Blueprint, { on }: BlueprintTransition) {
+  const message =
+    on.type === "message" ? messages.find(({ name }) => name === on.message) : undefined;
+  const names = message ? getFields(message.payload).map(({ name }) => toWords(name)) : [];
+  if (names.length === 0) return "";
+  const more = names.length > MOST_NAMES ? ["…"] : [];
+  return ` (${[...names.slice(0, MOST_NAMES), ...more].join(", ")})`;
 }
 
 export function toEventWords(

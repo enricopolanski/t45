@@ -132,3 +132,57 @@ test("a statechart's assistant sits beside the drawing, which follows what other
   await expect(stepNames.first()).toHaveValue("Waiting");
   await expect(chat.getByText("Add a step for the approval")).toBeVisible();
 });
+
+test("data drawn in a statechart moves from what happens to the step that keeps it", async ({
+  signIn,
+}) => {
+  const page = await signIn("data-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Statechart data",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Invoices" });
+  await page.goto(`/settings/automations/statecharts/${id}`);
+
+  // What happens in the first step comes with an amount and a list of items, each with a name.
+  await page.getByRole("button", { name: "+ data", exact: true }).click();
+  const arrives = page.getByRole("group", { name: "comes with", exact: true });
+  await arrives.getByRole("textbox", { name: "Name of the data" }).fill("Invoice amount");
+  await arrives.getByRole("textbox", { name: "Name of the data" }).press("Enter");
+  await arrives.getByRole("combobox", { name: "What invoice amount is" }).selectOption("number");
+  await arrives.getByRole("button", { name: "+ data", exact: true }).click();
+  await arrives.getByRole("textbox", { name: "Name of the data" }).last().fill("Items");
+  await arrives.getByRole("textbox", { name: "Name of the data" }).last().press("Enter");
+  await arrives.getByRole("combobox", { name: "What items is" }).selectOption("list of groups");
+  const item = arrives.getByRole("group", { name: "each made of" });
+  await item.getByRole("button", { name: "+ data", exact: true }).click();
+  await item.getByRole("textbox", { name: "Name of the data" }).fill("Name");
+  await item.getByRole("textbox", { name: "Name of the data" }).press("Enter");
+
+  await page.getByRole("button", { name: "+ data to keep" }).last().click();
+  const kept = page.getByRole("group", { name: "keeps", exact: true });
+  await kept.getByRole("textbox", { name: "Name of the data" }).fill("invoice amount");
+  await kept.getByRole("textbox", { name: "Name of the data" }).press("Enter");
+  await kept.getByRole("combobox", { name: "What invoice amount is" }).selectOption("number");
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("All changes saved.")).toBeVisible();
+  await page.reload();
+  await expect(kept.getByRole("combobox")).toHaveValue("number");
+  await expect(arrives.getByRole("combobox", { name: "What items is" })).toHaveValue(
+    "list of groups",
+  );
+  await expect(
+    page.getByTestId("rf__wrapper").getByText("something happens (invoice amount, items)"),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Show Try it" }).click();
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await page.getByRole("spinbutton", { name: "invoice amount" }).fill("1200");
+  await page.getByRole("button", { name: "+ one more" }).click();
+  await page.getByRole("textbox", { name: "name", exact: true }).fill("Paper");
+  await page.getByRole("button", { name: "something happens", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "What it knows" }).getByText("invoice amount: 1200"),
+  ).toBeVisible();
+});

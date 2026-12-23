@@ -12,7 +12,9 @@ import {
   getChildren,
   inferValue,
   isFromProgram,
+  hasNamedFields,
   type Payload,
+  type SimpleType,
   stops,
   toAnswers,
 } from "./blueprint.ts";
@@ -22,16 +24,23 @@ const schemas = {
   number: Schema.Number,
   boolean: Schema.Boolean,
   unknown: Schema.Unknown,
-} satisfies Record<FieldType, Schema.Top>;
+} satisfies Record<SimpleType, Schema.Top>;
+
+function makeType(type: FieldType): Schema.Top {
+  if (typeof type === "string") return schemas[type];
+  return type.type === "list"
+    ? Schema.Array(makeType(type.of))
+    : Schema.Struct(makeFields(type.fields));
+}
 
 const makeFields = (fields: readonly Field[]): Schema.Struct.Fields =>
-  Object.fromEntries(fields.map(({ name, type }) => [name, schemas[type]]));
+  Object.fromEntries(fields.map(({ name, type }) => [name, makeType(type)]));
 
 const makeClass = (name: string, fields: readonly Field[], options: object) =>
   Core.State()(name, makeFields(fields), options as never) as Core.State;
 
 function makeMessage(name: string, payload: Payload) {
-  if (typeof payload === "string") return Core.Message.make(name, { payload: schemas[payload] });
+  if (!hasNamedFields(payload)) return Core.Message.make(name, { payload: makeType(payload) });
   return payload.length === 0
     ? Core.Message.make(name)
     : Core.Message.make(name, { payload: makeFields(payload) });

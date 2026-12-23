@@ -1,5 +1,6 @@
 import type { MessageGroup, State, Statechart } from "@t45/execution-engine/core";
-import * as Schema from "effect/Schema";
+import type * as Schema from "effect/Schema";
+import type * as SchemaAST from "effect/SchemaAST";
 
 import {
   type Blueprint,
@@ -10,35 +11,47 @@ import {
   type Field,
   type FieldType,
   type Payload,
+  type SimpleType,
   stops,
   type Trigger,
 } from "./blueprint.ts";
+import { isIdentifier } from "@t45/contracts/models/Blueprint";
 import { makeUnique } from "./editBlueprint.ts";
 
 type Definition = Statechart["definition"];
 
-const fieldTypesByTag: Readonly<Record<string, FieldType>> = {
+const fieldTypesByTag: Readonly<Record<string, SimpleType>> = {
   String: "string",
   Number: "number",
   Boolean: "boolean",
 };
 
 /** An optional field reads as its type or nothing: it's the type that counts here. */
-function readType({ ast }: Schema.Constraint): FieldType {
+function readType(ast: SchemaAST.AST): FieldType {
   const [only, ...others] =
     ast._tag === "Union" ? ast.types.filter(({ _tag }) => _tag !== "Undefined") : [ast];
-  return (others.length === 0 && only && fieldTypesByTag[only._tag]) || "unknown";
+  if (!only || others.length > 0) return "unknown";
+  if (only._tag === "Arrays" && only.elements.length === 0 && only.rest.length === 1)
+    return { type: "list", of: readType(only.rest[0]!) };
+  if (only._tag === "Objects" && only.indexSignatures.length === 0) {
+    const fields = only.propertySignatures.map(({ name, type }) => ({
+      name: String(name),
+      type: readType(type),
+    }));
+    if (fields.every(({ name }) => isIdentifier(name))) return { type: "group", fields };
+  }
+  return fieldTypesByTag[only._tag] ?? "unknown";
 }
 
 function readFields(schema: Schema.Top | undefined): readonly Field[] | undefined {
   if (!schema || !("fields" in schema)) return undefined;
   return Object.entries(schema.fields as Schema.Struct.Fields)
     .filter(([name]) => name !== "_tag")
-    .map(([name, field]) => ({ name, type: readType(field) }));
+    .map(([name, field]) => ({ name, type: readType(field.ast) }));
 }
 
 function readPayload(schema: Schema.Top): Payload {
-  return schema.ast._tag === "Void" ? [] : (readFields(schema) ?? readType(schema));
+  return schema.ast._tag === "Void" ? [] : (readFields(schema) ?? readType(schema.ast));
 }
 
 /** Paths by state class. The engine uses the first place a class appears, so this does too. */

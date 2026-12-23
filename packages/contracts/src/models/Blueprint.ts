@@ -26,11 +26,30 @@ const ClassName = Schema.String.check(
   Schema.makeFilter(isClassName, { expected: "a name that's valid for a class" }),
 );
 
-const FieldType = Schema.Literals(["string", "number", "boolean", "unknown"]);
-export type FieldType = typeof FieldType.Type;
+const SimpleType = Schema.Literals(["string", "number", "boolean", "unknown"]);
+export type SimpleType = typeof SimpleType.Type;
 
-const Field = Schema.Struct({ name: Identifier, type: FieldType });
-export type Field = typeof Field.Type;
+/** What a value is. People read a group as one thing with several details, such as a supplier. */
+export type FieldType =
+  | SimpleType
+  | { readonly type: "list"; readonly of: FieldType }
+  | { readonly type: "group"; readonly fields: readonly Field[] };
+export type Field = { readonly name: string; readonly type: FieldType };
+
+const FieldType = Schema.Union([
+  SimpleType,
+  Schema.Struct({
+    type: Schema.Literal("list"),
+    of: Schema.suspend((): Schema.Codec<FieldType> => FieldType),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("group"),
+    fields: Schema.Array(Schema.suspend((): Schema.Codec<Field> => Field)),
+  }),
+]).annotate({ identifier: "FieldType" });
+const Field = Schema.Struct({ name: Identifier, type: FieldType }).annotate({
+  identifier: "Field",
+});
 
 /** One value, or named fields. No fields means the message carries nothing. */
 const Payload = Schema.Union([FieldType, Schema.Array(Field)]);

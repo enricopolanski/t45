@@ -12,7 +12,9 @@ import {
   getChildren,
   inferValue,
   isFromProgram,
+  hasNamedFields,
   type Payload,
+  type SimpleType,
   stops,
   type Trigger,
 } from "./blueprint.ts";
@@ -22,7 +24,7 @@ const schemaSources = {
   number: "Schema.Number",
   boolean: "Schema.Boolean",
   unknown: "Schema.Unknown",
-} satisfies Record<FieldType, string>;
+} satisfies Record<SimpleType, string>;
 
 const WIDTH = 100;
 
@@ -44,12 +46,20 @@ const block = (open: string, items: readonly string[], close: string) =>
 const list = (items: readonly string[]) => wrap("[", items, "]");
 const object = (items: readonly string[]) => wrap("{", items, "}");
 
+function writeType(type: FieldType): string {
+  if (typeof type === "string") return schemaSources[type];
+  return type.type === "list"
+    ? `Schema.Array(${writeType(type.of)})`
+    : `Schema.Struct(${writeFields(type.fields)})`;
+}
 const listFields = (fields: readonly Field[]) =>
-  fields.map(({ name, type }) => `${name}: ${schemaSources[type]}`);
+  fields.map(({ name, type }) => `${name}: ${writeType(type)}`);
 const writeFields = (fields: readonly Field[]) => object(listFields(fields));
 
 const writePayload = (payload: Payload) =>
-  typeof payload === "string" ? schemaSources[payload] : writeFields(payload);
+  hasNamedFields(payload) ? writeFields(payload) : writeType(payload);
+/** Named fields, but none of them. */
+const isEmpty = (payload: Payload) => hasNamedFields(payload) && payload.length === 0;
 
 function writeClass(name: string, fields: readonly Field[], options?: string) {
   const source = `class ${name} extends Core.State<${name}>()(`;
@@ -149,7 +159,7 @@ function writeDefinition(blueprint: Blueprint): string {
     `const messages = {\n${indent(
       messages
         .map(({ name, payload }) =>
-          payload.length === 0
+          isEmpty(payload)
             ? `${name}: Core.Message.make("${name}"),`
             : `${name}: Core.Message.make("${name}", { payload: ${writePayload(payload)} }),`,
         )
@@ -324,7 +334,7 @@ function writeResult(blueprint: Blueprint, transition: BlueprintTransition): Res
     const hasData =
       on.type === "stop" ||
       all.some((id) => findState(blueprint, id).fields.length > 0) ||
-      blueprint.messages.some(({ name, payload }) => name === on.message && payload.length > 0);
+      blueprint.messages.some(({ name, payload }) => name === on.message && !isEmpty(payload));
     return {
       statement: [
         "// Write how state and payload decide the next state here.",

@@ -1,6 +1,16 @@
 import { isClassName, isIdentifier } from "@t45/contracts/models/Blueprint";
 
-import { type Blueprint, type Field, findState, getProgramsOf, getTag } from "./blueprint.ts";
+import {
+  type Blueprint,
+  describeType,
+  type Field,
+  type FieldType,
+  findState,
+  getProgramsOf,
+  getTag,
+  hasNamedFields,
+  isSameType,
+} from "./blueprint.ts";
 import { compileBlueprint } from "./compileBlueprint.ts";
 import { resolveEntry } from "./editBlueprint.ts";
 
@@ -20,12 +30,19 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
         report(`"${name}" is used more than once${where}.`);
     }
   }
-  const checkFields = (fields: readonly Pick<Field, "name">[], owner: string, state?: string) =>
+  function checkFields(fields: readonly Field[], owner: string, state?: string) {
     checkNames(
       fields.map(({ name }) => name),
       ` in ${owner}`,
       state,
     );
+    for (const { name, type } of fields) checkType(type, name, state);
+  }
+  function checkType(type: FieldType, owner: string, state?: string) {
+    if (typeof type === "string") return;
+    if (type.type === "list") checkType(type.of, owner, state);
+    else checkFields(type.fields, owner, state);
+  }
 
   checkNames(messages.map(({ name }) => name));
   const classes = [
@@ -39,7 +56,8 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
     if (isIdentifier(name) && !isClassName(name))
       problems.push({ message: `"${name}" isn't a valid name in code.` });
   for (const { name, payload } of messages)
-    if (typeof payload !== "string") checkFields(payload, name);
+    if (hasNamedFields(payload)) checkFields(payload, name);
+    else checkType(payload, name);
   for (const { name, input } of programs) checkFields(input, name);
 
   for (const { id, name, parent, fields } of states) {
@@ -60,9 +78,9 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
     for (const program of running) {
       for (const { name: needed, type } of program.input) {
         const field = fields.find((field) => field.name === needed);
-        if (!field || (type !== "unknown" && field.type !== type))
+        if (!field || (type !== "unknown" && !isSameType(field.type, type)))
           problems.push({
-            message: `${program.name} needs ${needed} as a ${type}, which ${name} doesn't have.`,
+            message: `${program.name} needs ${needed} (${describeType(type)}), which ${name} doesn't have.`,
             state: id,
           });
       }

@@ -8,10 +8,12 @@ import {
   type BlueprintState,
   type BlueprintTransition,
   type Branch,
+  type Field,
   findState,
   getChildren,
   getPins,
   getProgramsOf,
+  hasNamedFields,
   type Trigger,
 } from "./blueprint.ts";
 
@@ -191,6 +193,24 @@ export function updateState(
   });
 }
 
+/** Changes the data a state keeps. The programs that run in it follow: they read it by name. */
+export function setFieldsOf(blueprint: Blueprint, id: string, fields: readonly Field[]) {
+  const before = findState(blueprint, id).fields;
+  const names = matchNames(before, fields);
+  const changed = updateState(blueprint, id, { fields });
+  return getProgramsOf(blueprint, id).reduce(
+    (next, program) =>
+      updateProgram(next, program.name, {
+        input: program.input.flatMap((needed) => {
+          if (!before.some(({ name }) => name === needed.name)) return [needed];
+          const name = names.get(needed.name) ?? needed.name;
+          return fields.find((field) => field.name === name) ?? [];
+        }),
+      }),
+    changed,
+  );
+}
+
 /** Without words, the state has no description. */
 export const describeState = (blueprint: Blueprint, id: string, words: string): Blueprint => ({
   ...blueprint,
@@ -349,7 +369,7 @@ export function updateMessage(
   const rename = (current: string) => (current === name ? (patch.name ?? name) : current);
   const { payload } = blueprint.messages.find((message) => message.name === name)!;
   const fieldNames =
-    typeof payload !== "string" && typeof patch.payload === "object"
+    patch.payload !== undefined && hasNamedFields(payload) && hasNamedFields(patch.payload)
       ? matchNames(payload, patch.payload)
       : new Map<string, string>();
   const isMerged =

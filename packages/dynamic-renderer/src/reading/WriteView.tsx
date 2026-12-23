@@ -1,12 +1,14 @@
 import type { Path } from "@t45/execution-engine/core";
-import { type ReactNode, useState } from "react";
+import type { ReactNode } from "react";
 
 import {
   type Blueprint,
   type BlueprintState,
   type BlueprintTransition,
   type Branch,
+  type Field,
   getCases,
+  getFields,
   getPins,
   getQuestion,
   getProgramsOf,
@@ -26,8 +28,10 @@ import {
   removeWork,
   renameAnswer,
   renameQuestion,
+  setFieldsOf,
   setMessageOf,
   setProgramOf,
+  updateMessage,
   updateProgram,
   updateState,
   updateTransition,
@@ -41,14 +45,10 @@ import {
   removeAnswer,
   splitBranch,
 } from "./decisions.ts";
-import { readDuration, toEventWords, toTitle, toWords } from "./words.ts";
+import { AddData, DataEditor, UsedData } from "./DataEditor.tsx";
+import { expectWords, Small, Words } from "./WordsInput.tsx";
+import { readDuration, toEventWords, toName, toTitle, toWords } from "./words.ts";
 
-export const toName = (words: string) =>
-  words
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join("");
 const toMessageName = (words: string) =>
   words
     .split(/[^\p{L}\p{N}]+/u)
@@ -56,92 +56,9 @@ const toMessageName = (words: string) =>
     .join("_")
     .toUpperCase();
 
-/** What was just added, whose words are still to be written. */
-let added: string | undefined;
-const expectQuestion = (blueprint: Blueprint) => void (added = newQuestion(blueprint));
+const expectQuestion = (blueprint: Blueprint) => expectWords(newQuestion(blueprint));
 /** What an answer's words are known by: they are only the same as another's for the same question. */
 const answerKey = (question: string, answer: string) => `${question}\n${answer}`;
-
-/** Text to write in place, as wide as what it says. */
-export function Words({
-  value,
-  label,
-  color,
-  isTitle = false,
-  of,
-  onFinish,
-}: {
-  readonly value: string;
-  readonly label: string;
-  readonly color?: string;
-  readonly isTitle?: boolean;
-  /** The state, transition or condition that has these words. */
-  readonly of?: string;
-  readonly onFinish: (value: string) => void;
-}) {
-  const [typed, setTyped] = useState<string>();
-  const shown = typed ?? value;
-  const finish = () => {
-    if (typed?.trim() && typed.trim() !== value) onFinish(typed.trim());
-    setTyped(undefined);
-  };
-  return (
-    <span
-      className="relative inline-grid min-w-10"
-      style={{ color, fontWeight: isTitle ? 650 : 400, fontSize: isTitle ? 15 : 13 }}
-    >
-      <span className="invisible whitespace-pre" style={{ gridArea: "1 / 1", padding: "0 4px" }}>
-        {shown}
-      </span>
-      <input
-        aria-label={label}
-        size={1}
-        value={shown}
-        className="w-full rounded hover:bg-[#eef2f6] focus:bg-[#eef2f6]"
-        style={{ gridArea: "1 / 1", padding: "0 4px", borderBottom: "1px dotted #9aa5b1" }}
-        autoFocus={of !== undefined && of === added}
-        onFocus={({ target }) => {
-          if (
-            (of !== undefined && of === added) ||
-            /^(…|new (step|process)|first step|something (happens|automatic)|it has an answer)/i.test(
-              value,
-            )
-          )
-            target.select();
-          added = undefined;
-        }}
-        onChange={({ target }) => setTyped(target.value)}
-        onBlur={finish}
-        onKeyDown={({ key, currentTarget }) => {
-          if (key === "Enter") currentTarget.blur();
-          if (key === "Escape") setTyped(undefined);
-        }}
-      />
-    </span>
-  );
-}
-
-function Small({
-  children,
-  label,
-  onClick,
-}: {
-  readonly children: ReactNode;
-  readonly label?: string;
-  readonly onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      className="rounded px-1.5 hover:bg-[#eef2f6]"
-      style={{ color: "#7b8794", fontSize: 12 }}
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  );
-}
 
 const NEW = "+";
 const AGAIN = "@";
@@ -220,7 +137,7 @@ function makeLeads({
     if (to !== NEW) return change((blueprint) => pointBranch(blueprint, from, branches, index, to));
     return editDraft((blueprint) => {
       const step = addState(blueprint, null, from);
-      added = step.id;
+      expectWords(step.id);
       return updateTransition(step.blueprint, id, {
         branches: pointBranch(step.blueprint, from, branches, index, step.id),
       });
@@ -260,7 +177,7 @@ function makeLeads({
             <Small
               onClick={() =>
                 change((blueprint) => {
-                  added = answerKey(question, newAnswer(blueprint, question));
+                  expectWords(answerKey(question, newAnswer(blueprint, question)));
                   return addAnswer(blueprint, branches, path, question);
                 })
               }
@@ -324,6 +241,14 @@ function Line({
   const { target, cases } = makeLeads({ blueprint, transition });
   const { kind, text } = toEventWords(blueprint, transition);
   const timer = on.type === "message" && on.after !== undefined ? on.after : undefined;
+  // Time passing carries nothing.
+  const message =
+    on.type === "message" && timer === undefined
+      ? blueprint.messages.find(({ name }) => name === on.message)
+      : undefined;
+  const data = message && getFields(message.payload);
+  const setData = (payload: readonly Field[]) =>
+    message && editDraft((blueprint) => updateMessage(blueprint, message.name, { payload }));
   return (
     <div>
       <div className="flex flex-wrap items-center" style={{ minHeight: 24 }}>
@@ -370,7 +295,11 @@ function Line({
             ×
           </Small>
         </span>
+        {data?.length === 0 ? <AddData owner={id} fields={data} onChange={setData} /> : null}
       </div>
+      {data?.length ? (
+        <DataEditor title="comes with" owner={id} fields={data} onChange={setData} />
+      ) : null}
       {cases}
     </div>
   );
@@ -395,10 +324,12 @@ function Step({
     ({ from, branches }) => from !== id && branches.some(({ to }) => to === id),
   );
 
+  const setData = (fields: readonly Field[]) =>
+    editDraft((blueprint) => setFieldsOf(blueprint, id, fields));
   const addLine = () =>
     editDraft((blueprint) => {
       const line = connect(blueprint, id, undefined, id);
-      added = line.id;
+      expectWords(line.id);
       return line.blueprint;
     });
   const addQuestion = () =>
@@ -422,7 +353,7 @@ function Step({
     editDraft((blueprint) => {
       const { name: message, blueprint: told } = addMessage(blueprint, "TIME_PASSED");
       const line = connect(told, id, { type: "message", message, after: "2 days" }, id);
-      added = line.id;
+      expectWords(line.id);
       return line.blueprint;
     });
   const addWork = () =>
@@ -497,6 +428,9 @@ function Step({
             editDraft((blueprint) => describeState(blueprint, id, words));
         }}
       />
+      {state.fields.length > 0 ? (
+        <DataEditor title="keeps" owner={id} fields={state.fields} onChange={setData} />
+      ) : null}
       {program ? (
         <div className="my-1 rounded px-1 pb-1" style={{ background: "#eefaf6" }}>
           <div className="flex items-center" style={{ color: "#0f7a64" }}>
@@ -521,6 +455,13 @@ function Step({
             </span>
           </div>
           <div className="pl-4">
+            <UsedData
+              keeps={state.fields}
+              uses={program.input}
+              onChange={(input) =>
+                editDraft((blueprint) => updateProgram(blueprint, program.name, { input }))
+              }
+            />
             {own
               .filter(isOf)
               .toSorted((a, b) => Number(a.on.type === "stop") - Number(b.on.type === "stop"))
@@ -554,6 +495,9 @@ function Step({
           <Line key={transition.id} blueprint={blueprint} transition={transition} />
         ))}
       <footer className="flex flex-wrap">
+        {state.fields.length > 0 ? null : (
+          <AddData owner={id} fields={state.fields} words="+ data to keep" onChange={setData} />
+        )}
         <Small onClick={addLine}>+ something happens</Small>
         <Small onClick={addTimer}>+ some time passes</Small>
         {program || !isReached ? null : (

@@ -2,7 +2,9 @@ import type { Statechart } from "@t45/execution-engine/core";
 import type * as Context from "effect/Context";
 import { create } from "zustand";
 
-import type { Blueprint } from "./model/blueprint.ts";
+import { type Blueprint, findState } from "./model/blueprint.ts";
+import { resolveEntry } from "./model/editBlueprint.ts";
+import { readFields } from "./run/entries.ts";
 import { type ActorRun, compileDraft, type ProgramControls, startRun } from "./run/startRun.ts";
 import { appendFrame, type Frame } from "./run/trace.ts";
 
@@ -149,7 +151,10 @@ export function runChart() {
     );
   // The actor may act, and even crash, before this returns.
   run = startRun(chart, {
-    initial: implementation?.initial ?? {},
+    // The first step of a drawing starts with blanks.
+    initial:
+      implementation?.initial ??
+      readFields(findState(blueprint, resolveEntry(blueprint, blueprint.initial)).fields),
     services: implementation?.services,
     onEvent: (event) => {
       if (number !== runCount) return;

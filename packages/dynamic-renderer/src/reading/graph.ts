@@ -9,7 +9,7 @@ import {
   getTag,
   isEnd,
 } from "../model/blueprint.ts";
-import { toEventWords, toList, toTitle, toWords } from "./words.ts";
+import { toDataWords, toEventWords, toList, toTitle, toWords } from "./words.ts";
 
 /** How the picture shows a decision, and a step back to an earlier state. */
 export type Style = {
@@ -62,6 +62,8 @@ export type Card = {
   readonly note?: string;
   /** What people say about the state. */
   readonly description?: string;
+  /** The names of the data the state keeps. */
+  readonly keeps?: readonly string[];
   /** The states that lead here without a wire. */
   readonly alsoFrom: readonly string[];
   readonly rows: readonly Row[];
@@ -346,7 +348,7 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       id,
       depth,
       ...words,
-      text: `${isAnytime ? "at any moment, " : ""}${words.text}`,
+      text: `${isAnytime ? "at any moment, " : ""}${words.text}${toDataWords(blueprint, transition)}`,
     };
     const arrows = branches.map((branch, index) => ({ ...branch, index }));
     if (style.messages === "arrows") {
@@ -543,6 +545,7 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       isStart: starts.has(state.id),
       isEnd: isEnd(blueprint, state.id),
       ...(state.description !== undefined && { description: state.description }),
+      ...(state.fields.length > 0 && { keeps: state.fields.map(({ name }) => toWords(name)) }),
       ...(!isBare && awaited.length > 0 && { note: `waits for ${toList(awaited)}` }),
       ...(!isBare && regions.length > 0 && { note: `${toList(regions)} at the same time` }),
       ...(isBare && programs.length > 0 && { does: programs.map(({ name }) => toTitle(name)) }),

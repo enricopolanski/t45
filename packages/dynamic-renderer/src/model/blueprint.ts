@@ -6,6 +6,7 @@ import {
   type Field,
   type FieldType,
   type Payload,
+  type SimpleType,
   type Stop,
   stops,
   type Trigger,
@@ -24,9 +25,44 @@ export type {
   Field,
   FieldType,
   Payload,
+  SimpleType,
   Stop,
   Trigger,
 } from "@t45/contracts/models/Blueprint";
+
+export const hasNamedFields = (payload: Payload): payload is readonly Field[] =>
+  Array.isArray(payload);
+/** What a message carries, by name: a value without one is called "value". */
+export const getFields = (payload: Payload): readonly Field[] =>
+  hasNamedFields(payload) ? payload : [{ name: "value", type: payload }];
+
+export function isSameType(one: FieldType, other: FieldType): boolean {
+  if (typeof one === "string" || typeof other === "string") return one === other;
+  if (one.type === "list") return other.type === "list" && isSameType(one.of, other.of);
+  return (
+    other.type === "group" &&
+    one.fields.length === other.fields.length &&
+    one.fields.every(({ name, type }) =>
+      other.fields.some((field) => field.name === name && isSameType(type, field.type)),
+    )
+  );
+}
+
+const typeNames = {
+  string: { one: "text", many: "texts" },
+  number: { one: "number", many: "numbers" },
+  boolean: { one: "yes or no", many: "yes or no answers" },
+  unknown: { one: "anything", many: "anything" },
+  group: { one: "group", many: "groups" },
+  list: { one: "list", many: "lists" },
+} satisfies Record<SimpleType | "group" | "list", { one: string; many: string }>;
+
+/** A type as people say it: "number", "list of texts". */
+export function describeType(type: FieldType, count: "one" | "many" = "one"): string {
+  if (typeof type === "string") return typeNames[type][count];
+  const name = typeNames[type.type][count];
+  return type.type === "list" ? `${name} of ${describeType(type.of, "many")}` : name;
+}
 
 /** The question asked at this depth. */
 export const getQuestion = (branches: readonly Branch[], depth = 0) =>
@@ -172,7 +208,14 @@ const emptyValues = {
   number: "0",
   boolean: "false",
   unknown: "null",
-} satisfies Record<FieldType, string>;
+} satisfies Record<SimpleType, string>;
+
+function writeEmptyValue(type: FieldType): string {
+  if (typeof type === "string") return emptyValues[type];
+  if (type.type === "list") return "[]";
+  const fields = type.fields.map(({ name, type }) => `${name}: ${writeEmptyValue(type)}`);
+  return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;
+}
 
 /** What a target field is set to when the author wrote nothing: the closest value in reach. */
 export function inferValue(
@@ -186,17 +229,19 @@ export function inferValue(
   const payload = getPayload(blueprint, on);
   const has = (fields: readonly Field[]) =>
     fields.some(
-      ({ name, type }) => name === field.name && (type === field.type || field.type === "unknown"),
+      ({ name, type }) =>
+        name === field.name && (field.type === "unknown" || isSameType(type, field.type)),
     );
-  if (typeof payload !== "string" && has(payload)) return `payload.${field.name}`;
+  const isPayload = (type: FieldType) => !hasNamedFields(payload) && isSameType(payload, type);
+  if (hasNamedFields(payload) && has(payload)) return `payload.${field.name}`;
   // A state that sends itself one value does so to change the field that can hold it.
-  const isOnlyFit = state.filter(({ type }) => type === payload).length === 1;
-  if (to === from && isOnlyFit && payload === field.type) return "payload";
+  const isOnlyFit = state.filter(({ type }) => isPayload(type)).length === 1;
+  if (to === from && isOnlyFit && isPayload(field.type)) return "payload";
   if (has(state)) return `state.${field.name}`;
   // With several states to come from, `state` is a list of them.
   const holder = all?.findIndex((id) => has(findState(blueprint, id).fields)) ?? -1;
   if (holder >= 0) return `state[${holder}].${field.name}`;
-  if (payload === field.type) return "payload";
+  if (isPayload(field.type)) return "payload";
   const text = on.type === "stop" && field.type === "string" ? stopTexts[on.stop] : undefined;
-  return text ?? emptyValues[field.type];
+  return text ?? writeEmptyValue(field.type);
 }

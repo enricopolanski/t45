@@ -26,6 +26,7 @@ import {
   makeBlueprint,
   makeBranch,
   removeState,
+  setFieldsOf,
   setProgramOf,
   updateMessage,
   updateProgram,
@@ -446,6 +447,95 @@ it("the code to start with is refused exactly where a decision or a program is t
       source
         .replace(decision, "const next = new Finished();")
         .replace(work, "const work = Effect.void;"),
+    ]),
+  );
+  assert.deepEqual(findRefusedLines(written), []);
+});
+
+const supplier = {
+  name: "supplier",
+  type: {
+    type: "group",
+    fields: [
+      { name: "name", type: "string" },
+      { name: "isKnown", type: "boolean" },
+    ],
+  },
+} as const;
+const invoiceFields = [
+  { name: "amount", type: "number" },
+  { name: "tags", type: { type: "list", of: "string" } },
+  supplier,
+  { name: "lines", type: { type: "list", of: supplier.type } },
+] as const;
+
+it("lists and groups survive becoming a chart and being read back", () => {
+  const draft = makeBlueprint("Invoice");
+  const typed = updateState(
+    updateMessage(draft, "SOMETHING_HAPPENS", { payload: invoiceFields }),
+    draft.states[1]!.id,
+    { fields: invoiceFields },
+  );
+  assert.deepEqual(findProblems(typed), []);
+  const read = readBlueprint(compileBlueprint(typed).definition);
+  assert.deepEqual(read.messages[0]?.payload, invoiceFields);
+  assert.deepEqual(read.states[1]?.fields, invoiceFields);
+});
+
+it("a list or a group moves on only to a field that holds the same", () => {
+  const draft = makeBlueprint("Invoice");
+  const other = { ...supplier, type: { ...supplier.type, fields: [supplier.type.fields[0]] } };
+  const typed = updateState(
+    updateMessage(draft, "SOMETHING_HAPPENS", { payload: [invoiceFields[1], other] }),
+    draft.states[1]!.id,
+    { fields: invoiceFields },
+  );
+  const { reduce, definition } = compileBlueprint(typed);
+  const sent = { tags: ["urgent"], supplier: { name: "Miller" } };
+  const { next } = reduce(definition.initial.make({}), "SOMETHING_HAPPENS", sent)!;
+  assert.deepInclude(next as object, {
+    amount: 0,
+    tags: ["urgent"],
+    supplier: { name: "", isKnown: false },
+    lines: [],
+  });
+});
+
+it("a program goes on using the data of its step when that changes", () => {
+  const { blueprint, working } = makeWorkingDraft();
+  const program = blueprint.programs[0]!.name;
+  const kept = setFieldsOf(blueprint, working, [invoiceFields[0], supplier]);
+  const using = updateProgram(kept, program, { input: [invoiceFields[0], supplier] });
+  const total = { name: "total", type: "string" } as const;
+  const renamed = setFieldsOf(using, working, [total, supplier]);
+  assert.deepEqual(renamed.programs[0]?.input, [total, supplier]);
+  const removed = setFieldsOf(renamed, working, [supplier]);
+  assert.deepEqual(removed.programs[0]?.input, [supplier]);
+  assert.deepEqual(findProblems(removed), []);
+});
+
+it("the code made from a drawing with lists and groups typechecks, and moves the data on", () => {
+  const { blueprint, working } = makeWorkingDraft();
+  const { on } = blueprint.transitions.find(({ branches }) =>
+    branches.some(({ to }) => to === working),
+  )!;
+  assert.equal(on.type, "message");
+  const message = on.type === "message" ? on.message : "";
+  const kept = setFieldsOf(
+    updateMessage(blueprint, message, { payload: invoiceFields }),
+    working,
+    invoiceFields,
+  );
+  const typed = updateProgram(kept, blueprint.programs[0]!.name, { input: invoiceFields });
+  assert.deepEqual(findProblems(typed), []);
+  const files = { "chart.ts": writeChart(typed), ...writeStarterFiles(typed) };
+  const written = Object.fromEntries(
+    Object.entries(files).map(([path, source]) => [
+      path,
+      source.replace(
+        "const work: Effect.Effect<void> = undefined;",
+        "const work = Effect.log(input.lines.map(({ name }) => name), input.amount + 1);",
+      ),
     ]),
   );
   assert.deepEqual(findRefusedLines(written), []);

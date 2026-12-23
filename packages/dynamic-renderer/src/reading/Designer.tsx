@@ -20,7 +20,6 @@ import {
 
 import {
   type Blueprint,
-  type BlueprintMessage,
   type BlueprintTransition,
   getQuestions,
   getStatePath,
@@ -43,12 +42,15 @@ import {
   undo,
   useStore,
 } from "../store.ts";
-import { type Entries, readPayloadEntries } from "../run/payloadEntries.ts";
+import { EntryForm } from "./EntryForm.tsx";
+import { describeValue, type Entries } from "../run/entries.ts";
+import type { ActorView } from "../run/trace.ts";
 import { findProblems } from "../model/findProblems.ts";
 import { Legend, Outline, ReadingView, type Standing } from "./ReadingView.tsx";
 import type { Style } from "./graph.ts";
-import { toDuration, toTitle, toWords } from "./words.ts";
-import { toName, Words, WriteView } from "./WriteView.tsx";
+import { toDuration, toName, toTitle, toWords } from "./words.ts";
+import { Words } from "./WordsInput.tsx";
+import { WriteView } from "./WriteView.tsx";
 
 /** One line into each step, where a reader first meets it. Every other way there is named. */
 const drawing = { loops: "wire", names: true, isTree: true } as const;
@@ -213,61 +215,28 @@ function History({ blueprint, run }: { readonly blueprint: Blueprint; readonly r
   );
 }
 
-function Say({
-  message,
-  text = toWords(message.name),
+/** The values of what each step the process is in keeps. */
+function KeptData({
+  blueprint,
+  view,
 }: {
-  readonly message: BlueprintMessage;
-  readonly text?: string | undefined;
+  readonly blueprint: Blueprint;
+  readonly view: ActorView;
 }) {
-  const [entries, setEntries] = useState<Entries>({});
-  const [refusal, setRefusal] = useState<string>();
+  const kept = blueprint.states.flatMap(({ id, fields }) => {
+    const value = view.states[getStatePath(blueprint, id)]?.value as Entries | undefined;
+    return value ? fields.map((field) => ({ ...field, id, value: value[field.name] })) : [];
+  });
+  if (kept.length === 0) return null;
   return (
-    <form
-      className="grid gap-1.5 rounded border p-2"
-      style={{ borderColor: "#cbd2d9", background: "#fff" }}
-      onSubmit={async (event) => {
-        event.preventDefault();
-        setRefusal(await sendMessage(message.name, readPayloadEntries(message.payload, entries)));
-      }}
-    >
-      {(typeof message.payload === "string"
-        ? [{ name: "value", type: message.payload }]
-        : message.payload
-      ).map(({ name, type }) => {
-        const change = (entry: unknown) => setEntries({ ...entries, [name]: entry });
-        return type === "boolean" ? (
-          <label key={name} className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={entries[name] === true}
-              onChange={({ target }) => change(target.checked)}
-            />
-            {toWords(name)}
-          </label>
-        ) : (
-          <label key={name} className="grid grid-cols-[7rem_1fr] items-center gap-2">
-            {toWords(name)}
-            <input
-              type={type === "number" ? "number" : "text"}
-              step="any"
-              className="min-w-0 rounded border px-2 py-0.5"
-              style={{ borderColor: "#cbd2d9", background: "#fff" }}
-              value={String(entries[name] ?? "")}
-              onChange={({ target }) => change(target.value)}
-            />
-          </label>
-        );
-      })}
-      <button
-        type="submit"
-        className="rounded px-2 py-1 text-left"
-        style={{ background: "#e3edfb", color: "#2458b8" }}
-      >
-        {text}
-      </button>
-      {refusal === undefined ? null : <p style={{ color: "#b3432f" }}>{refusal}</p>}
-    </form>
+    <section aria-label="What it knows" className="rounded p-2" style={{ background: "#f7f9fb" }}>
+      <p style={{ color: "#616e7c" }}>What it knows:</p>
+      {kept.map(({ id, name, type, value }) => (
+        <p key={`${id}.${name}`}>
+          {toWords(name)}: {describeValue(type, value)}
+        </p>
+      ))}
+    </section>
   );
 }
 
@@ -586,23 +555,25 @@ function OpenDesigner({
             ))}
           </section>
         ) : null}
+        {view ? <KeptData blueprint={blueprint} view={view} /> : null}
         {Object.entries(current?.isActive ? current.controls : {}).map(([run, controls]) => (
           <section key={run} className="grid gap-1.5 rounded p-2" style={{ background: "#eefaf6" }}>
             <p style={{ color: "#0f7a64" }}>
               ⚙ {toWords(controls.program)} is at work. What does it say?
             </p>
-            {blueprint.programs
-              .find((program) => program.name === controls.program)
-              ?.emits.map((message) => (
-                <button
-                  key={message}
-                  type="button"
-                  className="rounded px-2 py-1 text-left"
-                  style={{ background: "#d5f0e8", color: "#0f7a64" }}
-                  onClick={() => controls.emit(message, undefined)}
-                >
-                  {toWords(message)}
-                </button>
+            {blueprint.messages
+              .filter(({ name }) =>
+                blueprint.programs
+                  .find((program) => program.name === controls.program)
+                  ?.emits.includes(name),
+              )
+              .map((message) => (
+                <EntryForm
+                  key={message.name}
+                  message={message}
+                  tone={{ background: "#d5f0e8", color: "#0f7a64" }}
+                  onSend={(payload) => controls.emit(message.name, payload)}
+                />
               ))}
             <button
               type="button"
@@ -622,7 +593,13 @@ function OpenDesigner({
             {blueprint.messages
               .filter(({ name }) => accepted.has(name))
               .map((message) => (
-                <Say key={message.name} message={message} text={accepted.get(message.name)} />
+                <EntryForm
+                  key={message.name}
+                  message={message}
+                  text={accepted.get(message.name)}
+                  tone={{ background: "#e3edfb", color: "#2458b8" }}
+                  onSend={(payload) => sendMessage(message.name, payload)}
+                />
               ))}
           </>
         ) : null}
