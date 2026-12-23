@@ -1,4 +1,4 @@
-import { type ContextType, createContext, useContext } from "react";
+import { type ContextType, createContext, type ReactNode, useContext } from "react";
 
 import { describeType, type Field, type FieldType, type Linkable } from "../model/blueprint.ts";
 import type { NamedType } from "../model/dataTypes.ts";
@@ -19,12 +19,22 @@ export type Creating = {
   readonly describeFailure: (cause: unknown) => string;
 };
 
+/** A collection to look into, and what its records are wanted for. */
+export type ShownCollection = {
+  readonly collectionId: string;
+  readonly isList: boolean;
+  /** Whether it can also be a record that isn't there yet. */
+  readonly canBeNew: boolean;
+};
+
 /** What people can choose besides text, numbers and so on: data types, and records of collections. */
 export const DataChoicesContext = createContext<{
   readonly dataTypes: readonly NamedType[];
   readonly collections: readonly Linkable[];
   /** Without it, people only choose from what there is. */
   readonly creating?: Creating | undefined;
+  /** Shows what a collection holds. */
+  readonly renderCollection?: ((shown: ShownCollection) => ReactNode) | undefined;
 }>({ dataTypes: [], collections: [] });
 
 /** The group that a type is, or is a list of. */

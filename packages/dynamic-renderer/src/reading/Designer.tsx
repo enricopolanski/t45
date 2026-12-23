@@ -44,7 +44,7 @@ import {
 } from "../store.ts";
 import type { Linkable } from "../model/blueprint.ts";
 import type { NamedType } from "../model/dataTypes.ts";
-import { type Creating, DataChoicesContext } from "./DataEditor.tsx";
+import { type Creating, type ShownCollection, DataChoicesContext } from "./DataEditor.tsx";
 import { EntryForm } from "./EntryForm.tsx";
 import { describeValue, type Entries } from "../run/entries.ts";
 import type { ActorView } from "../run/trace.ts";
@@ -282,6 +282,7 @@ export function Designer({
   dataTypes = noDataTypes,
   collections = noCollections,
   creating,
+  renderCollection,
   ...slots
 }: Slots & {
   /** Tells one chart from another. */
@@ -296,6 +297,8 @@ export function Designer({
   readonly collections?: readonly Linkable[];
   /** Makes the data types and collections that people describe while they draw. */
   readonly creating?: Creating;
+  /** Shows what a collection holds, before people choose it. */
+  readonly renderCollection?: (shown: ShownCollection) => ReactNode;
 }) {
   const open = useStore(({ open }) => open);
   useLayoutEffect(
@@ -304,8 +307,8 @@ export function Designer({
   );
   useEffect(() => stopRun, []);
   const choices = useMemo(
-    () => ({ dataTypes, collections, creating }),
-    [dataTypes, collections, creating],
+    () => ({ dataTypes, collections, creating, renderCollection }),
+    [dataTypes, collections, creating, renderCollection],
   );
   return open ? (
     <ReactFlowProvider>

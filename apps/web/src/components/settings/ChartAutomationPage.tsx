@@ -7,7 +7,7 @@ import {
   SourceFiles,
 } from "@t45/contracts/models/ChartAutomation";
 import { generateId } from "@t45/contracts/models/primitives";
-import type { Creating } from "@t45/dynamic-renderer/DataEditor";
+import type { Creating, ShownCollection } from "@t45/dynamic-renderer/DataEditor";
 import { toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
 import { updateDataTypes, writeDataType } from "@t45/dynamic-renderer/model/dataTypes";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
@@ -45,6 +45,7 @@ import { collectionListQuery } from "../collections/collectionQueries";
 import { dataTypeList, useDataTypes, useLinkableCollections } from "./dataTypes";
 import { type Draft, takeLatest } from "./chartAutomations.logic";
 import { ChartAutomationCode } from "./ChartAutomationCode";
+import { CollectionPreview } from "./CollectionPreview";
 
 // The designer lays out and runs charts, which only its own view needs.
 const Designer = lazy(() =>
@@ -70,6 +71,10 @@ const creating: Creating = {
   },
   describeFailure,
 };
+
+const renderCollection = (shown: ShownCollection) => (
+  <CollectionPreview key={shown.collectionId} {...shown} />
+);
 
 const isStale = Schema.is(Refused);
 const isDrawable = Schema.is(BlueprintModel.Blueprint);
@@ -376,6 +381,7 @@ function ChartAutomationEditor({
                     {...(dataTypes && { dataTypes })}
                     collections={collections}
                     creating={creating}
+                    renderCollection={renderCollection}
                   />
                 </Suspense>
               </div>

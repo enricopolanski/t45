@@ -4,6 +4,7 @@ import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { describeType, type Field, type FieldType, isSameType } from "../model/blueprint.ts";
 import { findFieldProblems, isTaken } from "../model/findFieldProblems.ts";
 import { DataChoicesContext, DataEditor, getOptions, readOptions } from "./DataEditor.tsx";
+import { Details } from "./Details.tsx";
 import { Small } from "./WordsInput.tsx";
 import { nameField, toLabel, toName, toTitle } from "./words.ts";
 
@@ -35,7 +36,7 @@ function Choice({
   readonly children: ReactNode;
 }) {
   return (
-    <label className="flex items-baseline gap-2 rounded px-2 py-1 hover:bg-[#eef2f6]">
+    <label className="flex items-baseline gap-2 rounded px-2 py-1 hover:bg-[#eef2f6] has-checked:bg-[#e8eefb]">
       <input type="radio" name={name} checked={isChosen} onChange={onChoose} />
       <span>{children}</span>
     </label>
@@ -84,9 +85,12 @@ function DataDialog({
   readonly onFinish: (field: Field) => void;
   readonly onClose: () => void;
 }) {
-  const { dataTypes, collections, creating } = useContext(DataChoicesContext);
+  const { dataTypes, collections, creating, renderCollection } = useContext(DataChoicesContext);
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => dialog.current?.showModal(), []);
+  useEffect(() => {
+    dialog.current?.showModal();
+    dialog.current?.querySelector("input[name=data]:checked")?.scrollIntoView({ block: "nearest" });
+  }, []);
 
   const before = field && getInside(field.type);
   const [words, setWords] = useState(field ? toLabel(field) : "");
@@ -215,26 +219,38 @@ function DataDialog({
         <legend style={{ color: "#7b8794" }}>{label}</legend>
         {choices.map(({ title, type }) => (
           <Choice key={title} name="data" isChosen={isChosen(type)} onChoose={() => setType(type)}>
-            {title}{" "}
-            <span style={{ color: "#7b8794" }}>
-              {typeof type !== "object"
-                ? null
-                : type.type === "group"
-                  ? type.fields.map(toLabel).join(", ")
-                  : type.type === "link" && type.orNew
-                    ? "a record, or a new one"
-                    : "a record"}
-            </span>
+            {title}
           </Choice>
         ))}
       </fieldset>
     );
 
+  const renderInside = () => {
+    if (typeof type === "object" && type.type === "link")
+      return renderCollection?.({
+        collectionId: type.collectionId,
+        isList,
+        canBeNew: type.orNew !== undefined,
+      });
+    if (typeof type === "object" && type.type === "group")
+      return (
+        <Details
+          title={chosenTitle ?? describeType(type)}
+          note={isList ? "New ones each time" : "A new one each time"}
+          details={type.fields.map((field) => ({
+            label: toLabel(field),
+            hint: getOptions(field.type)?.join(", ") || describeType(field.type, collections),
+          }))}
+        />
+      );
+    return <p style={{ color: "#7b8794" }}>Choose one to see what's in it.</p>;
+  };
+
   return (
     <dialog
       ref={dialog}
       aria-label={field ? "Change data" : "Add data"}
-      className="m-auto w-[34rem] max-w-[calc(100vw-2rem)] rounded-lg border p-0 shadow-xl backdrop:bg-black/30"
+      className="mx-auto mt-[7.5vh] w-[54rem] max-w-[calc(100vw-2rem)] rounded-lg border p-0 shadow-xl backdrop:bg-black/30"
       style={{ borderColor: "#dde3ea", background: "#fff", color: "#1f2933", fontSize: 13 }}
       // Nothing typed here is in the drawing yet, which may be watched for unsaved words.
       onInput={(event) => event.stopPropagation()}
@@ -243,7 +259,7 @@ function DataDialog({
       }}
       onClose={onClose}
     >
-      <div className="grid max-h-[80vh] gap-3 overflow-y-auto p-4">
+      <div className="grid max-h-[85vh] gap-3 overflow-y-auto p-4">
         <h2 style={{ fontWeight: 650, fontSize: 15 }}>{field ? "Change data" : "Add data"}</h2>
         <div className="grid grid-cols-[1fr_auto] items-end gap-3">
           <TextBox
@@ -317,23 +333,23 @@ function DataDialog({
             ) : null}
           </div>
         ) : tab === "existing" ? (
-          <div className="grid gap-2">
-            {isOther ? (
-              <fieldset>
-                <legend style={{ color: "#7b8794" }}>As it is</legend>
-                <Choice name="data" isChosen={isChosen(before)} onChoose={() => setType(before)}>
-                  {describeType(before, collections)}
-                  {typeof before === "object" && before.type === "group"
-                    ? `: ${before.fields.map(toLabel).join(", ")}`
-                    : null}
-                </Choice>
-              </fieldset>
-            ) : null}
-            {renderExisting("Collections", records)}
-            {renderExisting("Data types", groups)}
-            {records.length + groups.length === 0 ? (
-              <p style={{ color: "#7b8794" }}>There are no collections or data types yet.</p>
-            ) : null}
+          <div className="grid h-[min(27rem,85vh-14rem)] grid-rows-[2fr_3fr] gap-4 md:grid-cols-[15rem_1fr] md:grid-rows-1">
+            <div className="grid min-h-0 content-start gap-2 overflow-y-auto">
+              {isOther ? (
+                <fieldset>
+                  <legend style={{ color: "#7b8794" }}>As it is</legend>
+                  <Choice name="data" isChosen={isChosen(before)} onChoose={() => setType(before)}>
+                    {describeType(before, collections)}
+                  </Choice>
+                </fieldset>
+              ) : null}
+              {renderExisting("Collections", records)}
+              {renderExisting("Data types", groups)}
+              {records.length + groups.length === 0 ? (
+                <p style={{ color: "#7b8794" }}>There are no collections or data types yet.</p>
+              ) : null}
+            </div>
+            {records.length + groups.length === 0 && !isOther ? null : renderInside()}
           </div>
         ) : (
           <fieldset className="grid gap-3" disabled={isBusy}>

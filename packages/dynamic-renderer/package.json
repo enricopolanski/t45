@@ -12,6 +12,10 @@
       "types": "./src/reading/DataEditor.tsx",
       "import": "./src/reading/DataEditor.tsx"
     },
+    "./Details": {
+      "types": "./src/reading/Details.tsx",
+      "import": "./src/reading/Details.tsx"
+    },
     "./words": {
       "types": "./src/reading/words.ts",
       "import": "./src/reading/words.ts"

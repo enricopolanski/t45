@@ -179,10 +179,35 @@ test("data is described in a dialog and goes only where a line passes it", async
     brought.getByRole("button", { name: "Change articles: list of Article" }),
   ).toBeVisible();
 
-  // What there is by now can be chosen again.
+  // What there is by now can be looked into, and chosen again.
+  const suppliers = (
+    await rpc<{ id: string; title: string; fields: { id: string }[] }[]>(
+      page,
+      "collections.list",
+      null,
+    )
+  ).find(({ title }) => title === "Suppliers")!;
+  const [company, city] = suppliers.fields.map(({ id }) => id) as [string, string];
+  await rpc(page, "collections.saveRecords", {
+    collectionId: suppliers.id,
+    records: [{ [company]: "Acme" }, { [company]: "Bolt & Co", [city]: "Graz" }],
+  });
   await addData.click();
   await dialog.getByRole("tab", { name: "Existing" }).click();
-  await dialog.getByRole("radio", { name: "Suppliers a record, or a new one" }).check();
+  await dialog.getByRole("radio", { name: "Article", exact: true }).check();
+  const article = dialog.getByRole("region", { name: "Inside Article" });
+  await expect(article.getByText("A new one each time")).toBeVisible();
+  await expect(article.getByRole("definition")).toHaveText(["text"]);
+  await dialog.getByRole("radio", { name: "Suppliers", exact: true }).check();
+  const inside = dialog.getByRole("region", { name: "Inside Suppliers" });
+  await expect(inside.getByText("One of 2 records, or a new one")).toBeVisible();
+  await expect(inside.getByRole("definition")).toHaveText(["Bolt & Co", "Graz"]);
+  await inside.getByRole("button", { name: "Another example" }).click();
+  await expect(inside.getByRole("definition")).toHaveText(["Acme", "–"]);
+  await expect(inside.getByRole("link", { name: "See all" })).toHaveAttribute(
+    "href",
+    `/settings/collections/${suppliers.id}`,
+  );
   await name.fill("Price");
   await expect(dialog.getByText("This name is already used here.")).toBeVisible();
   await name.fill("Sender");
@@ -335,7 +360,7 @@ test("a data type is defined once, and drawings that use it follow its changes",
   expect(JSON.stringify(blueprint)).toContain('"phone"');
   await page.reload();
   await describe("Change supplier").click();
-  await expect(page.getByText("Fälligkeit, seat, phone")).toBeVisible();
+  await expect(page.getByRole("term")).toHaveText(["Fälligkeit", "seat", "phone"]);
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("All changes saved.")).toBeVisible();
 });
