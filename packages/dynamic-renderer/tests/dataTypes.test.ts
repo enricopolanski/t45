@@ -1,8 +1,10 @@
 import { DataType } from "@t45/contracts/models/DataType";
+import { Fields } from "@t45/contracts/models/Field";
 import { assert, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
 import type { Blueprint, Field, FieldType } from "../src/model/blueprint.ts";
+import { toCollectionFields } from "../src/model/collectionFields.ts";
 import { compileBlueprint } from "../src/model/compileBlueprint.ts";
 import {
   type NamedType,
@@ -11,6 +13,7 @@ import {
   writeDataType,
 } from "../src/model/dataTypes.ts";
 import { makeBlueprint, updateMessage, updateState } from "../src/model/editBlueprint.ts";
+import { findFieldProblems } from "../src/model/findFieldProblems.ts";
 import { findProblems } from "../src/model/findProblems.ts";
 import { writeChart } from "../src/model/writeSource.ts";
 
@@ -30,6 +33,12 @@ const supplier = {
     { name: "seat", type: use("Address", [city]), label: "Größter Sitz" },
     { name: "others", type: { type: "list", of: use("Address", [city]) } },
     { name: "contact", type: { type: "group", fields: [{ name: "phone", type: "string" }] } },
+    { name: "since", type: "date" },
+    { name: "contract", type: "file" },
+    { name: "website", type: "url" },
+    { name: "standing", type: { type: "choice", options: ["new", "trusted"] } },
+    { name: "tags", type: { type: "list", of: { type: "choice", options: ["only"] } } },
+    { name: "notes", type: { type: "list", of: "string" } },
   ],
 } satisfies NamedType;
 
@@ -91,4 +100,66 @@ it("code gets each data type once, after those it is made of", () => {
   );
   assert.deepEqual(names, ["Address", "Supplier"]);
   assert.include(source, "supplier: Supplier");
+});
+
+it("names are used once, also by what people read, and a choice has options", () => {
+  const phone: Field = { name: "phone", type: "string" };
+  assert.deepEqual(findFieldProblems(supplier.fields, "Supplier"), []);
+  assert.deepEqual(
+    findFieldProblems([phone, { name: "phone2", type: "number", label: "Phone" }], "Supplier"),
+    ['"Phone" is used more than once in Supplier.'],
+  );
+  assert.deepEqual(
+    findFieldProblems([{ name: "standing", type: { type: "choice", options: [] } }], "Supplier"),
+    ['"standing" has nothing to choose from.'],
+  );
+});
+
+it("a collection has a field for each detail of its data type", () => {
+  const fields = toCollectionFields(supplier.fields);
+  // The fields of a real collection, with all their rules.
+  Schema.decodeUnknownSync(Fields)(fields);
+  assert.deepEqual(
+    fields.map(({ label, type }) => [label, type]),
+    [
+      ["Fälligkeit", "number"],
+      ["Is known", "boolean"],
+      ["Größter Sitz", "group"],
+      ["Others", "group"],
+      ["Contact", "group"],
+      ["Since", "date"],
+      ["Contract", "file"],
+      ["Website", "url"],
+      ["Standing", "select"],
+      ["Tags", "select"],
+      ["Notes", "group"],
+    ],
+  );
+});
+
+it("a collection's fields follow the data type and keep how they show", () => {
+  const name: Field = { name: "name", type: "string" };
+  const website: Field = { name: "website", type: "url" };
+  const own = { id: "field-own", label: "Rating", type: "number" } as const;
+  const current = [
+    { id: "data-name", label: "Name", type: "text", description: "As on the invoice" },
+    {
+      id: "data-website",
+      label: "Website",
+      type: "url",
+      displayLinkOn: "field-own",
+      isDetailOnly: true,
+    },
+    own,
+  ] as const;
+  assert.deepEqual(toCollectionFields([name, website], current), current);
+  assert.deepEqual(toCollectionFields([{ ...name, label: "Firma" }, website], current), [
+    { ...current[0], label: "Firma" },
+    current[1],
+    own,
+  ]);
+  // What the data type lost goes, and with it the place where the link showed.
+  assert.deepEqual(toCollectionFields([website], [{ ...current[1], displayLinkOn: "data-name" }]), [
+    { id: "data-website", label: "Website", type: "url", isDetailOnly: true },
+  ]);
 });

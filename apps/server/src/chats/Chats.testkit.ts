@@ -1,4 +1,5 @@
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
+import * as DataTypeRepository from "../automations/DataTypeRepository.ts";
 import * as Schedules from "../automations/Schedules.ts";
 import * as WorkflowRepository from "../workflows/WorkflowRepository.ts";
 import * as NotificationRepository from "../workflows/NotificationRepository.ts";
@@ -105,6 +106,7 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       AttachmentRepository.layer,
       AgentRepository.layer,
       SkillRepository.layer,
+      DataTypeRepository.layer,
       CapabilityRepository.layer,
       CollectionRepository.layer,
       CollectionRecordRepository.layer,

@@ -41,12 +41,19 @@ export function findReferences(schema: Schema.Json): ReadonlySet<string> {
 const REFUSALS = {
   unknown_data_type: "It is made of a data type that doesn't exist.",
   in_use: "Another data type is made of this one.",
+  has_collection: "A collection's records are of this data type.",
+  name_taken: "There is already a data type with this name.",
+  invalid_fields: "Its data isn't complete.",
+  collection_refuses: "A collection with this data type can't follow the change.",
 };
 
 export class Refused extends Schema.TaggedError<Refused>()("DataTypeRefused", {
   reason: Schema.Literals(Struct.keys(REFUSALS)),
+  detail: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
-    return REFUSALS[this.reason];
+    return this.detail === undefined
+      ? REFUSALS[this.reason]
+      : `${REFUSALS[this.reason]} ${this.detail}`;
   }
 }

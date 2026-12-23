@@ -72,7 +72,7 @@ const operations = Workflows.omit("workflows.watchStep")
       "chartAutomations.create",
       "chartAutomations.check",
     ),
-    DataTypes.omit("dataTypes.save", "dataTypes.remove"),
+    DataTypes.omit("dataTypes.create", "dataTypes.update", "dataTypes.remove"),
   )
   .middleware(Authorization);
 const client = RpcClient.make(operations, { disableTracing: true, flatten: true });

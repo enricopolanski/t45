@@ -36,7 +36,7 @@ export const hasNamedFields = (payload: Payload): payload is readonly Field[] =>
 export function getDataTypes({ states, messages, programs }: Blueprint) {
   const found = new Map<string, readonly Field[]>();
   const visit = (type: FieldType) => {
-    if (typeof type === "string") return;
+    if (typeof type === "string" || type.type === "choice") return;
     if (type.type === "list") return visit(type.of);
     for (const field of type.fields) visit(field.type);
     if (type.dataType !== undefined && !found.has(type.dataType))
@@ -57,6 +57,12 @@ export const getFields = (payload: Payload): readonly Field[] =>
 
 export function isSameType(one: FieldType, other: FieldType): boolean {
   if (typeof one === "string" || typeof other === "string") return one === other;
+  if (one.type === "choice")
+    return (
+      other.type === "choice" &&
+      one.options.length === other.options.length &&
+      one.options.every((option) => other.options.includes(option))
+    );
   if (one.type === "list") return other.type === "list" && isSameType(one.of, other.of);
   return (
     other.type === "group" &&
@@ -71,10 +77,14 @@ const typeNames = {
   string: { one: "text", many: "texts" },
   number: { one: "number", many: "numbers" },
   boolean: { one: "yes or no", many: "yes or no answers" },
+  date: { one: "date", many: "dates" },
+  file: { one: "file", many: "files" },
+  url: { one: "web address", many: "web addresses" },
   unknown: { one: "anything", many: "anything" },
+  choice: { one: "choice", many: "choices" },
   group: { one: "group", many: "groups" },
   list: { one: "list", many: "lists" },
-} satisfies Record<SimpleType | "group" | "list", { one: string; many: string }>;
+} satisfies Record<SimpleType | "choice" | "group" | "list", { one: string; many: string }>;
 
 /** A type as people say it: "number", "list of texts". */
 export function describeType(type: FieldType, count: "one" | "many" = "one"): string {
@@ -226,12 +236,17 @@ const emptyValues = {
   string: '""',
   number: "0",
   boolean: "false",
+  date: '""',
+  file: '""',
+  url: '""',
   unknown: "null",
 } satisfies Record<SimpleType, string>;
 
 function writeEmptyValue(type: FieldType): string {
   if (typeof type === "string") return emptyValues[type];
   if (type.type === "list") return "[]";
+  // Nothing isn't among the options, so it starts with the first, as a number starts with 0.
+  if (type.type === "choice") return JSON.stringify(type.options[0] ?? "");
   const fields = type.fields.map(({ name, type }) => `${name}: ${writeEmptyValue(type)}`);
   return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;
 }

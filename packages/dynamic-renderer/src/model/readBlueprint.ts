@@ -11,26 +11,21 @@ import {
   type Field,
   type FieldType,
   type Payload,
-  type SimpleType,
   stops,
   type Trigger,
 } from "./blueprint.ts";
 import { isIdentifier } from "@t45/contracts/models/Blueprint";
 import { makeUnique } from "./editBlueprint.ts";
+import { readSimpleType } from "./types.ts";
 
 type Definition = Statechart["definition"];
-
-const fieldTypesByTag: Readonly<Record<string, SimpleType>> = {
-  String: "string",
-  Number: "number",
-  Boolean: "boolean",
-};
 
 /** An optional field reads as its type or nothing: it's the type that counts here. */
 function readType(ast: SchemaAST.AST): FieldType {
   const [only, ...others] =
     ast._tag === "Union" ? ast.types.filter(({ _tag }) => _tag !== "Undefined") : [ast];
-  if (!only || others.length > 0) return "unknown";
+  // Several literals are one choice, which reads as a whole.
+  if (!only || others.length > 0) return readSimpleType(ast);
   if (only._tag === "Arrays" && only.elements.length === 0 && only.rest.length === 1)
     return { type: "list", of: readType(only.rest[0]!) };
   if (only._tag === "Objects" && only.indexSignatures.length === 0) {
@@ -40,7 +35,7 @@ function readType(ast: SchemaAST.AST): FieldType {
     }));
     if (fields.every(({ name }) => isIdentifier(name))) return { type: "group", fields };
   }
-  return fieldTypesByTag[only._tag] ?? "unknown";
+  return readSimpleType(only);
 }
 
 function readFields(schema: Schema.Top | undefined): readonly Field[] | undefined {

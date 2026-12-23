@@ -19,11 +19,18 @@ import {
   stops,
   type Trigger,
 } from "./blueprint.ts";
+import { formats } from "./types.ts";
 
+function writeFormat(type: keyof typeof formats) {
+  return `Schema.String.annotate({ format: "${formats[type]}" })`;
+}
 const schemaSources = {
   string: "Schema.String",
   number: "Schema.Number",
   boolean: "Schema.Boolean",
+  date: writeFormat("date"),
+  file: writeFormat("file"),
+  url: writeFormat("url"),
   unknown: "Schema.Unknown",
 } satisfies Record<SimpleType, string>;
 
@@ -49,6 +56,8 @@ const object = (items: readonly string[]) => wrap("{", items, "}");
 
 function writeType(type: FieldType): string {
   if (typeof type === "string") return schemaSources[type];
+  if (type.type === "choice")
+    return `Schema.Literals([${type.options.map((option) => JSON.stringify(option)).join(", ")}])`;
   if (type.type === "group" && type.dataType !== undefined) return type.dataType;
   return type.type === "list"
     ? `Schema.Array(${writeType(type.of)})`

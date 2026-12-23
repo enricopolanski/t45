@@ -59,7 +59,7 @@ const CollectionDraft = Schema.Struct({
 export const CollectionOperations = RpcGroup.make(
   /** An admin creates collections. */
   Rpc.make("create", {
-    payload: CollectionDraft,
+    payload: { ...CollectionDraft.fields, dataType: Collection.fields.dataType },
     success: Collection,
     error: CollectionErrors,
   }),

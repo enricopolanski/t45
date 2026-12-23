@@ -1,5 +1,6 @@
 import type { Blueprint, BlueprintTransition, Field, Stop, Trigger } from "../model/blueprint.ts";
 import { getFields, isAnswer } from "../model/blueprint.ts";
+import { makeUnique } from "../model/editBlueprint.ts";
 
 /** "InReview", "in_review" and "IN-REVIEW" all read "in review". */
 export function toWords(name: string) {
@@ -35,9 +36,15 @@ export const toName = (words: string) =>
 /** What people call a field. */
 export const toLabel = ({ name, label }: Field) => label ?? toWords(name);
 /** A field's name from what people call it: "Due date" becomes `dueDate`, and "Fälligkeit" keeps its label. */
-export const nameField = (words: string): Pick<Field, "name" | "label"> => {
+export const nameField = (
+  words: string,
+  /** The names it can't have. */
+  taken: readonly string[] = [],
+  /** The name it keeps, whatever people call it. */
+  kept?: string,
+): Pick<Field, "name" | "label"> => {
   const joined = toName(words);
-  const name = joined.charAt(0).toLowerCase() + joined.slice(1);
+  const name = kept ?? makeUnique(joined.charAt(0).toLowerCase() + joined.slice(1), taken);
   return { name, ...(toWords(name) !== words.toLowerCase() && { label: words }) };
 };
 export const toTitle = (name: string) => {

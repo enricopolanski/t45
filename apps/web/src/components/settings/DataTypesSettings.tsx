@@ -1,9 +1,11 @@
 import { ClassName } from "@t45/contracts/models/Blueprint";
 import { DataEditor, DataTypesContext } from "@t45/dynamic-renderer/DataEditor";
 import { type NamedType, writeDataType } from "@t45/dynamic-renderer/model/dataTypes";
+import { findFieldProblems } from "@t45/dynamic-renderer/model/findFieldProblems";
 import { toName } from "@t45/dynamic-renderer/words";
 import * as Schema from "effect/Schema";
-import { PlusIcon } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { DatabaseIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useTranslation } from "~/i18n/locale";
@@ -13,6 +15,7 @@ import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
 import { appAtomRegistry } from "../../state/atomRegistry";
 import { useApiQuery } from "../../state/rpc";
+import { collectionListQuery } from "../collections/collectionQueries";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -31,8 +34,8 @@ import { dataTypeList, useDataTypes } from "./dataTypes";
 
 const isName = Schema.is(ClassName);
 
-const save = async (dataType: NamedType) => {
-  await api("dataTypes.save", writeDataType(dataType));
+const save = async (operation: "dataTypes.create" | "dataTypes.update", dataType: NamedType) => {
+  await api(operation, writeDataType(dataType));
   appAtomRegistry.refresh(dataTypeList);
 };
 
@@ -48,7 +51,7 @@ export function DataTypesSettings() {
         <div className="flex items-start gap-4">
           <p className="text-sm text-muted-foreground">
             {t(
-              "Data types describe things that come up again and again, such as a supplier or an invoice. Define them once, then choose them for the data in statechart automations.",
+              "Data types describe things that come up again and again, such as a supplier or an invoice. Define them once, then use them in statechart automations and collections.",
             )}
           </p>
           <Button size="sm" className="shrink-0" onClick={() => setIsCreating(true)}>
@@ -94,7 +97,11 @@ function DataTypeCard({
   const [draft, setDraft] = useState(saved);
   const [isRemoving, setIsRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
-  const { error, pending, onSubmit } = useSubmit(() => save(draft));
+  const { error, pending, onSubmit } = useSubmit(async () => {
+    await save("dataTypes.update", draft);
+    // Their fields followed.
+    appAtomRegistry.refresh(collectionListQuery);
+  });
   const remove = async () => {
     if (!window.confirm(t('Delete "{0}"?', name))) return;
     setIsRemoving(true);
@@ -109,6 +116,10 @@ function DataTypeCard({
     }
   };
   const isBusy = pending || isRemoving;
+  const [problem] = findFieldProblems(draft.fields, name);
+  const uses = (useApiQuery(collectionListQuery).data ?? []).filter(
+    ({ dataType }) => dataType === name,
+  );
   return (
     <form
       aria-label={name}
@@ -133,12 +144,34 @@ function DataTypeCard({
             title="made of"
             owner={name}
             fields={draft.fields}
+            saved={saved.fields}
             onChange={(fields) => setDraft((draft) => ({ ...draft, fields }))}
           />
         </DataTypesContext>
       </div>
       {(error ?? removeError) !== null && <ErrorText text={(error ?? removeError)!} />}
-      <div className="flex justify-end gap-2">
+      {problem !== undefined && <ErrorText text={problem} />}
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {uses.map(({ id, title }) => (
+          <Link
+            key={id}
+            to="/settings/collections/$collectionId"
+            params={{ collectionId: id }}
+            className="inline-flex items-center gap-1 underline"
+          >
+            <DatabaseIcon aria-hidden className="size-3.5" />
+            {title}
+          </Link>
+        ))}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="mr-auto"
+          render={<Link to="/settings/collections/new" search={{ dataType: name }} />}
+        >
+          <PlusIcon aria-hidden />
+          {t("New collection")}
+        </Button>
         <Button
           type="button"
           size="sm"
@@ -148,7 +181,11 @@ function DataTypeCard({
         >
           {t("Delete")}
         </Button>
-        <Button type="submit" size="sm" disabled={isBusy || isSame(draft, saved)}>
+        <Button
+          type="submit"
+          size="sm"
+          disabled={isBusy || problem !== undefined || isSame(draft, saved)}
+        >
           {t("Save")}
         </Button>
       </div>
@@ -166,9 +203,9 @@ function NewDataTypeDialog({
   const t = useTranslation();
   const [words, setWords] = useState("");
   const name = toName(words);
-  const isTaken = names.includes(name);
+  const isTaken = names.some((other) => other.toLowerCase() === name.toLowerCase());
   const { error, pending, onSubmit } = useSubmit(async () => {
-    await save({ name, description: "", fields: [] });
+    await save("dataTypes.create", { name, description: "", fields: [] });
     onClose();
   });
   return (

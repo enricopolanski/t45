@@ -4,7 +4,6 @@ import {
   type Blueprint,
   describeType,
   type Field,
-  type FieldType,
   findState,
   getDataTypes,
   getProgramsOf,
@@ -14,6 +13,7 @@ import {
 } from "./blueprint.ts";
 import { compileBlueprint } from "./compileBlueprint.ts";
 import { resolveEntry } from "./editBlueprint.ts";
+import { findFieldProblems, findTypeProblems } from "./findFieldProblems.ts";
 
 export type Problem = { readonly message: string; readonly state?: string };
 
@@ -22,27 +22,16 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
   const { states, programs, messages, transitions } = blueprint;
   const problems: Problem[] = [];
 
-  function checkNames(names: readonly string[], where = "", state?: string) {
-    const report = (message: string) =>
-      problems.push({ message, ...(state !== undefined && { state }) });
+  function checkNames(names: readonly string[]) {
     for (const name of new Set(names)) {
-      if (!isIdentifier(name)) report(`"${name}"${where} isn't a valid name in code.`);
+      if (!isIdentifier(name)) problems.push({ message: `"${name}" isn't a valid name in code.` });
       if (names.indexOf(name) !== names.lastIndexOf(name))
-        report(`"${name}" is used more than once${where}.`);
+        problems.push({ message: `"${name}" is used more than once.` });
     }
   }
   function checkFields(fields: readonly Field[], owner: string, state?: string) {
-    checkNames(
-      fields.map(({ name }) => name),
-      ` in ${owner}`,
-      state,
-    );
-    for (const { name, type } of fields) checkType(type, name, state);
-  }
-  function checkType(type: FieldType, owner: string, state?: string) {
-    if (typeof type === "string") return;
-    if (type.type === "list") checkType(type.of, owner, state);
-    else checkFields(type.fields, owner, state);
+    for (const message of findFieldProblems(fields, owner))
+      problems.push({ message, ...(state !== undefined && { state }) });
   }
 
   checkNames(messages.map(({ name }) => name));
@@ -59,7 +48,7 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
       problems.push({ message: `"${name}" isn't a valid name in code.` });
   for (const { name, payload } of messages)
     if (hasNamedFields(payload)) checkFields(payload, name);
-    else checkType(payload, name);
+    else for (const message of findTypeProblems(payload, name)) problems.push({ message });
   for (const { name, input } of programs) checkFields(input, name);
 
   for (const { id, name, parent, fields } of states) {

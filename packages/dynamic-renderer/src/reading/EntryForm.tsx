@@ -45,13 +45,31 @@ function Entry({
       <label className="grid grid-cols-[6rem_1fr] items-center gap-2">
         {label}
         <input
-          type={type === "number" ? "number" : "text"}
+          type={type === "number" || type === "date" ? type : "text"}
           step="any"
           className="min-w-0 rounded border px-2 py-0.5"
           style={{ borderColor: "#cbd2d9", background: "#fff" }}
           value={typeof entry === "string" ? entry : ""}
           onChange={({ target }) => onChange(target.value)}
         />
+      </label>
+    );
+  if (type.type === "choice")
+    return (
+      <label className="grid grid-cols-[6rem_1fr] items-center gap-2">
+        {label}
+        <select
+          className="min-w-0 rounded border px-2 py-0.5"
+          style={{ borderColor: "#cbd2d9", background: "#fff" }}
+          required
+          value={typeof entry === "string" ? entry : ""}
+          onChange={({ target }) => onChange(target.value)}
+        >
+          <option value="" />
+          {type.options.map((option) => (
+            <option key={option}>{option}</option>
+          ))}
+        </select>
       </label>
     );
   if (type.type === "group")

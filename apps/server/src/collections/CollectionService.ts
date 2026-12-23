@@ -22,7 +22,9 @@ import {
   removedOptions,
   showsPage,
 } from "@t45/contracts/models/Collection";
+import { Refused as DataTypeRefused } from "@t45/contracts/models/DataType";
 import {
+  Fields,
   fileKeys,
   type FieldValues,
   foreignKeys,
@@ -40,6 +42,8 @@ import {
 } from "@t45/contracts/resources/AgentTools";
 import type { Collections } from "@t45/contracts/resources/Collections";
 import { NotFound } from "@t45/contracts/resources/errors";
+import { toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
+import { readDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -51,6 +55,7 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 
 import { AgentRepository } from "../agents/AgentRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
+import { DataTypeRepository } from "../automations/DataTypeRepository.ts";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { CollectionRecordRepository } from "./CollectionRecordRepository.ts";
@@ -62,6 +67,11 @@ type Payload<Tag extends string> = Rpc.Payload<
 >;
 
 const SEARCH_LIMIT = 25;
+const encodeFields = Schema.encodeSync(Fields);
+const decodeFields = Schema.decodeEffect(Fields);
+const isSameFields = Schema.toEquivalence(Fields);
+const isSameTitle = (one: Pick<Collection, "title">, other: Pick<Collection, "title">) =>
+  one.title.toLowerCase() === other.title.toLowerCase();
 const isAttachmentId = Schema.is(AttachmentId);
 
 const withCategoryFilter = (collection: Collection, { categoryFieldId }: CollectionExtension) => {
@@ -107,6 +117,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const activeActor = yield* makeActiveActor;
   const agents = yield* AgentRepository;
+  const dataTypes = yield* DataTypeRepository;
 
   const requireCapability = Effect.fnUntraced(function* (
     caller: Caller & { readonly kind?: "user" | "agent" },
@@ -191,6 +202,74 @@ const make = Effect.gen(function* () {
           reason: "invalid_link",
           detail: `${field.id} links collection ${field.collectionId}, which doesn't exist.`,
         });
+  });
+
+  /** Gives a collection other settings, as far as its records and subcollections allow it. */
+  const change = Effect.fnUntraced(function* (
+    before: Collection,
+    draft: Omit<Payload<"update">, "collectionId">,
+  ) {
+    yield* requireDraft(draft);
+    if (
+      before.extension !== undefined &&
+      !linksParentByKey(draft, before.extension.parentCollectionId)
+    )
+      return yield* new Refused({ reason: "invalid_extension" });
+    const extensions = yield* collections.listExtensions(before.id);
+    for (const { extension } of extensions)
+      if (extension !== undefined && !hasExtensionCategory(draft, extension))
+        return yield* new Refused({
+          reason: "invalid_extension",
+          detail: "A subcollection uses that category.",
+        });
+    if (yield* records.hasAny(before.id)) {
+      const reason = fieldsChangeRefusal(before, draft);
+      if (reason !== null) return yield* new Refused({ reason });
+      for (const field of removedFields(before.fields, draft.fields))
+        if (yield* records.holdsField(before.id, field.id))
+          return yield* new Refused({
+            reason: "fields_locked",
+            detail: `Records hold ${field.label}.`,
+          });
+      for (const { field, option } of removedOptions(before.fields, draft.fields)) {
+        const held = yield* records.listValues(before.id, {
+          fieldId: field.id,
+          isList: field.isMultiple === true,
+        });
+        if (held.some(({ value }) => value === option))
+          return yield* new Refused({
+            reason: "fields_locked",
+            detail: `Records hold ${option} in ${field.label}.`,
+          });
+      }
+    }
+    const collection = extensions.reduce<Collection>(
+      (parent, { extension }) =>
+        extension === undefined ? parent : withCategoryFilter(parent, extension),
+      { ...before, ...draft, updatedAt: yield* DateTime.now },
+    );
+    yield* collections.save(collection);
+    return collection;
+  });
+
+  /** The fields given, with those of the data type as it is now in place of the ones from it. */
+  const fieldsOf = Effect.fnUntraced(function* (
+    name: string | undefined,
+    fields: Collection["fields"],
+  ) {
+    if (name === undefined) return fields;
+    const dataType = readDataTypes(yield* dataTypes.list).find(
+      (dataType) => dataType.name === name,
+    );
+    if (dataType === undefined) return yield* new Refused({ reason: "unknown_data_type" });
+    return yield* decodeFields(toCollectionFields(dataType.fields, encodeFields(fields))).pipe(
+      Effect.orDie,
+    );
+  });
+
+  const requireFreeTitle = Effect.fnUntraced(function* (draft: Pick<Collection, "title">) {
+    if ((yield* collections.list).some((other) => isSameTitle(other, draft)))
+      return yield* new Refused({ reason: "title_taken" });
   });
 
   /** Hands the record's new files to the collection and lets go of those it no longer holds. */
@@ -326,11 +405,14 @@ const make = Effect.gen(function* () {
         return yield* new AccessDenied({
           message: "Creating a collection needs an admin.",
         });
-      yield* requireDraft(input);
+      yield* requireFreeTitle(input);
+      const fields = yield* fieldsOf(input.dataType, input.fields);
+      yield* requireDraft({ ...input, fields });
       const now = yield* DateTime.now;
       const collection = {
         id: yield* random.uuidV4(),
         ...input,
+        fields,
         isPublished: input.isPublished ?? false,
         createdAt: now,
         updatedAt: now,
@@ -368,49 +450,33 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const before = yield* collections.get(collectionId);
           if (before === null) return yield* new NotFound();
-          yield* requireDraft(draft);
-          if (
-            before.extension !== undefined &&
-            !linksParentByKey(draft, before.extension.parentCollectionId)
-          )
-            return yield* new Refused({ reason: "invalid_extension" });
-          const extensions = yield* collections.listExtensions(collectionId);
-          for (const { extension } of extensions)
-            if (extension !== undefined && !hasExtensionCategory(draft, extension))
-              return yield* new Refused({
-                reason: "invalid_extension",
-                detail: "A subcollection uses that category.",
-              });
-          if (yield* records.hasAny(collectionId)) {
-            const reason = fieldsChangeRefusal(before, draft);
-            if (reason !== null) return yield* new Refused({ reason });
-            for (const field of removedFields(before.fields, draft.fields))
-              if (yield* records.holdsField(collectionId, field.id))
-                return yield* new Refused({
-                  reason: "fields_locked",
-                  detail: `Records hold ${field.label}.`,
-                });
-            for (const { field, option } of removedOptions(before.fields, draft.fields)) {
-              const held = yield* records.listValues(collectionId, {
-                fieldId: field.id,
-                isList: field.isMultiple === true,
-              });
-              if (held.some(({ value }) => value === option))
-                return yield* new Refused({
-                  reason: "fields_locked",
-                  detail: `Records hold ${option} in ${field.label}.`,
-                });
-            }
-          }
-          const collection = extensions.reduce<Collection>(
-            (parent, { extension }) =>
-              extension === undefined ? parent : withCategoryFilter(parent, extension),
-            { ...before, ...draft, updatedAt: yield* DateTime.now },
-          );
-          yield* collections.save(collection);
-          return collection;
+          if (!isSameTitle(before, draft)) yield* requireFreeTitle(draft);
+          const fields = yield* fieldsOf(before.dataType, draft.fields);
+          return yield* change(before, { ...draft, fields });
         }),
       ),
+
+    /** Every collection with a data type gets its fields as they are now, or none does. */
+    followDataTypes: records.transaction(
+      Effect.gen(function* () {
+        for (const before of yield* collections.list)
+          if (before.dataType !== undefined)
+            yield* fieldsOf(before.dataType, before.fields).pipe(
+              Effect.flatMap((fields) =>
+                isSameFields(fields, before.fields)
+                  ? Effect.void
+                  : change(before, { ...before, fields }),
+              ),
+              Effect.mapError(
+                ({ message }) =>
+                  new DataTypeRefused({
+                    reason: "collection_refuses",
+                    detail: `${before.title}: ${message}`,
+                  }),
+              ),
+            );
+      }),
+    ),
 
     getRecord: Effect.fnUntraced(function* (caller: Caller, input: Payload<"getRecord">) {
       yield* find(caller, input.collectionId);

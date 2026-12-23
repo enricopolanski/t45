@@ -26,12 +26,23 @@ export const ClassName = Schema.String.check(
   Schema.makeFilter(isClassName, { expected: "a name that's valid for a class" }),
 );
 
-const SimpleType = Schema.Literals(["string", "number", "boolean", "unknown"]);
+/** A date is a text such as "2026-12-31", a file the id of an uploaded one, and a url a web address. */
+const SimpleType = Schema.Literals([
+  "string",
+  "number",
+  "boolean",
+  "date",
+  "file",
+  "url",
+  "unknown",
+]);
 export type SimpleType = typeof SimpleType.Type;
 
 /** What a value is. People read a group as one thing with several details, such as a supplier. */
 export type FieldType =
   | SimpleType
+  /** One of these texts. */
+  | { readonly type: "choice"; readonly options: readonly string[] }
   | { readonly type: "list"; readonly of: FieldType }
   | {
       readonly type: "group";
@@ -48,6 +59,7 @@ export type Field = {
 
 const FieldType = Schema.Union([
   SimpleType,
+  Schema.Struct({ type: Schema.Literal("choice"), options: Schema.Array(Schema.String) }),
   Schema.Struct({
     type: Schema.Literal("list"),
     of: Schema.suspend((): Schema.Codec<FieldType> => FieldType),

@@ -2,24 +2,12 @@ import { type DataType, readDocument } from "@t45/contracts/models/DataType";
 import type * as Schema from "effect/Schema";
 import * as SchemaRepresentation from "effect/SchemaRepresentation";
 
-import {
-  type Blueprint,
-  type Field,
-  type FieldType,
-  hasNamedFields,
-  type SimpleType,
-} from "./blueprint.ts";
-import { makeType } from "./types.ts";
+import { type Blueprint, type Field, type FieldType, hasNamedFields } from "./blueprint.ts";
+import { makeType, readSimpleType } from "./types.ts";
 
 /** A data type as the fields that people see and edit. */
 export type NamedType = Pick<DataType, "name" | "description"> & {
   readonly fields: readonly Field[];
-};
-
-const simpleTypes: Readonly<Record<string, SimpleType>> = {
-  String: "string",
-  Number: "number",
-  Boolean: "boolean",
 };
 
 /** Whatever people can't draw, such as a data type inside itself, reads as "unknown". */
@@ -40,7 +28,7 @@ export function readDataTypes(dataTypes: readonly DataType[]): readonly NamedTyp
       if (typeof group === "object" && group.type === "group")
         return { ...group, dataType: type.$ref };
     }
-    return simpleTypes[type._tag] ?? "unknown";
+    return readSimpleType(type);
   };
   const readFields = (
     document: SchemaRepresentation.Document,
@@ -84,7 +72,7 @@ export function updateDataTypes<Part extends Drawn>(
   dataTypes: readonly NamedType[],
 ): Part {
   const update = (type: FieldType): FieldType => {
-    if (typeof type === "string") return type;
+    if (typeof type === "string" || type.type === "choice") return type;
     if (type.type === "list") return { ...type, of: update(type.of) };
     const known = dataTypes.find(({ name }) => name === type.dataType);
     return { ...type, fields: known?.fields ?? updateFields(type.fields) };

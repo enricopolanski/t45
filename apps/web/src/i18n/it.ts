@@ -344,8 +344,8 @@ export const it = {
   'Archive "{0}"?': "Archiviare «{0}»?",
   "Data types": "Tipi di dati",
   "New data type": "Nuovo tipo di dati",
-  "Data types describe things that come up again and again, such as a supplier or an invoice. Define them once, then choose them for the data in statechart automations.":
-    "I tipi di dati descrivono cose che ricorrono spesso, come un fornitore o una fattura. Definiscili una volta, poi sceglili per i dati nelle automazioni a statechart.",
+  "Data types describe things that come up again and again, such as a supplier or an invoice. Define them once, then use them in statechart automations and collections.":
+    "I tipi di dati descrivono cose che ricorrono spesso, come un fornitore o una fattura. Definiscili una volta, poi usali nelle automazioni a statechart e nelle collezioni.",
   "No data types yet.": "Ancora nessun tipo di dati.",
   "e.g. Supplier": "es. Fornitore",
   "The name can't be changed later.": "Il nome non può essere modificato in seguito.",
@@ -353,8 +353,9 @@ export const it = {
   "Use letters and numbers, starting with a letter.":
     "Usa lettere e numeri, iniziando con una lettera.",
   "Create data type": "Crea tipo di dati",
-  "Another data type is made of this one.": "Un altro tipo di dati è composto da questo.",
-  "It is made of a data type that doesn't exist.": "È composto da un tipo di dati che non esiste.",
+  "Data type": "Tipo di dati",
+  "The first fields come from the data type {0} and follow its changes. You can add fields that only this collection has.":
+    "I primi campi provengono dal tipo di dati {0} e ne seguono le modifiche. Puoi aggiungere campi che solo questa collezione possiede.",
   "Archive for good": "Archivia definitivamente",
   "Archive this project": "Archivia il progetto",
   "Archive workflow": "Archivia flusso di lavoro",

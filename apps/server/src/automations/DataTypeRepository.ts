@@ -1,4 +1,7 @@
 import { DataType, findReferences, Refused } from "@t45/contracts/models/DataType";
+import { NotFound } from "@t45/contracts/resources/errors";
+import { readDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
+import { findFieldProblems } from "@t45/dynamic-renderer/model/findFieldProblems";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -10,13 +13,28 @@ const encodeRow = Schema.encodeEffect(
 );
 const decodeDataTypes = Schema.decodeUnknownEffect(Schema.Array(DataType));
 
+/** Its data has names of its own, and the data types in it are there. */
+const requireComplete = Effect.fnUntraced(function* (
+  dataType: DataType,
+  others: ReadonlyArray<DataType>,
+) {
+  const known = [dataType, ...others];
+  for (const reference of findReferences(dataType.schema))
+    if (!known.some(({ name }) => name === reference))
+      return yield* new Refused({ reason: "unknown_data_type" });
+  const [problem] = findFieldProblems(readDataTypes(known)[0]!.fields, dataType.name);
+  if (problem !== undefined)
+    return yield* new Refused({ reason: "invalid_fields", detail: problem });
+});
+
 export class DataTypeRepository extends Context.Service<
   DataTypeRepository,
   {
     readonly list: Effect.Effect<ReadonlyArray<DataType>>;
-    /** Refused when it is made of a data type that isn't there. */
-    readonly save: (dataType: DataType) => Effect.Effect<void, Refused>;
-    /** Refused while another data type is made of it. */
+    /** Refused when the name is taken, whatever its upper and lower case. */
+    readonly create: (dataType: DataType) => Effect.Effect<void, Refused>;
+    readonly update: (dataType: DataType) => Effect.Effect<void, Refused | NotFound>;
+    /** Refused while another data type is made of it, or a collection has it. */
     readonly remove: (name: string) => Effect.Effect<void, Refused>;
   }
 >()("t45/automations/DataTypeRepository") {}
@@ -40,17 +58,29 @@ export const layer = Layer.effect(
 
     return DataTypeRepository.of({
       list,
-      save: (dataType) =>
+      create: (dataType) =>
         change(
           Effect.gen(function* () {
-            const known = new Set([dataType, ...(yield* list)].map(({ name }) => name));
-            if (![...findReferences(dataType.schema)].every((reference) => known.has(reference)))
-              return yield* new Refused({ reason: "unknown_data_type" });
+            const others = yield* list;
+            const name = dataType.name.toLowerCase();
+            if (others.some((other) => other.name.toLowerCase() === name))
+              return yield* new Refused({ reason: "name_taken" });
+            yield* requireComplete(dataType, others);
             const row = yield* encodeRow(dataType).pipe(Effect.orDie);
             yield* sql`INSERT INTO data_types (name, description, schema)
-              VALUES (${row.name}, ${row.description}, ${row.schema}::jsonb)
-              ON CONFLICT (name) DO UPDATE SET description = excluded.description,
-                schema = excluded.schema`.pipe(Effect.orDie);
+              VALUES (${row.name}, ${row.description}, ${row.schema}::jsonb)`.pipe(Effect.orDie);
+          }),
+        ),
+      update: (dataType) =>
+        change(
+          Effect.gen(function* () {
+            const all = yield* list;
+            const others = all.filter(({ name }) => name !== dataType.name);
+            if (others.length === all.length) return yield* new NotFound();
+            yield* requireComplete(dataType, others);
+            const row = yield* encodeRow(dataType).pipe(Effect.orDie);
+            yield* sql`UPDATE data_types SET description = ${row.description},
+              schema = ${row.schema}::jsonb WHERE name = ${row.name}`.pipe(Effect.orDie);
           }),
         ),
       remove: (name) =>
@@ -60,6 +90,9 @@ export const layer = Layer.effect(
               (other) => other.name !== name && findReferences(other.schema).has(name),
             );
             if (isUsed) return yield* new Refused({ reason: "in_use" });
+            const collections =
+              yield* sql`SELECT id FROM collections WHERE data_type = ${name}`.pipe(Effect.orDie);
+            if (collections.length > 0) return yield* new Refused({ reason: "has_collection" });
             yield* sql`DELETE FROM data_types WHERE name = ${name}`.pipe(Effect.orDie);
           }),
         ),

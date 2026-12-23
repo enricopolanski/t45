@@ -2,7 +2,9 @@
 
 A collection keeps data that people and agents reuse across tasks, such as product listings checked on a shop. Admins open it under **Settings › Collections**.
 
-An admin creates a collection with **New collection**: a title, fields defined like a step's fields, and a primary key, the text or link field whose value identifies a record. Admins and the members a collection lists see and edit its records; nobody else sees the collection.
+An admin creates a collection with **New collection**: a title, fields defined like a step's fields, and a primary key, the text or link field whose value identifies a record. Admins and the members a collection lists see and edit its records; nobody else sees the collection. No two collections have the same title.
+
+To keep records of something defined under **Settings › Data types**, such as suppliers, choose **New collection** on that data type. The collection has all of its fields, and you can add more that only this collection has. When the data type changes, its collections change with it. If one can't, because its records hold what would go, nothing changes and the message says which. A data type stays as long as a collection has it.
 
 Use **New record** to add a record, and click a record to change it. Saving a record whose key the collection already holds replaces that record, files included. **Delete record** on a record's page removes it with its files; while a record of another collection or a ticket's step links it, it stays until those links are gone. Search finds records by any of their text values.
 

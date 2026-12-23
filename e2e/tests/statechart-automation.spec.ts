@@ -247,3 +247,92 @@ test("a data type is defined once, and drawings that use it follow its changes",
   await expect(kept.getByText("Fälligkeit, seat, phone")).toBeVisible();
   await expect(page.getByText("All changes saved.")).toBeVisible();
 });
+
+test("a collection keeps records of a data type and follows its changes", async ({ signIn }) => {
+  const page = await signIn("suppliers-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Suppliers",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  await page.goto("/settings/data-types");
+  const card = page.getByRole("form", { name: "Supplier" });
+  const names = card.getByRole("textbox", { name: "Name of the data" });
+  const save = card.getByRole("button", { name: "Save" });
+  const create = async (name: string) => {
+    await page.getByRole("button", { name: "New data type" }).click();
+    await page.getByRole("textbox", { name: "Name" }).fill(name);
+  };
+  const addData = async (name: string, type?: string) => {
+    await card.getByRole("button", { name: "+ data", exact: true }).click();
+    await names.last().fill(name);
+    await names.last().press("Enter");
+    if (type !== undefined)
+      await card.getByRole("combobox", { name: `What ${name} is` }).selectOption(type);
+  };
+  await create("Supplier");
+  await page.getByRole("button", { name: "Create data type" }).click();
+  await addData("company");
+  await addData("contract", "file");
+  await addData("since", "date");
+  await addData("website", "web address");
+  await addData("standing", "choice");
+  await expect(save).toBeDisabled();
+  const options = card.getByRole("textbox", { name: "What to choose from for standing" });
+  await options.fill("new, trusted");
+  await options.press("Enter");
+
+  // A name is there once, whatever its upper and lower case.
+  await addData("Company");
+  await expect(card.getByText("This name is already used here.").first()).toBeVisible();
+  await expect(save).toBeDisabled();
+  await card.getByRole("button", { name: "Remove Company" }).last().click();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await create("supplier");
+  await expect(page.getByText("There is already a data type with this name.")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+
+  await card.getByRole("link", { name: "New collection" }).click();
+  await expect(page.getByRole("combobox", { name: "Data type" })).toHaveText("Supplier");
+  await page.getByRole("textbox", { name: "Title" }).fill("Suppliers");
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByRole("button", { name: "New record" })).toBeVisible();
+  const collectionId = page.url().split("/").at(-1)!;
+  await rpc(page, "collections.saveRecord", {
+    collectionId,
+    values: {
+      "data-company": "Acme",
+      "data-since": "2026-01-31",
+      "data-website": "https://acme.example",
+      "data-standing": "trusted",
+    },
+  });
+  await page.reload();
+  await expect(page.getByRole("columnheader", { name: "Standing" })).toBeVisible();
+  await expect(page.getByText("Acme", { exact: true })).toBeVisible();
+
+  // Another name for what records hold keeps it, and what is new comes along.
+  await page.goto("/settings/data-types");
+  await names.first().fill("Firma");
+  await names.first().press("Enter");
+  await addData("phone");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await card.getByRole("link", { name: "Suppliers" }).click();
+  await expect(page.getByRole("columnheader", { name: "Firma" })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Phone" })).toBeVisible();
+  await expect(page.getByText("Acme", { exact: true })).toBeVisible();
+
+  // What records hold can't go.
+  await page.goto("/settings/data-types");
+  await card.getByRole("button", { name: "Remove website" }).click();
+  await save.click();
+  await expect(card.getByText("Records hold Website.")).toBeVisible();
+  await page.reload();
+  await expect(card.getByRole("combobox", { name: "What website is" })).toBeVisible();
+
+  await page.goto("/settings/collections/new");
+  await page.getByRole("textbox", { name: "Title" }).fill("suppliers");
+  await page.getByRole("button", { name: "Create collection" }).click();
+  await expect(page.getByText("There is already a collection with this name.")).toBeVisible();
+});

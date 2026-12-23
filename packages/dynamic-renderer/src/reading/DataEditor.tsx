@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 import { describeType, type Field, type FieldType } from "../model/blueprint.ts";
 import type { NamedType } from "../model/dataTypes.ts";
 import { makeUnique } from "../model/editBlueprint.ts";
+import { isTaken } from "../model/findFieldProblems.ts";
 import { expectWords, Small, Words } from "./WordsInput.tsx";
 import { nameField, toLabel } from "./words.ts";
 
@@ -11,15 +12,27 @@ export const DataTypesContext = createContext<readonly NamedType[]>([]);
 
 /** The group that a type is, or is a list of. */
 function getGroup(type: FieldType): Extract<FieldType, { type: "group" }> | undefined {
-  if (typeof type === "string") return undefined;
+  if (typeof type === "string" || type.type === "choice") return undefined;
   return type.type === "group" ? type : getGroup(type.of);
 }
-function setGroupFields(type: FieldType, fields: readonly Field[]): FieldType {
-  if (typeof type === "string") return type;
-  return type.type === "group"
-    ? { ...type, fields }
-    : { ...type, of: setGroupFields(type.of, fields) };
+/** What there is to choose from, when the type is a choice, or a list of them. */
+function getOptions(type: FieldType): readonly string[] | undefined {
+  if (typeof type === "string" || type.type === "group") return undefined;
+  return type.type === "choice" ? type.options : getOptions(type.of);
 }
+const readOptions = (words: string) => [
+  ...new Set(
+    words
+      .split(",")
+      .map((option) => option.trim())
+      .filter(Boolean),
+  ),
+];
+/** The type with another one in the place of what it is, or is a list of. */
+const replaceInside = (type: FieldType, next: FieldType): FieldType =>
+  typeof type !== "string" && type.type === "list"
+    ? { ...type, of: replaceInside(type.of, next) }
+    : next;
 
 /** What people choose from. A group keeps its fields when it becomes a list of groups, and back. */
 function getChoices(current: FieldType, dataTypes: readonly NamedType[]) {
@@ -27,6 +40,10 @@ function getChoices(current: FieldType, dataTypes: readonly NamedType[]) {
     "string",
     "number",
     "boolean",
+    "date",
+    "file",
+    "url",
+    { type: "choice", options: getOptions(current) ?? [] },
     { type: "group", fields: getGroup(current)?.fields ?? [] },
     ...dataTypes.map(({ name, fields }): FieldType => ({ type: "group", fields, dataType: name })),
   ];
@@ -64,12 +81,15 @@ export function DataEditor({
   title,
   owner,
   fields,
+  saved = [],
   onChange,
 }: {
   readonly title: string;
   /** Tells these fields from those of others. */
   readonly owner: string;
   readonly fields: readonly Field[];
+  /** Those that others know by name already: their name in code stays when people call them something else. */
+  readonly saved?: readonly Field[];
   readonly onChange: (fields: readonly Field[]) => void;
 }) {
   const dataTypes = useContext(DataTypesContext);
@@ -86,6 +106,9 @@ export function DataEditor({
         const change = (next: Field) => onChange(fields.with(index, next));
         const choices = getChoices(type, dataTypes);
         const inside = getGroup(type);
+        const options = getOptions(type);
+        const others = fields.toSpliced(index, 1);
+        const known = saved.find(({ name }) => name === field.name);
         const key = `${owner}.${index}`;
         return (
           <div key={key}>
@@ -94,7 +117,16 @@ export function DataEditor({
                 label="Name of the data"
                 of={key}
                 value={words}
-                onFinish={(words) => change({ ...nameField(words), type })}
+                onFinish={(words) =>
+                  change({
+                    ...nameField(
+                      words,
+                      others.map(({ name }) => name),
+                      known?.name,
+                    ),
+                    type,
+                  })
+                }
               />
               <select
                 aria-label={`What ${words} is`}
@@ -110,7 +142,27 @@ export function DataEditor({
               <Small label={`Remove ${words}`} onClick={() => onChange(fields.toSpliced(index, 1))}>
                 ×
               </Small>
+              {isTaken(words, others) ? (
+                <span role="alert" style={{ color: "#b3432f", fontSize: 12 }}>
+                  This name is already used here.
+                </span>
+              ) : null}
             </div>
+            {options && (
+              <div style={{ marginLeft: 20, color: "#7b8794", fontSize: 12 }}>
+                one of
+                <Words
+                  label={`What to choose from for ${words}`}
+                  value={options.join(", ") || "…, …"}
+                  onFinish={(words) =>
+                    change({
+                      ...field,
+                      type: replaceInside(type, { type: "choice", options: readOptions(words) }),
+                    })
+                  }
+                />
+              </div>
+            )}
             {inside?.dataType !== undefined ? (
               <div style={{ marginLeft: 20, color: "#7b8794", fontSize: 12 }}>
                 {inside.fields.map(toLabel).join(", ")}
@@ -120,7 +172,10 @@ export function DataEditor({
                 title={`${typeof type !== "string" && type.type === "list" ? "each " : ""}made of`}
                 owner={key}
                 fields={inside.fields}
-                onChange={(fields) => change({ ...field, type: setGroupFields(type, fields) })}
+                saved={(known && getGroup(known.type)?.fields) ?? []}
+                onChange={(fields) =>
+                  change({ ...field, type: replaceInside(type, { ...inside, fields }) })
+                }
               />
             ) : null}
           </div>
