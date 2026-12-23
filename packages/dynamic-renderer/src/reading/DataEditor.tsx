@@ -1,9 +1,17 @@
 import { type ContextType, createContext, type ReactNode, useContext } from "react";
 
-import { describeType, type Field, type FieldType, type Linkable } from "../model/blueprint.ts";
+import {
+  describeType,
+  type Field,
+  type FieldType,
+  getGroup,
+  getOptions,
+  type Linkable,
+} from "../model/blueprint.ts";
 import type { NamedType } from "../model/dataTypes.ts";
 import { makeUnique } from "../model/editBlueprint.ts";
 import { isTaken } from "../model/findFieldProblems.ts";
+import type { DetailsView } from "./Details.tsx";
 import { expectWords, Small, Words } from "./WordsInput.tsx";
 import { nameField, toLabel } from "./words.ts";
 
@@ -25,6 +33,8 @@ export type ShownCollection = {
   readonly isList: boolean;
   /** Whether it can also be a record that isn't there yet. */
   readonly canBeNew: boolean;
+  readonly view: DetailsView;
+  readonly onChangeView: (view: DetailsView) => void;
 };
 
 /** What people can choose besides text, numbers and so on: data types, and records of collections. */
@@ -37,16 +47,6 @@ export const DataChoicesContext = createContext<{
   readonly renderCollection?: ((shown: ShownCollection) => ReactNode) | undefined;
 }>({ dataTypes: [], collections: [] });
 
-/** The group that a type is, or is a list of. */
-function getGroup(type: FieldType): Extract<FieldType, { type: "group" }> | undefined {
-  if (typeof type === "string" || type.type === "choice" || type.type === "link") return undefined;
-  return type.type === "group" ? type : getGroup(type.of);
-}
-/** What there is to choose from, when the type is a choice, or a list of them. */
-export function getOptions(type: FieldType): readonly string[] | undefined {
-  if (typeof type === "string" || type.type === "group" || type.type === "link") return undefined;
-  return type.type === "choice" ? type.options : getOptions(type.of);
-}
 export const readOptions = (words: string) => [
   ...new Set(
     words

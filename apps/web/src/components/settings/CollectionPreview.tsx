@@ -6,7 +6,11 @@ import {
   resolveTableLayout,
 } from "@t45/contracts/models/Layout";
 import type { ShownCollection } from "@t45/dynamic-renderer/DataEditor";
-import { CollectionDetails, type Detail } from "@t45/dynamic-renderer/Details";
+import {
+  CollectionDetails,
+  describeCollectionFields,
+  type Detail,
+} from "@t45/dynamic-renderer/Details";
 import { useState } from "react";
 
 import { apiQuery, useApiQuery } from "../../state/rpc";
@@ -23,9 +27,10 @@ function listFields(collection: Collection): readonly Field[] {
   return [...new Set([...(title ? [title] : []), ...columns.map(({ field }) => field), ...fields])];
 }
 
-/** One of a collection's records, to see what the collection holds before choosing it. */
-export function CollectionPreview({ collectionId, isList, canBeNew }: ShownCollection) {
-  const collection = useLinkableCollections().find(({ id }) => id === collectionId);
+/** What a collection holds, to see before choosing it: one of its records, or what each field is. */
+export function CollectionPreview({ collectionId, view, ...shown }: ShownCollection) {
+  const collections = useLinkableCollections();
+  const collection = collections.find(({ id }) => id === collectionId);
   const { data, error } = useApiQuery(firstRecords({ collectionId, limit: 10 }));
   const [index, setIndex] = useState(0);
   if (collection === undefined) return null;
@@ -41,6 +46,9 @@ export function CollectionPreview({ collectionId, isList, canBeNew }: ShownColle
   const records = (data?.records ?? []).toSorted((a, b) => countFilled(b) - countFilled(a));
   const record = records[index % Math.max(records.length, 1)];
 
+  // Without a record there is nothing but the fields to see.
+  const shownView = data?.totalCount === 0 ? "fields" : view;
+
   const describe = (field: Field): Detail => {
     const { label } = field;
     if (isHidden(field)) return { label, hint: "secret" };
@@ -48,11 +56,8 @@ export function CollectionPreview({ collectionId, isList, canBeNew }: ShownColle
     if (record && holdsData(value)) {
       return { label, value: formatRecordValue(field, value, record.files) };
     }
-    if (record) return { label, hint: "–" };
     if (data === null) return { label };
-    const inside =
-      field.type === "group" ? field.fields.map(({ label }) => label).join(", ") : undefined;
-    return { label, hint: field.description || inside || "–" };
+    return { label, hint: "–" };
   };
   return (
     <CollectionDetails
@@ -60,9 +65,13 @@ export function CollectionPreview({ collectionId, isList, canBeNew }: ShownColle
       url={`/settings/collections/${collectionId}`}
       count={data?.totalCount}
       error={error}
-      isList={isList}
-      canBeNew={canBeNew}
-      details={fields.map(describe)}
+      {...shown}
+      view={shownView}
+      details={
+        shownView === "example"
+          ? fields.map(describe)
+          : describeCollectionFields(fields, collection.primaryKeyFieldId, collections)
+      }
       onNext={records.length > 1 ? () => setIndex(index + 1) : undefined}
     />
   );

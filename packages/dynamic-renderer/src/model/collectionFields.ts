@@ -1,10 +1,10 @@
 import type { Fields } from "@t45/contracts/models/Field";
 
 import { toLabel } from "../reading/words.ts";
-import type { Field } from "./blueprint.ts";
+import type { Field, FieldType } from "./blueprint.ts";
 
 /** A collection's field as it is stored. */
-type CollectionField = (typeof Fields.Encoded)[number];
+export type CollectionField = (typeof Fields.Encoded)[number];
 type SelectField = Extract<CollectionField, { readonly type: "select" }>;
 
 const kinds = {
@@ -96,4 +96,39 @@ function toCollectionField(
   if (typeof of !== "string" && of.type === "choice" && isTopLevel)
     return makeSelect(of.options, true);
   return makeGroup([{ name: "value", type: of, label }], true);
+}
+
+const simpleTypes = {
+  text: "string",
+  number: "number",
+  boolean: "boolean",
+  date: "date",
+  file: "file",
+  url: "url",
+} as const;
+
+/** What a field of any collection holds, whether or not its records are of a data type. */
+export function readFieldType(field: CollectionField): FieldType {
+  switch (field.type) {
+    case "select": {
+      const choice: FieldType = { type: "choice", options: field.options };
+      return field.isMultiple ? { type: "list", of: choice } : choice;
+    }
+    case "foreignKey":
+      return { type: "link", collectionId: field.collectionId };
+    case "records":
+      return { type: "list", of: { type: "link", collectionId: field.collectionId } };
+    case "group": {
+      const fields = field.fields.map((inside) => ({
+        name: inside.id,
+        label: inside.label,
+        type: readFieldType(inside),
+      }));
+      return field.repeatable
+        ? { type: "list", of: { type: "group", fields } }
+        : { type: "group", fields };
+    }
+    default:
+      return simpleTypes[field.type];
+  }
 }

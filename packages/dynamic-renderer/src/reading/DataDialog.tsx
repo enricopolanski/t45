@@ -1,10 +1,16 @@
 import { isClassName } from "@t45/contracts/models/Blueprint";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
-import { describeType, type Field, type FieldType, isSameType } from "../model/blueprint.ts";
+import {
+  describeType,
+  type Field,
+  type FieldType,
+  getOptions,
+  isSameType,
+} from "../model/blueprint.ts";
 import { findFieldProblems, isTaken } from "../model/findFieldProblems.ts";
-import { DataChoicesContext, DataEditor, getOptions, readOptions } from "./DataEditor.tsx";
-import { Details } from "./Details.tsx";
+import { DataChoicesContext, DataEditor, readOptions } from "./DataEditor.tsx";
+import { describeFields, Details, type DetailsView } from "./Details.tsx";
 import { Small } from "./WordsInput.tsx";
 import { nameField, toLabel, toName, toTitle } from "./words.ts";
 
@@ -102,6 +108,7 @@ function DataDialog({
       ? "simple"
       : "existing",
   );
+  const [view, setView] = useState<DetailsView>("example");
   const [kind, setKind] = useState("");
   const [fields, setFields] = useState<readonly Field[]>([]);
   const [hasCollection, setHasCollection] = useState(false);
@@ -231,16 +238,15 @@ function DataDialog({
         collectionId: type.collectionId,
         isList,
         canBeNew: type.orNew !== undefined,
+        view,
+        onChangeView: setView,
       });
     if (typeof type === "object" && type.type === "group")
       return (
         <Details
           title={chosenTitle ?? describeType(type)}
           note={isList ? "New ones each time" : "A new one each time"}
-          details={type.fields.map((field) => ({
-            label: toLabel(field),
-            hint: getOptions(field.type)?.join(", ") || describeType(field.type, collections),
-          }))}
+          details={describeFields(type.fields, collections)}
         />
       );
     return <p style={{ color: "#7b8794" }}>Choose one to see what's in it.</p>;

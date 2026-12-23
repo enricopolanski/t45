@@ -121,6 +121,23 @@ export function describeType(
   return `${words} or ${count === "one" ? "a new one" : "new ones"}`;
 }
 
+/** The group that a type is, or is a list of. */
+export function getGroup(type: FieldType): Extract<FieldType, { type: "group" }> | undefined {
+  if (typeof type === "string" || type.type === "choice" || type.type === "link") return undefined;
+  return type.type === "group" ? type : getGroup(type.of);
+}
+/** What there is to choose from, when the type is a choice, or a list of them. */
+export function getOptions(type: FieldType): readonly string[] | undefined {
+  if (typeof type === "string" || type.type === "group" || type.type === "link") return undefined;
+  return type.type === "choice" ? type.options : getOptions(type.of);
+}
+/** A type with what there is to choose from: "choice: new, paid". */
+export function describeWhole(type: FieldType, collections: readonly Linkable[]) {
+  const options = getOptions(type);
+  const words = describeType(type, collections);
+  return options ? `${words}: ${options.join(", ")}` : words;
+}
+
 /** The question asked at this depth. */
 export const getQuestion = (branches: readonly Branch[], depth = 0) =>
   branches.find(({ path }) => path?.[depth])?.path?.[depth]?.question;
