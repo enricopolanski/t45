@@ -96,7 +96,10 @@ const BlueprintState = Schema.Struct({
   id: Schema.String,
   name: ClassName,
   parent: Schema.NullOr(Schema.String),
+  /** What an actor has there: what the state needs, and what else is passed to it. */
   fields: Schema.Array(Field),
+  /** What has to be there for an actor to be in it, whether or not anything passes it yet. */
+  needs: Schema.optionalKey(Schema.Array(Field)),
   /** What people say about it, in words. */
   description: Schema.optionalKey(Schema.String),
   /** Where an actor starts inside this state. */

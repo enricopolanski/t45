@@ -160,11 +160,12 @@ export function patchBlueprint(
       .map((needed) => `${name} needs ${needed.name}, which the state it runs in doesn't have.`);
   });
   // A state has what is passed to it: data written on it alone would come from nowhere.
-  const invented = (patch.states ?? []).flatMap(({ id, name, fields }) => {
+  const invented = (patch.states ?? []).flatMap(({ id, name, fields, needs = [] }) => {
     const isPassed = changed.transitions.some(({ branches }) =>
       branches.some(({ to, passes }) => to === id && passes !== undefined),
     );
-    return fields.length === 0 || isPassed
+    const isNeeded = fields.every((field) => needs.some((need) => need.name === field.name));
+    return isNeeded || isPassed
       ? []
       : [`${name} has data that nothing passes to it: name it in "passes" of a branch into it.`];
   });

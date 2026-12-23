@@ -146,4 +146,8 @@ it("a patch passes only data that is there, and never writes it on a state alone
     ],
   });
   assert.deepEqual(next.states.find(({ id }) => id === "paid")?.fields, [amount]);
+
+  // What a state needs can be drawn before anything passes it.
+  const needing = change(review, { states: [{ ...paid, fields: [], needs: [amount] }] });
+  assert.deepEqual(needing.states.find(({ id }) => id === "paid")?.fields, [amount]);
 });

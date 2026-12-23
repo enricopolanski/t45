@@ -18,6 +18,38 @@ import { findFieldProblems, findTypeProblems } from "./findFieldProblems.ts";
 
 export type Problem = { readonly message: string; readonly state?: string };
 
+export type Gap = {
+  /** The state that needs it, and the name of what it needs. */
+  readonly state: string;
+  readonly name: string;
+  readonly message: string;
+};
+
+/** What states need and don't get yet: nothing wrong, but still to be drawn before there is code. */
+export const findGaps = (blueprint: Blueprint): readonly Gap[] =>
+  blueprint.states.flatMap(({ id, name: state, needs = [] }) => {
+    const ways = blueprint.transitions.flatMap(({ from, on, branches }) =>
+      from === id
+        ? []
+        : branches.flatMap((branch) => (branch.to === id ? [{ from, on, branch }] : [])),
+    );
+    return needs.flatMap(({ name }): readonly Gap[] => {
+      const gap = { state: id, name };
+      if (ways.length === 0 || blueprint.initial === id)
+        return [{ ...gap, message: `${state} needs ${name}, but nothing leads to it with that.` }];
+      return ways.flatMap(({ from, on, branch: { passes = [], values } }) =>
+        passes.includes(name) || values[name] !== undefined
+          ? []
+          : [
+              {
+                ...gap,
+                message: `${state} needs ${name}, which ${getTag(on)} from ${findState(blueprint, from).name} doesn't pass.`,
+              },
+            ],
+      );
+    });
+  });
+
 /** What keeps a blueprint from becoming code. Rules the engine checks stay with the engine. */
 export function findProblems(blueprint: Blueprint): readonly Problem[] {
   const { states, programs, messages, transitions } = blueprint;
@@ -83,19 +115,21 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
   for (const transition of transitions)
     for (const { to, passes, values } of transition.branches) {
       if (!passes) continue;
-      const { name: target, fields } = findState(blueprint, to);
+      const { name: target, fields, needs = [] } = findState(blueprint, to);
       const passable = getPassable(blueprint, transition, to);
       for (const { name, type } of fields) {
         if (values[name] !== undefined || (to === transition.from && !passes.includes(name)))
           continue;
         const passed = passes.includes(name) && passable.find((field) => field.name === name);
         const [from, what] = [findState(blueprint, transition.from).name, getTag(transition.on)];
-        if (!passed)
+        if (!passed) {
+          // What the target needs is a gap instead.
+          if (needs.some((need) => need.name === name)) continue;
           problems.push({
             message: `${target} gets ${name} from elsewhere, but not on ${what} from ${from}. Pass it there too, or lead to another step.`,
             state: transition.from,
           });
-        else if (!isSameType(passed.type, type))
+        } else if (!isSameType(passed.type, type))
           problems.push({
             message: `${target} has ${name} as ${describeType(type)}, but ${what} from ${from} passes ${describeType(passed.type)}.`,
             state: transition.from,

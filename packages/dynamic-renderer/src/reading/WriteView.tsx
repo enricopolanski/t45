@@ -9,11 +9,13 @@ import {
   type Field,
   getCases,
   getFields,
+  findState,
   getPassable,
   getPins,
   getQuestion,
   getProgramsOf,
   getTag,
+  isAnswer,
   isEnd,
   type Trigger,
 } from "../model/blueprint.ts";
@@ -21,6 +23,7 @@ import {
   addMessage,
   addProgram,
   addState,
+  addStateBefore,
   connect,
   describeState,
   findTrigger,
@@ -30,13 +33,16 @@ import {
   renameAnswer,
   renameQuestion,
   setMessageOf,
+  setNeeds,
   setPassed,
   setProgramOf,
+  supplyData,
   updateMessage,
   updateProgram,
   updateState,
   updateTransition,
 } from "../model/editBlueprint.ts";
+import { findGaps } from "../model/findProblems.ts";
 import { editDraft } from "../store.ts";
 import {
   addAnswer,
@@ -170,18 +176,45 @@ function makeLeads({
   /** What goes along to where it leads. One that stays only has what is new to take in. */
   const passing = (branch: Branch) => {
     const offered = getPassable(blueprint, transition, branch.to);
-    const { fields } = blueprint.states.find(({ id }) => id === branch.to)!;
+    const { name, fields, needs = [] } = findState(blueprint, branch.to);
+    const index = branches.indexOf(branch);
     const passed =
       branch.passes ??
       offered.flatMap(({ name }) => (fields.some((field) => field.name === name) ? [name] : []));
+    // One that stays has what it needs already.
+    const needed = branch.to === from ? [] : needs;
+    const missing = needed.filter(({ name }) => !offered.some((field) => field.name === name));
+    const supply = (source: "message" | "state") => () =>
+      editDraft((blueprint) => supplyData(blueprint, id, index, missing, source));
     return (
       <div style={{ marginLeft: 10 }}>
         <DataPicker
           title={branch.to === from ? "takes in" : "passes on"}
           offered={offered}
           picked={passed}
-          onChange={(names) => editDraft((blueprint) => setPassed(blueprint, id, branch, names))}
+          needed={needed.map(({ name }) => name)}
+          onChange={(names) => editDraft((blueprint) => setPassed(blueprint, id, index, names))}
         />
+        {missing.length === 0 ? null : (
+          <div
+            role="group"
+            aria-label={`Missing for ${toTitle(name)}`}
+            className="flex flex-wrap items-center"
+            style={{ color: "#9a5b00", fontSize: 12 }}
+          >
+            {toTitle(name)} still needs {missing.map(toLabel).join(", ")}
+            {on.type === "message" && on.after === undefined ? (
+              <Small onClick={supply("message")}>
+                {isAnswer(blueprint, from, on.message) ? "+ given back here" : "+ comes with this"}
+              </Small>
+            ) : null}
+            {blueprint.initial === from ? null : (
+              <Small onClick={supply("state")}>
+                + needed in {toTitle(findState(blueprint, from).name)} too
+              </Small>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -345,7 +378,9 @@ function Step({
   readonly blueprint: Blueprint;
   readonly state: BlueprintState;
 }) {
-  const { id, name } = state;
+  const { id, name, needs = [] } = state;
+  const missing = findGaps(blueprint).flatMap((gap) => (gap.state === id ? [gap.name] : []));
+  const others = state.fields.filter(({ name }) => !needs.some((need) => need.name === name));
   const [program] = getProgramsOf(blueprint, id);
   const own = blueprint.transitions.filter(({ from }) => from === id);
   const isOf = ({ on }: BlueprintTransition) =>
@@ -357,6 +392,12 @@ function Step({
     ({ from, branches }) => from !== id && branches.some(({ to }) => to === id),
   );
 
+  const addBefore = () =>
+    editDraft((blueprint) => {
+      const step = addStateBefore(blueprint, id);
+      expectWords(step.id);
+      return step.blueprint;
+    });
   const addLine = () =>
     editDraft((blueprint) => {
       const line = connect(blueprint, id, undefined, id);
@@ -459,9 +500,18 @@ function Step({
             editDraft((blueprint) => describeState(blueprint, id, words));
         }}
       />
-      {state.fields.length > 0 ? (
+      {isStart && needs.length === 0 ? null : (
+        <DataList
+          title="needs"
+          add="+ what has to be there"
+          fields={needs}
+          missing={missing}
+          onChange={(needs) => editDraft((blueprint) => setNeeds(blueprint, id, needs))}
+        />
+      )}
+      {others.length > 0 ? (
         <p className="px-1" style={{ color: "#52606d", fontSize: 12 }}>
-          has {state.fields.map(toLabel).join(", ")}
+          {needs.length > 0 ? "also has" : "has"} {others.map(toLabel).join(", ")}
         </p>
       ) : null}
       {program ? (
@@ -533,6 +583,7 @@ function Step({
           <Line key={transition.id} blueprint={blueprint} transition={transition} />
         ))}
       <footer className="flex flex-wrap">
+        <Small onClick={addBefore}>+ a step before</Small>
         <Small onClick={addLine}>+ something happens</Small>
         <Small onClick={addTimer}>+ some time passes</Small>
         {program || !isReached ? null : (

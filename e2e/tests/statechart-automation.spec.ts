@@ -222,6 +222,54 @@ test("data is described in a dialog and goes only where a line passes it", async
   await expect(known.getByText("articles")).toHaveCount(0);
 });
 
+test("a statechart is drawn backwards from what has to be there at the end", async ({ signIn }) => {
+  const page = await signIn("backwards-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Statechart backwards",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Offers" });
+  await page.goto(`/settings/automations/statecharts/${id}`);
+
+  const needs = page.getByRole("group", { name: "needs", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Add data" });
+  const need = async (button: string, name: string, kind: string) => {
+    await needs.getByRole("button", { name: button }).click();
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+    await dialog.getByRole("radio", { name: kind }).check();
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  };
+  await need("+ what has to be there", "Price", "number");
+  await need("+ data", "Offer", "file");
+  await expect(needs.getByRole("button", { name: "Change price: number, missing" })).toBeVisible();
+  const drawing = page.getByTestId("rf__wrapper");
+  await expect(drawing.getByText("still needs price, offer")).toBeVisible();
+
+  // One step back: something reads the offer, so it needs that, and gives back the price.
+  await page.getByRole("button", { name: "+ a step before" }).last().click();
+  await page.getByRole("textbox", { name: "Name of the step" }).nth(1).fill("Reading");
+  await page.getByRole("textbox", { name: "Name of the step" }).nth(1).press("Enter");
+  const missing = page.getByRole("group", { name: "Missing for Finished" });
+  await expect(missing.getByText("Finished still needs price, offer")).toBeVisible();
+  await missing.getByRole("button", { name: "+ needed in Reading too" }).click();
+  await expect(missing).toBeHidden();
+  await needs.first().getByRole("button", { name: "Remove price" }).click();
+  await missing.getByRole("button", { name: "+ comes with this" }).click();
+  await expect(missing).toBeHidden();
+  await page
+    .getByRole("group", { name: "Missing for Reading" })
+    .getByRole("button", { name: "+ comes with this" })
+    .click();
+  await expect(page.getByText(/still needs|missing/)).toHaveCount(0);
+  await expect(drawing.getByText("has price, offer")).toBeVisible();
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("All changes saved.")).toBeVisible();
+  await page.reload();
+  await expect(needs.last().getByRole("button", { name: "Change offer: file" })).toBeVisible();
+  await expect(page.getByText(/still needs|missing/)).toHaveCount(0);
+});
+
 test("a data type is defined once, and drawings that use it follow its changes", async ({
   signIn,
 }) => {

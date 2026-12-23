@@ -268,8 +268,8 @@ function ChartAutomationEditor({
     setWork("checking");
     try {
       // The compiler would answer a mistake in the drawing with errors all over the code.
-      const { findProblems } = await import("@t45/dynamic-renderer/model/findProblems");
-      const [problem] = findProblems(current.blueprint);
+      const { findGaps, findProblems } = await import("@t45/dynamic-renderer/model/findProblems");
+      const [problem] = [...findProblems(current.blueprint), ...findGaps(current.blueprint)];
       if (problem) {
         const text = t(
           "The drawing has a mistake, so the code can't be checked: {0}",

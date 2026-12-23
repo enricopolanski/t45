@@ -35,10 +35,11 @@ const rowWidth = ({ kind, text, note = "", depth }: Row) =>
   (kind === "program" ? 46 : 28);
 
 const ALSO_WIDTH = 230;
-/** What a card says under its title: the words people gave its state, what it keeps, then who else leads to it. */
+/** What a card says under its title: the words people gave its state, what it has and lacks, then who else leads to it. */
 export const getHeadLines = (card: Card, width: number) => [
   ...wrap(card.description?.split(/\s+/) ?? [], width - 28),
-  ...wrap(card.keeps ? `has ${card.keeps.join(", ")}`.split(" ") : [], width - 28),
+  ...wrap(card.has ? `has ${card.has.join(", ")}`.split(" ") : [], width - 28),
+  ...wrap(card.lacks ? `still needs ${card.lacks.join(", ")}`.split(" ") : [], width - 28),
   ...getAlsoLines(card, width),
 ];
 
@@ -111,7 +112,9 @@ export function sizeOf(card: Card) {
     ...card.rows.map(rowWidth),
     ...names,
     ...does,
-    card.alsoFrom.length > 1 || card.description !== undefined || card.keeps ? ALSO_WIDTH : 130,
+    card.alsoFrom.length > 1 || card.description !== undefined || card.has || card.lacks
+      ? ALSO_WIDTH
+      : 130,
   );
   const rows = card.rows.length - footOf(card);
   // The "do /" lines sit under the title, apart from it, as UML draws a state's compartment.

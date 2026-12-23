@@ -83,7 +83,13 @@ export function updateDataTypes<Part extends Drawn>(
   const { states, messages, programs } = part;
   const next = {
     ...part,
-    ...(states && { states: states.map((one) => ({ ...one, fields: updateFields(one.fields) })) }),
+    ...(states && {
+      states: states.map((one) => ({
+        ...one,
+        fields: updateFields(one.fields),
+        ...(one.needs && { needs: updateFields(one.needs) }),
+      })),
+    }),
     ...(messages && {
       messages: messages.map(({ name, payload }) => ({
         name,

@@ -8,7 +8,9 @@ import {
   getQuestion,
   getTag,
   isEnd,
+  type Field,
 } from "../model/blueprint.ts";
+import { findGaps } from "../model/findProblems.ts";
 import { toDataWords, toEventWords, toLabel, toList, toTitle, toWords } from "./words.ts";
 
 /** How the picture shows a decision, and a step back to an earlier state. */
@@ -62,8 +64,9 @@ export type Card = {
   readonly note?: string;
   /** What people say about the state. */
   readonly description?: string;
-  /** The names of the data the state keeps. */
-  readonly keeps?: readonly string[];
+  /** The names of the data the state has, and of what it needs and doesn't get yet. */
+  readonly has?: readonly string[];
+  readonly lacks?: readonly string[];
   /** The states that lead here without a wire. */
   readonly alsoFrom: readonly string[];
   readonly rows: readonly Row[];
@@ -520,6 +523,7 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
     return diamond;
   }
 
+  const gaps = findGaps(blueprint);
   const cards = blueprint.states.map((state): Card => {
     const own = blueprint.transitions.filter(({ from }) => from === state.id);
     const others = blueprint.transitions.flatMap(({ all = [] }) =>
@@ -530,6 +534,10 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       ? getChildren(blueprint, state.id).map(({ id }) => nameOf(id))
       : [];
     const programs = getProgramsOf(blueprint, state.id);
+    const isLacking = ({ name }: Field) =>
+      gaps.some((gap) => gap.state === state.id && gap.name === name);
+    const lacks = state.fields.filter(isLacking);
+    const has = state.fields.filter((field) => !isLacking(field));
     const isOf = (transition: BlueprintTransition, program: (typeof programs)[number]) =>
       transition.on.type === "stop"
         ? transition.on.program === program.name
@@ -545,7 +553,8 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       isStart: starts.has(state.id),
       isEnd: isEnd(blueprint, state.id),
       ...(state.description !== undefined && { description: state.description }),
-      ...(state.fields.length > 0 && { keeps: state.fields.map(toLabel) }),
+      ...(has.length > 0 && { has: has.map(toLabel) }),
+      ...(lacks.length > 0 && { lacks: lacks.map(toLabel) }),
       ...(!isBare && awaited.length > 0 && { note: `waits for ${toList(awaited)}` }),
       ...(!isBare && regions.length > 0 && { note: `${toList(regions)} at the same time` }),
       ...(isBare && programs.length > 0 && { does: programs.map(({ name }) => toTitle(name)) }),

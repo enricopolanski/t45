@@ -410,11 +410,17 @@ const Mistake = ({ text }: { readonly text: string }) => (
 /** Data as a short list. What each one is, and what it is made of, is said in a dialog. */
 export function DataList({
   title,
+  add = "+ data",
   fields,
+  missing = [],
   onChange,
 }: {
   readonly title: string;
+  /** What adds the first one. */
+  readonly add?: string;
   readonly fields: readonly Field[];
+  /** The names of those that still have to come from somewhere. */
+  readonly missing?: readonly string[];
   readonly onChange: (fields: readonly Field[]) => void;
 }) {
   const { collections } = useContext(DataChoicesContext);
@@ -435,11 +441,14 @@ export function DataList({
         >
           <button
             type="button"
-            aria-label={`Change ${toLabel(field)}: ${describeType(field.type, collections)}`}
+            aria-label={`Change ${toLabel(field)}: ${describeType(field.type, collections)}${missing.includes(field.name) ? ", missing" : ""}`}
             className="px-1.5"
             onClick={() => setAsked(index)}
           >
             {toLabel(field)}
+            {missing.includes(field.name) ? (
+              <span style={{ color: "#9a5b00" }}> – missing</span>
+            ) : null}
           </button>
           <Small
             label={`Remove ${toLabel(field)}`}
@@ -449,7 +458,7 @@ export function DataList({
           </Small>
         </span>
       ))}
-      <Small onClick={() => setAsked(fields.length)}>+ data</Small>
+      <Small onClick={() => setAsked(fields.length)}>{fields.length === 0 ? add : "+ data"}</Small>
       {asked === undefined ? null : (
         <DataDialog
           field={fields[asked]}
@@ -467,11 +476,14 @@ export function DataPicker({
   title,
   offered,
   picked,
+  needed = [],
   onChange,
 }: {
   readonly title: string;
   readonly offered: readonly Field[];
   readonly picked: readonly string[];
+  /** The names of those that have to be picked. */
+  readonly needed?: readonly string[];
   readonly onChange: (picked: readonly string[]) => void;
 }) {
   if (offered.length === 0) return null;
@@ -497,6 +509,9 @@ export function DataPicker({
             }
           />
           {toLabel(field)}
+          {needed.includes(field.name) && !picked.includes(field.name) ? (
+            <span style={{ color: "#9a5b00" }}>(needed)</span>
+          ) : null}
         </label>
       ))}
     </div>

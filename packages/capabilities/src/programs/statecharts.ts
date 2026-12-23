@@ -2,7 +2,7 @@ import type { AutomationSummary } from "@t45/contracts/resources/Automations";
 import type { ChartAutomation } from "@t45/contracts/models/ChartAutomation";
 import type { DataType } from "@t45/contracts/models/DataType";
 import { readDataTypes, updateDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
-import { findProblems } from "@t45/dynamic-renderer/model/findProblems";
+import { findGaps, findProblems } from "@t45/dynamic-renderer/model/findProblems";
 import { BlueprintPatch, patchBlueprint } from "@t45/dynamic-renderer/model/patchBlueprint";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -38,6 +38,7 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
       title,
       drawing: blueprint,
       problems: findProblems(blueprint).map(({ message }) => message),
+      missing: findGaps(blueprint).map(({ message }) => message),
       codeFiles: Object.keys(files),
     });
 
@@ -47,7 +48,7 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
       {
         name: "get_drawing",
         description:
-          "Read the statechart this conversation is held on, as it is now: its drawing, what is wrong with it, and the paths of the code files that programmers wrote for it.",
+          "Read the statechart this conversation is held on, as it is now: its drawing, what is wrong with it, what its steps need and nothing passes yet, and the paths of the code files that programmers wrote for it.",
         inputSchema: noInput,
         annotations: { readOnlyHint: true },
         call: async () => show(await read(openId)),

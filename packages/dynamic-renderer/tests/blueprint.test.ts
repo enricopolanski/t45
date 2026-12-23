@@ -15,25 +15,28 @@ import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 
 import { publication } from "../src/examples/publication.ts";
-import { type Blueprint, findState } from "../src/model/blueprint.ts";
+import { type Blueprint, findState, getFields } from "../src/model/blueprint.ts";
 import { compileBlueprint } from "../src/model/compileBlueprint.ts";
 import {
   addProgram,
   addState,
+  addStateBefore,
   connect,
   describeState,
   findTrigger,
   makeBlueprint,
   makeBranch,
   removeState,
+  setNeeds,
   setPassed,
   setProgramOf,
+  supplyData,
   updateMessage,
   updateProgram,
   updateState,
   updateTransition,
 } from "../src/model/editBlueprint.ts";
-import { findProblems } from "../src/model/findProblems.ts";
+import { findGaps, findProblems } from "../src/model/findProblems.ts";
 import { readBlueprint } from "../src/model/readBlueprint.ts";
 import { writeChart, writeSource, writeStarterFiles } from "../src/model/writeSource.ts";
 
@@ -509,8 +512,8 @@ function pass(blueprint: Blueprint, from: string, to: string, names: readonly st
   const transition = blueprint.transitions.find(
     (one) => one.from === from && one.branches.some((branch) => branch.to === to),
   )!;
-  const branch = transition.branches.find((branch) => branch.to === to)!;
-  return setPassed(blueprint, transition.id, branch, names);
+  const index = transition.branches.findIndex((branch) => branch.to === to);
+  return setPassed(blueprint, transition.id, index, names);
 }
 const fieldNames = (blueprint: Blueprint, id: string) =>
   findState(blueprint, id).fields.map(({ name }) => name);
@@ -581,6 +584,59 @@ it("every way into a state has to pass the data that it has", () => {
   const { next } = reduce(definition.initial.make({}), "SOMETHING_HAPPENS", { amount: 3 })!;
   const { next: after } = reduce(next as never, "SOMETHING_HAPPENS2", undefined)!;
   assert.deepInclude(after as object, { amount: 3 });
+});
+
+it("a process is drawn backwards from what its end needs", () => {
+  const draft = makeBlueprint("Job");
+  const [first, done] = draft.states.map(({ id }) => id) as [string, string];
+  const [amount] = invoiceFields;
+  const lacking = (blueprint: Blueprint) => findGaps(blueprint).map(({ state }) => state);
+  const needing = setNeeds(draft, done, [amount, supplier]);
+  assert.deepEqual(findProblems(needing), []);
+  assert.deepEqual(lacking(needing), [done, done]);
+
+  // The way that led to the end now leads to what comes before it.
+  const { id: middle, blueprint: stepped } = addStateBefore(needing, done);
+  assert.deepEqual(
+    stepped.transitions.map(({ from, branches }) => [from, branches[0]?.to]),
+    [
+      [first, middle],
+      [middle, done],
+    ],
+  );
+  const lineOf = (from: string) => stepped.transitions.find((one) => one.from === from)!.id;
+  const ending = supplyData(
+    supplyData(stepped, lineOf(middle), 0, [amount], "message"),
+    lineOf(middle),
+    0,
+    [supplier],
+    "state",
+  );
+  assert.deepEqual(findState(ending, middle).needs, [supplier]);
+  assert.deepEqual(lacking(ending), [middle]);
+  const whole = supplyData(ending, lineOf(first), 0, [supplier], "message");
+  assert.deepEqual(findGaps(whole), []);
+  assert.deepEqual(findProblems(whole), []);
+
+  // Called something else at the end, it is called that all the way back.
+  const vendor = { ...supplier, name: "vendor" };
+  const renamed = setNeeds(whole, done, [amount, vendor]);
+  assert.deepEqual(findGaps(renamed), []);
+  assert.deepEqual(findState(renamed, middle).fields, [vendor]);
+  assert.isTrue(
+    renamed.messages.some(({ payload }) =>
+      getFields(payload).some(({ name }) => name === "vendor"),
+    ),
+  );
+  // No longer needed, it is only what is passed.
+  assert.deepEqual(fieldNames(setNeeds(renamed, done, []), done), ["amount", "vendor"]);
+});
+
+it("a step before one that works by itself leaves that work in place", () => {
+  const { blueprint, working } = makeWorkingDraft();
+  const { blueprint: stepped } = addStateBefore(blueprint, working);
+  assert.deepEqual(findProblems(stepped), []);
+  assert.equal(stepped.transitions.filter(({ from }) => from === working).length, 2);
 });
 
 it("a record that may be new survives becoming a chart, and its code typechecks", () => {
