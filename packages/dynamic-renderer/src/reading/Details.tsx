@@ -85,6 +85,11 @@ export function Details({
       </div>
       {views}
       <div className="min-h-0 overflow-y-auto border-t" style={{ borderColor: "#dde3ea" }}>
+        {details.length === 0 ? (
+          <p className="py-1.5" style={grey}>
+            Not described yet.
+          </p>
+        ) : null}
         <DetailRows details={details} isShort={isShort} />
       </div>
     </section>

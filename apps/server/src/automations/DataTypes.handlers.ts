@@ -1,7 +1,9 @@
 import { Authorization } from "@t45/contracts/auth/Authorization";
 import { LosesValues } from "@t45/contracts/models/DataType";
 import { DataTypes } from "@t45/contracts/resources/DataTypes";
+import { NotFound } from "@t45/contracts/resources/errors";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { CollectionRepository } from "../collections/CollectionRepository.ts";
@@ -26,6 +28,11 @@ export const layer = DataTypes.middleware(Authorization).toLayer(
           if (losses.length > 0 && acceptsLoss !== true) return yield* new LosesValues({ losses });
         }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: Effect.die })),
       "dataTypes.remove": ({ name }) => dataTypes.remove(name),
+      "dataTypes.getCollection": ({ id }) =>
+        collections.get(id).pipe(
+          Effect.filterOrFail(Predicate.isNotNull, () => new NotFound()),
+          Effect.map(({ title, fields }) => ({ title, fields })),
+        ),
       // A subcollection's records are details of its parent's, under the same keys.
       "dataTypes.listCollections": () =>
         collections.list.pipe(

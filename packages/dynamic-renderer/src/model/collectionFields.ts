@@ -1,6 +1,6 @@
 import type { Fields } from "@t45/contracts/models/Field";
 
-import { toLabel } from "../reading/words.ts";
+import { nameField, toLabel } from "../reading/words.ts";
 import type { Field, FieldType } from "./blueprint.ts";
 
 /** A collection's field as it is stored. */
@@ -119,11 +119,7 @@ export function readFieldType(field: CollectionField): FieldType {
     case "records":
       return { type: "list", of: { type: "link", collectionId: field.collectionId } };
     case "group": {
-      const fields = field.fields.map((inside) => ({
-        name: inside.id,
-        label: inside.label,
-        type: readFieldType(inside),
-      }));
+      const fields = readCollectionFields(field.fields);
       return field.repeatable
         ? { type: "list", of: { type: "group", fields } }
         : { type: "group", fields };
@@ -131,4 +127,14 @@ export function readFieldType(field: CollectionField): FieldType {
     default:
       return simpleTypes[field.type];
   }
+}
+
+/** The fields of any collection as data, by names that code can have. */
+export function readCollectionFields(fields: readonly CollectionField[]): readonly Field[] {
+  const read: Field[] = [];
+  for (const field of fields) {
+    const taken = read.map(({ name }) => name);
+    read.push({ ...nameField(field.label, taken), type: readFieldType(field) });
+  }
+  return read;
 }

@@ -197,6 +197,8 @@ function ChartAutomationEditor({
     }
   }
 
+  // Whoever saved it, such as the assistant, may have changed a data type along with it.
+  useEffect(() => appAtomRegistry.refresh(dataTypeList), [latest.revision]);
   // The drawing takes each data type as it is now. That is a change like any other, to save or undo.
   const dataTypes = useDataTypes();
   const collections = useLinkableCollections();
@@ -273,13 +275,14 @@ function ChartAutomationEditor({
     setWork("checking");
     try {
       // The compiler would answer a mistake in the drawing with errors all over the code.
-      const { findGaps, findProblems } = await import("@t45/dynamic-renderer/model/findProblems");
-      const [problem] = [...findProblems(current.blueprint), ...findGaps(current.blueprint)];
+      const { findOpenPoints, findProblems } =
+        await import("@t45/dynamic-renderer/model/findProblems");
+      const [problem] = [
+        ...findProblems(current.blueprint).map(({ message }) => message),
+        ...findOpenPoints(current.blueprint),
+      ];
       if (problem) {
-        const text = t(
-          "The drawing has a mistake, so the code can't be checked: {0}",
-          problem.message,
-        );
+        const text = t("The drawing has a mistake, so the code can't be checked: {0}", problem);
         return setFailure({ text, isStale: false });
       }
       const { id, revision } = current;

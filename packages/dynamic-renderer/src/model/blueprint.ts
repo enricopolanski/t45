@@ -131,6 +131,9 @@ export function getOptions(type: FieldType): readonly string[] | undefined {
   if (typeof type === "string" || type.type === "group" || type.type === "link") return undefined;
   return type.type === "choice" ? type.options : getOptions(type.of);
 }
+/** Whether it is only named so far, such as an article, and nobody has said yet what it is made of. */
+export const isUndescribed = (type: FieldType) => getGroup(type)?.fields.length === 0;
+
 /** A type with what there is to choose from: "choice: new, paid". */
 export function describeWhole(type: FieldType, collections: readonly Linkable[]) {
   const options = getOptions(type);

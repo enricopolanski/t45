@@ -7,6 +7,7 @@ import {
   type FieldType,
   getOptions,
   isSameType,
+  isUndescribed,
 } from "../model/blueprint.ts";
 import { findFieldProblems, isTaken } from "../model/findFieldProblems.ts";
 import { DataChoicesContext, DataEditor, readOptions } from "./DataEditor.tsx";
@@ -148,7 +149,8 @@ function DataDialog({
   const keyName = keys.some(({ name }) => name === key) ? key : keys[0]?.name;
   const isSame = (one: string, other: string) => one.toLowerCase() === other.toLowerCase();
   const findMistake = () => {
-    if (kindName === "" || fields.length === 0) return "";
+    // A name is enough to go on with: what it is made of can be said later.
+    if (kindName === "" || (hasCollection && fields.length === 0)) return "";
     if (!isClassName(kindName)) return "Use letters and numbers, starting with a letter.";
     if (dataTypes.some(({ name }) => isSame(name, kindName)))
       return "There is already a data type with this name.";
@@ -455,31 +457,35 @@ export function DataList({
       style={{ minHeight: 24, fontSize: 12 }}
     >
       {fields.length === 0 ? null : <span style={{ color: "#7b8794" }}>{title}</span>}
-      {fields.map((field, index) => (
-        <span
-          key={field.name}
-          className="inline-flex items-center rounded border"
-          style={{ borderColor: "#dde3ea", background: "#f7f9fb" }}
-        >
-          <button
-            type="button"
-            aria-label={`Change ${toLabel(field)}: ${describeType(field.type, collections)}${missing.includes(field.name) ? ", missing" : ""}`}
-            className="px-1.5"
-            onClick={() => setAsked(index)}
+      {fields.map((field, index) => {
+        const open = [
+          ...(missing.includes(field.name) ? ["missing"] : []),
+          ...(isUndescribed(field.type) ? ["not described yet"] : []),
+        ].join(", ");
+        return (
+          <span
+            key={field.name}
+            className="inline-flex items-center rounded border"
+            style={{ borderColor: "#dde3ea", background: "#f7f9fb" }}
           >
-            {toLabel(field)}
-            {missing.includes(field.name) ? (
-              <span style={{ color: "#9a5b00" }}> – missing</span>
-            ) : null}
-          </button>
-          <Small
-            label={`Remove ${toLabel(field)}`}
-            onClick={() => onChange(fields.toSpliced(index, 1))}
-          >
-            ×
-          </Small>
-        </span>
-      ))}
+            <button
+              type="button"
+              aria-label={`Change ${toLabel(field)}: ${describeType(field.type, collections)}${open && `, ${open}`}`}
+              className="px-1.5"
+              onClick={() => setAsked(index)}
+            >
+              {toLabel(field)}
+              {open ? <span style={{ color: "#9a5b00" }}> – {open}</span> : null}
+            </button>
+            <Small
+              label={`Remove ${toLabel(field)}`}
+              onClick={() => onChange(fields.toSpliced(index, 1))}
+            >
+              ×
+            </Small>
+          </span>
+        );
+      })}
       <Small onClick={() => setAsked(fields.length)}>{fields.length === 0 ? add : "+ data"}</Small>
       {asked === undefined ? null : (
         <DataDialog

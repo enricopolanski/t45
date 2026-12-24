@@ -1,4 +1,5 @@
 import { expect, test } from "../fixtures.ts";
+import { withMcp } from "../mcp.ts";
 import { rpc } from "../rpc.ts";
 
 test("a statechart automation's code passes only once it implements what is drawn", async ({
@@ -216,6 +217,11 @@ test("data is described in a dialog and goes only where a line passes it", async
   await name.fill("Sender");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
 
+  // A name alone is enough to go on with.
+  await describe("Discount", []);
+  await dialog.getByRole("button", { name: "Create and add" }).click();
+  await brought.getByRole("button", { name: "Remove discount" }).click();
+
   // Nothing is passed on unless someone says so.
   const passed = page.getByRole("group", { name: "passes on" });
   await expect(passed.getByRole("checkbox", { checked: true })).toHaveCount(0);
@@ -296,6 +302,118 @@ test("a statechart is drawn backwards from what has to be there at the end", asy
   await page.reload();
   await expect(needs.last().getByRole("button", { name: "Change offer: file" })).toBeVisible();
   await expect(page.getByText(/still needs|missing/)).toHaveCount(0);
+});
+
+test("the assistant names data first and describes it later", async ({ signIn }, testInfo) => {
+  const page = await signIn("describing-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Statechart describing",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const { id: collectionId } = await rpc<{ id: string }>(page, "collections.create", {
+    title: "Supplier articles",
+    fields: [
+      { id: "article_key", label: "Item code", description: "As in the offer.", type: "text" },
+      { id: "field-1", label: "Supplier quote", type: "number", unit: "€" },
+      {
+        id: "field-2",
+        label: "Sales units",
+        type: "group",
+        repeatable: true,
+        fields: [{ id: "field-3", label: "Größe", type: "text" }],
+      },
+    ],
+    primaryKeyFieldId: "article_key",
+    memberUserIds: [],
+  });
+  await page.goto("/collections/access-tokens");
+  await page.getByRole("button", { name: "Create access token" }).click();
+  const token = await page.locator("code").innerText();
+  const { id } = await rpc<{ id: string }>(page, "chartAutomations.create", { title: "Offers" });
+  await page.goto(`/settings/automations/statecharts/${id}`);
+  const needs = page.getByRole("group", { name: "needs", exact: true });
+  const drawing = page.getByTestId("rf__wrapper");
+
+  // The same tools as in the assistant's sandbox, for an admin instead of its chat.
+  const env = {
+    T45_SERVER_URL: new URL(page.url()).origin,
+    T45_TOOL_TOKEN: token,
+    T45_TOOL_INSTANCE: testInfo.attachments
+      .find(({ name }) => name === "x-instance-id")!
+      .body!.toString(),
+    T45_CHART_AUTOMATION_ID: id,
+  };
+  await withMcp("../packages/capabilities/dist/runtime/statechart-tools.mjs", env, async (call) => {
+    const read = async <T>(tool: string, args?: object) => {
+      const { content, isError } = await call(tool, args);
+      expect(isError, content[0].text).toBeFalsy();
+      return JSON.parse(content[0].text) as T;
+    };
+    type Drawn = {
+      missing: string[];
+      drawing: { states: { id: string; name: string }[] };
+    };
+    const { drawing: before } = await read<Drawn>("get_drawing");
+    const finished = before.states.find(({ name }) => name === "Finished")!;
+
+    await read("define_data_type", { name: "Article", fields: [] });
+    const type = { type: "list", of: { type: "group", dataType: "Article", fields: [] } };
+    const named = await read<Drawn>("edit_drawing", {
+      states: [{ ...finished, needs: [{ name: "articles", type }] }],
+    });
+    expect(named.missing).toContain("Nobody has said yet what Article is made of.");
+    await expect(
+      needs.getByRole("button", {
+        name: "Change articles: list of Article, missing, not described yet",
+      }),
+    ).toBeVisible();
+    await expect(drawing.getByText("still needs articles (not")).toBeVisible();
+
+    const similar = await read<{ fields: object[]; descriptions: object }>("get_collection", {
+      id: collectionId,
+    });
+    const size = { name: "groesse", label: "Größe", type: "string" };
+    expect(similar).toMatchObject({
+      fields: [
+        { name: "itemCode", type: "string" },
+        { name: "supplierQuote", type: "number" },
+        { name: "salesUnits", type: { type: "list", of: { type: "group", fields: [size] } } },
+      ],
+      descriptions: { "Item code": "As in the offer." },
+    });
+    const describe = (fields: readonly object[], more = {}) =>
+      call("define_data_type", { name: "Article", fields, ...more });
+    expect((await describe(similar.fields.slice(0, 2))).isError).toBeFalsy();
+    const described = needs.getByRole("button", {
+      name: "Change articles: list of Article, missing",
+      exact: true,
+    });
+    await described.click();
+    const change = page.getByRole("dialog", { name: "Change data" });
+    await expect(change.getByRole("term")).toHaveText(["item code", "supplier quote"]);
+    await change.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByText("All changes saved.")).toBeVisible();
+    expect((await read<Drawn>("get_drawing")).missing).toHaveLength(1);
+
+    // What records would lose has to be agreed to.
+    const { id: articles } = await rpc<{ id: string }>(page, "collections.create", {
+      title: "Articles",
+      dataType: "Article",
+      fields: [],
+      primaryKeyFieldId: "data-itemCode",
+      memberUserIds: [],
+    });
+    await rpc(page, "collections.saveRecord", {
+      collectionId: articles,
+      values: { "data-itemCode": "A-1", "data-supplierQuote": 2 },
+    });
+    const refused = await describe(similar.fields.slice(0, 1));
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("Supplier quote in 1 of Articles");
+    expect((await describe(similar.fields.slice(0, 1), { acceptsLoss: true })).isError).toBeFalsy();
+    await described.click();
+    await expect(change.getByRole("term")).toHaveText(["item code"]);
+  });
 });
 
 test("a data type is defined once, and drawings that use it follow its changes", async ({

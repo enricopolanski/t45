@@ -82,7 +82,7 @@ const FieldType = Schema.Union([
     dataType: Schema.optionalKey(ClassName),
   }),
 ]).annotate({ identifier: "FieldType" });
-const Field = Schema.Struct({
+export const Field = Schema.Struct({
   name: Identifier,
   type: FieldType,
   label: Schema.optionalKey(Schema.String),

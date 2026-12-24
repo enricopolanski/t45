@@ -56,15 +56,18 @@ const BENCHMARKING_OPERATIONS = new Set([
 
 /**
  * What an agent with the statechart drawing capability reaches besides workflows, whatever its own
- * role: it reads agents, automations, statecharts and data types, and saves only the statechart that its
- * conversation is held on. As with benchmarks, an active admin has to be the one chatting with it.
+ * role: it reads agents, automations and statecharts, saves only the statechart that its conversation
+ * is held on, and defines the data types that statecharts share. As with benchmarks, an active admin has to be the one chatting with it.
  */
 const STATECHART_OPERATIONS = new Set([
   "chartAutomations.list",
   "chartAutomations.get",
   "chartAutomations.save",
   "dataTypes.list",
+  "dataTypes.create",
+  "dataTypes.update",
   "dataTypes.listCollections",
+  "dataTypes.getCollection",
   "agents.list",
   "agents.get",
   "automations.list",

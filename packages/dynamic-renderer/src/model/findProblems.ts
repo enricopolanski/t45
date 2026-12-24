@@ -50,6 +50,14 @@ export const findGaps = (blueprint: Blueprint): readonly Gap[] =>
     });
   });
 
+/** What is still open, in words: what steps don't get yet, and data that nobody has described. */
+export const findOpenPoints = (blueprint: Blueprint): readonly string[] => [
+  ...findGaps(blueprint).map(({ message }) => message),
+  ...[...getDataTypes(blueprint)].flatMap(([name, fields]) =>
+    fields.length === 0 ? [`Nobody has said yet what ${name} is made of.`] : [],
+  ),
+];
+
 /** What keeps a blueprint from becoming code. Rules the engine checks stay with the engine. */
 export function findProblems(blueprint: Blueprint): readonly Problem[] {
   const { states, programs, messages, transitions } = blueprint;

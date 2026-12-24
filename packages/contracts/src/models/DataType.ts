@@ -73,9 +73,10 @@ export class LosesValues extends Schema.TaggedError<LosesValues>()("DataTypeLose
   ),
 }) {
   override get message(): string {
-    return this.losses
-      .map(({ collection, label, recordCount }) => `${collection}: ${label} in ${recordCount}.`)
-      .join(" ");
+    const losses = this.losses.map(
+      ({ collection, label, recordCount }) => `${label} in ${recordCount} of ${collection}`,
+    );
+    return `Records would lose values: ${losses.join(", ")}.`;
   }
 }
 export type Loss = LosesValues["losses"][number];

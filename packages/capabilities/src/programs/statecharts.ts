@@ -1,8 +1,15 @@
 import type { AutomationSummary } from "@t45/contracts/resources/Automations";
+import { ClassName, Field } from "@t45/contracts/models/Blueprint";
 import type { ChartAutomation } from "@t45/contracts/models/ChartAutomation";
 import type { DataType } from "@t45/contracts/models/DataType";
-import { readDataTypes, updateDataTypes } from "@t45/dynamic-renderer/model/dataTypes";
-import { findGaps, findProblems } from "@t45/dynamic-renderer/model/findProblems";
+import type { CollectionField } from "@t45/dynamic-renderer/model/collectionFields";
+import { readCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
+import {
+  readDataTypes,
+  updateDataTypes,
+  writeDataType,
+} from "@t45/dynamic-renderer/model/dataTypes";
+import { findOpenPoints, findProblems } from "@t45/dynamic-renderer/model/findProblems";
 import { BlueprintPatch, patchBlueprint } from "@t45/dynamic-renderer/model/patchBlueprint";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -22,6 +29,22 @@ const EditInput = Schema.Struct({
 });
 const decodeEdit = Schema.decodeUnknownResult(EditInput, { onExcessProperty: "error" });
 
+const DataTypeInput = Schema.Struct({
+  name: ClassName.annotate({ description: "In PascalCase and for one of them, such as Article." }),
+  description: Schema.optionalKey(Schema.String).annotate({
+    description: "What it is, in a sentence. Without it, the one it has stays.",
+  }),
+  fields: Schema.Array(Field).annotate({
+    description:
+      "All of its fields: one that is left out or called something else is gone. Empty as long as nobody has said what it is made of.",
+  }),
+  acceptsLoss: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Only true once the member agreed to lose the values that a refusal without it named.",
+  }),
+});
+const decodeDataType = Schema.decodeUnknownResult(DataTypeInput, { onExcessProperty: "error" });
+
 export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
   const { callOperation, readOperation, rpcTool } = makeOperations(environment);
   const openId = environment.variables.T45_CHART_AUTOMATION_ID!;
@@ -32,15 +55,17 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
     // The operation answers its success already decoded.
     return result.success as ChartAutomation;
   };
-  const show = ({ id, title, blueprint, files }: ChartAutomation) =>
-    JSON.stringify({
+  const show = async ({ id, title, blueprint, files }: ChartAutomation) => {
+    const drawing = updateDataTypes(blueprint, await listDataTypes());
+    return JSON.stringify({
       id,
       title,
-      drawing: blueprint,
-      problems: findProblems(blueprint).map(({ message }) => message),
-      missing: findGaps(blueprint).map(({ message }) => message),
+      drawing,
+      problems: findProblems(drawing).map(({ message }) => message),
+      missing: findOpenPoints(drawing),
       codeFiles: Object.keys(files),
     });
+  };
 
   return {
     name: "statechart-tools",
@@ -48,7 +73,7 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
       {
         name: "get_drawing",
         description:
-          "Read the statechart this conversation is held on, as it is now: its drawing, what is wrong with it, what its steps need and nothing passes yet, and the paths of the code files that programmers wrote for it.",
+          "Read the statechart this conversation is held on, as it is now: its drawing, what is wrong with it, what is missing: what its steps need and nothing passes yet, and data that nobody has described, and the paths of the code files that programmers wrote for it.",
         inputSchema: noInput,
         annotations: { readOnlyHint: true },
         call: async () => show(await read(openId)),
@@ -86,16 +111,83 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
       {
         name: "list_data_types",
         description:
-          "List the data types that admins defined, by name, with their fields. Drawings use them by name.",
+          "List the data types by name, with their fields. All drawings share them, and use them by name.",
         inputSchema: noInput,
         annotations: { readOnlyHint: true },
         call: async () => JSON.stringify(await listDataTypes()),
+      },
+      {
+        name: "define_data_type",
+        description:
+          "Define a data type, or change the one with this name. Every drawing, collection and record that uses it follows, and so does the drawing this conversation is held on, at once. When records would lose values, nothing changes and the answer says which.",
+        inputSchema: makeInputSchema(DataTypeInput),
+        call: async (args) => {
+          const input = decodeDataType(args);
+          if (Result.isFailure(input))
+            return refuse(`Nothing was saved. The arguments don't fit: ${input.failure.message}`);
+          const { name, fields, description, acceptsLoss } = input.success;
+          const before = (await listDataTypes()).find((one) => one.name === name);
+          const dataType = writeDataType({
+            name,
+            description: description ?? before?.description ?? "",
+            fields,
+          });
+          const saved = await (before === undefined
+            ? callOperation("dataTypes.create", dataType)
+            : callOperation("dataTypes.update", {
+                ...dataType,
+                ...(acceptsLoss && { acceptsLoss }),
+              }));
+          if (Result.isFailure(saved)) return refuse(`Nothing was saved: ${saved.failure}`);
+
+          const [current, dataTypes] = await Promise.all([read(openId), listDataTypes()]);
+          const blueprint = updateDataTypes(current.blueprint, dataTypes);
+          if (blueprint !== current.blueprint) {
+            const { id, revision, title, files } = current;
+            const followed = await callOperation("chartAutomations.save", {
+              id,
+              revision,
+              title,
+              blueprint,
+              files,
+            });
+            // The data type is saved, and the drawing takes it with the next change to either.
+            if (Result.isFailure(followed))
+              return `${name} is saved, but the drawing doesn't show it yet: ${followed.failure}`;
+          }
+          return JSON.stringify(dataTypes.find((one) => one.name === name));
+        },
       },
       rpcTool(
         "list_collections",
         "dataTypes.listCollections",
         "List the collections by id and title. Data can link their records.",
       ),
+      {
+        name: "get_collection",
+        description:
+          "Read what a collection's records are made of, as fields that a data type can take over, and what its fields are for.",
+        inputSchema: {
+          type: "object",
+          properties: { id: { type: "string", description: "From list_collections." } },
+          required: ["id"],
+        },
+        annotations: { readOnlyHint: true },
+        call: async ({ id }) => {
+          const { title, fields } = (await readOperation("dataTypes.getCollection", { id })) as {
+            readonly title: string;
+            readonly fields: readonly CollectionField[];
+          };
+          const descriptions = fields.flatMap(({ label, description }) =>
+            description ? [[label, description]] : [],
+          );
+          return JSON.stringify({
+            title,
+            fields: readCollectionFields(fields),
+            descriptions: Object.fromEntries(descriptions),
+          });
+        },
+      },
       rpcTool(
         "list_statecharts",
         "chartAutomations.list",

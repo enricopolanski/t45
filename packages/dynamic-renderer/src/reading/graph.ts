@@ -9,6 +9,7 @@ import {
   getTag,
   isEnd,
   type Field,
+  isUndescribed,
 } from "../model/blueprint.ts";
 import { findGaps } from "../model/findProblems.ts";
 import { toDataWords, toEventWords, toLabel, toList, toTitle, toWords } from "./words.ts";
@@ -524,6 +525,8 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
   }
 
   const gaps = findGaps(blueprint);
+  const toOpenLabel = (field: Field) =>
+    `${toLabel(field)}${isUndescribed(field.type) ? " (not described yet)" : ""}`;
   const cards = blueprint.states.map((state): Card => {
     const own = blueprint.transitions.filter(({ from }) => from === state.id);
     const others = blueprint.transitions.flatMap(({ all = [] }) =>
@@ -553,8 +556,8 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       isStart: starts.has(state.id),
       isEnd: isEnd(blueprint, state.id),
       ...(state.description !== undefined && { description: state.description }),
-      ...(has.length > 0 && { has: has.map(toLabel) }),
-      ...(lacks.length > 0 && { lacks: lacks.map(toLabel) }),
+      ...(has.length > 0 && { has: has.map(toOpenLabel) }),
+      ...(lacks.length > 0 && { lacks: lacks.map(toOpenLabel) }),
       ...(!isBare && awaited.length > 0 && { note: `waits for ${toList(awaited)}` }),
       ...(!isBare && regions.length > 0 && { note: `${toList(regions)} at the same time` }),
       ...(isBare && programs.length > 0 && { does: programs.map(({ name }) => toTitle(name)) }),

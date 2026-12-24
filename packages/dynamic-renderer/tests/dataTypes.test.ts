@@ -15,7 +15,7 @@ import {
 } from "../src/model/dataTypes.ts";
 import { makeBlueprint, updateMessage, updateState } from "../src/model/editBlueprint.ts";
 import { findFieldProblems } from "../src/model/findFieldProblems.ts";
-import { findProblems } from "../src/model/findProblems.ts";
+import { findOpenPoints, findProblems } from "../src/model/findProblems.ts";
 import { writeChart } from "../src/model/writeSource.ts";
 
 const use = (dataType: string, fields: readonly Field[]): FieldType => ({
@@ -53,6 +53,19 @@ const store = (types: readonly NamedType[]) =>
 
 it("a data type is the same after it was stored as a schema", () => {
   assert.deepEqual(readDataTypes(store([address, supplier])), [address, supplier]);
+});
+
+it("data can be named before anyone says what it is made of", () => {
+  const article = { name: "Article", description: "", fields: [] };
+  assert.deepEqual(readDataTypes(store([article])), [article]);
+
+  const draft = makeBlueprint("Job");
+  const named = updateMessage(draft, draft.messages[0]!.name, {
+    payload: [{ name: "articles", type: { type: "list", of: use("Article", []) } }],
+  });
+  assert.deepEqual(findProblems(named), []);
+  assert.lengthOf(findOpenPoints(named), 1);
+  assert.deepEqual(findOpenPoints(updateDataTypes(named, [{ ...article, fields: [city] }])), []);
 });
 
 it("a data type follows the ones it is made of", () => {
