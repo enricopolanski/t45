@@ -10,6 +10,7 @@ import {
   isEnd,
   type Field,
   isUndescribed,
+  type ProgramImplementation,
 } from "../model/blueprint.ts";
 import { findGaps } from "../model/findProblems.ts";
 import { toDataWords, toEventWords, toLabel, toList, toTitle, toWords } from "./words.ts";
@@ -27,6 +28,10 @@ export type Style = {
   /** Draw one wire to each state and leave the others to the names, so the drawing is a tree. */
   readonly isTree?: boolean;
 };
+/** One line into each step, where a reader first meets it. Every other way there is named. */
+export const drawing = { loops: "wire", names: true, isTree: true } as const;
+/** The same with a diamond where a decision parts. */
+export const diamonds = { ...drawing, decisions: "diamond", messages: "arrows" } as const;
 
 export type Row = {
   readonly id: string;
@@ -65,14 +70,18 @@ export type Card = {
   readonly note?: string;
   /** What people say about the state. */
   readonly description?: string;
-  /** The names of the data the state has, and of what it needs and doesn't get yet. */
-  readonly has?: readonly string[];
+  /** The names of the data the state needs and doesn't get yet. */
   readonly lacks?: readonly string[];
   /** The states that lead here without a wire. */
   readonly alsoFrom: readonly string[];
   readonly rows: readonly Row[];
-  /** The work that runs by itself while the process is in the step, by name: UML's "do /". */
-  readonly does?: readonly string[];
+  /** The work that runs by itself while the process is in the step, by name and who does it: UML's "do /". */
+  readonly does?: readonly {
+    readonly title: string;
+    readonly by: ProgramImplementation["type"] | undefined;
+  }[];
+  /** Nobody has said yet what happens when that work fails: the process just stays. */
+  readonly isFailureOpen?: boolean;
   /** Where a name leads. */
   readonly to?: string;
   readonly isBack?: boolean;
@@ -227,6 +236,10 @@ function makeIsBack(blueprint: Blueprint) {
 
 type Arrow = Branch & { readonly index: number };
 
+/** Whether work ends and the process just stays where it is, which an arrow would say nothing about. */
+const isIdle = ({ from, on, branches }: BlueprintTransition) =>
+  on.type === "stop" && branches.every(({ to, starts }) => to === from && starts === undefined);
+
 export function makePicture(blueprint: Blueprint, style: Style): Picture {
   const order = orderStates(blueprint);
   const isBackFrom = makeIsBack(blueprint);
@@ -356,6 +369,7 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
     };
     const arrows = branches.map((branch, index) => ({ ...branch, index }));
     if (style.messages === "arrows") {
+      if (isIdle(transition)) return [];
       // An arrow leaves the step with what it waits for, to the step it leads to, or into a diamond
       // when the step then decides. It says only what happens: "question received", "2 days pass". The
       // box shows no work of its own, so the arrow names it.
@@ -540,12 +554,21 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
     const isLacking = ({ name }: Field) =>
       gaps.some((gap) => gap.state === state.id && gap.name === name);
     const lacks = state.fields.filter(isLacking);
-    const has = state.fields.filter((field) => !isLacking(field));
     const isOf = (transition: BlueprintTransition, program: (typeof programs)[number]) =>
       transition.on.type === "stop"
         ? transition.on.program === program.name
         : program.emits.includes(transition.on.message);
     const free = own.filter((transition) => !programs.some((program) => isOf(transition, program)));
+    // Work without answers that is done has nothing left to decide.
+    const isFailureOpen = programs.some((program) =>
+      own.some(
+        (one) =>
+          one.on.type === "stop" &&
+          isOf(one, program) &&
+          isIdle(one) &&
+          (one.on.stop !== "Ended" || program.emits.length > 0),
+      ),
+    );
     // With arrows a box shows only the name of its state.
     const isBare = style.messages === "arrows";
     return {
@@ -556,11 +579,17 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
       isStart: starts.has(state.id),
       isEnd: isEnd(blueprint, state.id),
       ...(state.description !== undefined && { description: state.description }),
-      ...(has.length > 0 && { has: has.map(toOpenLabel) }),
       ...(lacks.length > 0 && { lacks: lacks.map(toOpenLabel) }),
       ...(!isBare && awaited.length > 0 && { note: `waits for ${toList(awaited)}` }),
       ...(!isBare && regions.length > 0 && { note: `${toList(regions)} at the same time` }),
-      ...(isBare && programs.length > 0 && { does: programs.map(({ name }) => toTitle(name)) }),
+      ...(isBare &&
+        programs.length > 0 && {
+          does: programs.map(({ name, implementation }) => ({
+            title: toTitle(name),
+            by: implementation?.type,
+          })),
+        }),
+      ...(isBare && isFailureOpen && { isFailureOpen }),
       alsoFrom: [],
       rows: [
         ...programs.flatMap((program) => [

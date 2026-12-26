@@ -58,18 +58,11 @@ import {
   readDuration,
   toEventWords,
   toLabel,
+  toMessageName,
   toName,
-  toPlainLetters,
   toTitle,
   toWords,
 } from "./words.ts";
-
-const toMessageName = (words: string) =>
-  toPlainLetters(words)
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean)
-    .join("_")
-    .toUpperCase();
 
 const expectQuestion = (blueprint: Blueprint) => expectWords(newQuestion(blueprint));
 /** What an answer's words are known by: they are only the same as another's for the same question. */

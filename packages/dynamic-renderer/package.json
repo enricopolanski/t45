@@ -16,6 +16,10 @@
       "types": "./src/reading/Details.tsx",
       "import": "./src/reading/Details.tsx"
     },
+    "./ProgramPanel": {
+      "types": "./src/reading/ProgramPanel.tsx",
+      "import": "./src/reading/ProgramPanel.tsx"
+    },
     "./words": {
       "types": "./src/reading/words.ts",
       "import": "./src/reading/words.ts"

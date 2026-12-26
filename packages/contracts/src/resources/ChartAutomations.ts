@@ -18,6 +18,12 @@ export const ChartAutomationSummary = Schema.Struct(
 );
 export type ChartAutomationSummary = typeof ChartAutomationSummary.Type;
 
+/** A step of a statechart that has a program do its work. */
+const ProgramUse = Schema.Struct({
+  ...Struct.pick(ChartAutomation.fields, ["id", "title"]),
+  step: Schema.Struct({ id: Schema.String, name: Schema.String }),
+});
+
 export const ChartAutomations = RpcGroup.make(
   Rpc.make("list", { success: Schema.Array(ChartAutomationSummary) }),
   Rpc.make("get", {
@@ -32,9 +38,17 @@ export const ChartAutomations = RpcGroup.make(
     error: NotFound,
     stream: true,
   }),
-  /** Starts with a small example drawing and no code. */
+  /** The steps whose program is this statechart or agent, in any statechart. */
+  Rpc.make("listUses", {
+    payload: { type: Schema.Literals(["statechart", "agent"]), id: Schema.String },
+    success: Schema.Array(ProgramUse),
+  }),
+  /** Starts without code, and with a small example unless a drawing is given. */
   Rpc.make("create", {
-    payload: Struct.pick(ChartAutomation.fields, ["title"]),
+    payload: {
+      title: ChartAutomation.fields.title,
+      blueprint: Schema.optionalKey(ChartAutomation.fields.blueprint),
+    },
     success: ChartAutomation,
   }),
   /**

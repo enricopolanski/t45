@@ -58,6 +58,7 @@ export function ChartAutomationCode({
   title,
   blueprint,
   files,
+  firstPath = ENTRY_PATH,
   onChangeFiles,
   onUploadProblem,
   diagnostics,
@@ -68,6 +69,8 @@ export function ChartAutomationCode({
   readonly title: string;
   readonly blueprint: Blueprint;
   readonly files: SourceFiles;
+  /** The file to begin with, if it is there. */
+  readonly firstPath?: string | undefined;
   readonly onChangeFiles: (files: SourceFiles) => void;
   /** Hears after each upload what couldn't be taken, or undefined. */
   readonly onUploadProblem: (problem: string | undefined) => void;
@@ -86,7 +89,7 @@ export function ChartAutomationCode({
     [CHART_PATH]: chart,
     ...(ENTRY_PATH in files && { [starter]: writeStarterFiles(blueprint)[ENTRY_PATH] ?? "" }),
   };
-  const [selected, setSelected] = useState(ENTRY_PATH in files ? ENTRY_PATH : CHART_PATH);
+  const [selected, setSelected] = useState(firstPath in files ? firstPath : CHART_PATH);
   // Reloaded, renamed and deleted files leave the drawing's own.
   const path = selected in files || selected in made ? selected : CHART_PATH;
   const [place, setPlace] = useState<Diagnostic>();

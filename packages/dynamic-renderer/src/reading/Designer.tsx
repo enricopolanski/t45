@@ -1,12 +1,4 @@
-import "@xyflow/react/base.css";
-
-import {
-  Controls,
-  ReactFlow,
-  ReactFlowProvider,
-  useReactFlow,
-  ViewportPortal,
-} from "@xyflow/react";
+import { ReactFlowProvider, useReactFlow } from "@xyflow/react";
 import { type LucideIcon, PanelRight, PanelRightClose } from "lucide-react";
 import {
   type ReactNode,
@@ -49,64 +41,20 @@ import { EntryForm } from "./EntryForm.tsx";
 import { describeValue, type Entries } from "../run/entries.ts";
 import type { ActorView } from "../run/trace.ts";
 import { findProblems } from "../model/findProblems.ts";
-import { Legend, Outline, ReadingView, type Standing } from "./ReadingView.tsx";
-import type { Style } from "./graph.ts";
+import { Legend, Outline, pointed, ReadingView, type Standing } from "./ReadingView.tsx";
+import { diamonds, drawing, type Style } from "./graph.ts";
+import { Sheet } from "./Sheet.tsx";
 import { toDuration, toLabel, toName, toTitle, toWords } from "./words.ts";
 import { Words } from "./WordsInput.tsx";
 import { WriteView } from "./WriteView.tsx";
 
-/** One line into each step, where a reader first meets it. Every other way there is named. */
-const drawing = { loops: "wire", names: true, isTree: true } as const;
 /** The same process three ways: drawn with a diamond where a decision parts, drawn with the decisions inside the step, or in writing. */
 const views = {
-  Diamonds: { ...drawing, decisions: "diamond", messages: "arrows" },
+  Diamonds: diamonds,
   Steps: { ...drawing, decisions: "rows" },
   Text: undefined,
   Code: undefined,
 } as const satisfies Record<string, Style | undefined>;
-
-/**
- * The drawing on a sheet to drag and zoom. It starts as wide as there is room, between 55% and full
- * size so the words stay readable, from the top.
- */
-function Sheet({ children }: { readonly children: ReactNode }) {
-  const { setViewport } = useReactFlow();
-  // The portal shows up a moment after the drawing mounts.
-  const [sheet, setSheet] = useState<HTMLDivElement | null>(null);
-  const fit = useCallback(() => {
-    const pane = sheet?.closest(".react-flow");
-    if (!pane || !sheet) return;
-    const { offsetWidth: width } = sheet;
-    const zoom = Math.max(Math.min(pane.clientWidth / width, 1), 0.55);
-    void setViewport({ x: Math.max((pane.clientWidth - width * zoom) / 2, 0), y: 0, zoom });
-  }, [sheet, setViewport]);
-  useEffect(() => {
-    if (!sheet) return;
-    // The drawing is laid out after it mounts: fit it once it has a size, and leave it to the reader after that.
-    const observer = new ResizeObserver(() => {
-      if (sheet.offsetHeight === 0) return;
-      observer.disconnect();
-      fit();
-    });
-    observer.observe(sheet);
-    return () => observer.disconnect();
-  }, [sheet, fit]);
-  return (
-    <>
-      <ViewportPortal>
-        <div ref={setSheet} style={{ width: "max-content", pointerEvents: "all" }}>
-          {children}
-        </div>
-      </ViewportPortal>
-      <Controls
-        showInteractive={false}
-        onFitView={fit}
-        className="overflow-hidden rounded border"
-        style={{ borderColor: "#dde3ea", background: "#fff" }}
-      />
-    </>
-  );
-}
 
 /** Shows or hides a side panel. */
 export function PanelToggle({
@@ -267,6 +215,12 @@ type Slots = {
   /** The chart as code, for a view of its own. */
   readonly code?: ReactNode;
   readonly isTryOpenAtFirst?: boolean;
+  /** Hears whose program people want to look into, by the step it runs in. */
+  readonly onShowProgram?: (step: string) => void;
+  /** The step whose program people look into, with what is shown of it beside the drawing. */
+  readonly shownProgram?: { readonly step: string; readonly content: ReactNode } | undefined;
+  /** The step to begin at, such as the one people come back to. */
+  readonly startAt?: string | undefined;
 };
 
 /**
@@ -325,6 +279,9 @@ function OpenDesigner({
   actions,
   code,
   isTryOpenAtFirst = true,
+  onShowProgram,
+  shownProgram,
+  startAt,
 }: Slots & { readonly open: OpenChart }) {
   const { run, answers, past } = useStore();
   const isEditable = onChange !== undefined;
@@ -332,7 +289,7 @@ function OpenDesigner({
   const [isTryOpen, setIsTryOpen] = useState(isTryOpenAtFirst);
   const style = views[look];
   const canvas = useRef<HTMLDivElement>(null);
-  const { getZoom, screenToFlowPosition, setCenter } = useReactFlow();
+  const { getZoom, screenToFlowPosition, setViewport } = useReactFlow();
   /** Puts a step in the middle of the drawing; unless it must, only when the step is out of sight. */
   const show = useCallback(
     (id: string, isAlways: boolean) => {
@@ -351,10 +308,35 @@ function OpenDesigner({
         x: card.left + card.width / 2,
         y: card.top + card.height / 2,
       });
-      void setCenter(x, y, { zoom: getZoom(), duration: 300, interpolate: "linear" });
+      const zoom = getZoom();
+      // The library only learns of a new size, such as next to a panel, after it was drawn.
+      void setViewport(
+        { x: pane.width / 2 - x * zoom, y: pane.height / 2 - y * zoom, zoom },
+        { duration: 300, interpolate: "linear" },
+      );
     },
-    [getZoom, screenToFlowPosition, setCenter],
+    [getZoom, screenToFlowPosition, setViewport],
   );
+  const looked = shownProgram?.step;
+  useEffect(() => {
+    if (looked !== undefined) show(looked, false);
+  }, [looked, show]);
+  const showStart = () => {
+    const step = looked ?? startAt;
+    if (step === undefined) return;
+    show(step, false);
+    if (looked === undefined)
+      canvas.current
+        ?.querySelector(`[data-card="${CSS.escape(step)}"]`)
+        ?.animate(
+          [
+            { boxShadow: `0 0 0 4px ${pointed}` },
+            { boxShadow: `0 0 0 4px ${pointed}`, offset: 0.7 },
+            { boxShadow: "0 0 0 4px transparent" },
+          ],
+          { duration: 1800 },
+        );
+  };
   const problems = useMemo(
     () => (isEditable ? findProblems(blueprint) : []),
     [isEditable, blueprint],
@@ -417,7 +399,8 @@ function OpenDesigner({
     <div
       className="grid h-full"
       style={{
-        gridTemplateColumns: `minmax(0, 1fr)${isTryOpen ? " 20rem" : ""}`,
+        gridTemplateRows: "minmax(0, 1fr)",
+        gridTemplateColumns: `minmax(${shownProgram ? "26rem" : 0}, 1fr)${shownProgram ? " minmax(24rem, 38rem)" : ""}${isTryOpen ? " 20rem" : ""}`,
         background: "#f7f9fb",
         color: "#1f2933",
         fontFamily: "Segoe UI, system-ui, sans-serif",
@@ -425,9 +408,12 @@ function OpenDesigner({
         colorScheme: "light",
       }}
     >
-      <main className="grid min-w-0 overflow-hidden" style={{ gridTemplateRows: "auto 1fr auto" }}>
+      <main
+        className="@container grid min-w-0 grid-cols-[minmax(0,1fr)] overflow-hidden"
+        style={{ gridTemplateRows: "auto 1fr auto" }}
+      >
         <header
-          className="flex items-center gap-3 border-b px-5 py-2"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-5 py-2"
           style={{ borderColor: "#dde3ea", background: "#fff" }}
         >
           {start}
@@ -483,13 +469,18 @@ function OpenDesigner({
           />
         </header>
         <div
-          className="grid min-h-0"
-          style={{
-            gridTemplateColumns: `${isEditable ? "clamp(20rem, 40%, 30rem) " : ""}minmax(0, 1fr)`,
-          }}
+          className={`grid min-h-0 ${
+            isEditable
+              ? `grid-cols-[clamp(20rem,40%,30rem)_minmax(0,1fr)] ${shownProgram ? "@max-[52rem]:grid-cols-[minmax(0,1fr)]" : ""}`
+              : "grid-cols-[minmax(0,1fr)]"
+          }`}
         >
           {isEditable ? (
-            <div className="min-h-0 overflow-auto border-r" style={{ borderColor: "#dde3ea" }}>
+            // Next to a program there may only be room for the drawing.
+            <div
+              className={`min-h-0 overflow-auto border-r ${shownProgram ? "@max-[52rem]:hidden" : ""}`}
+              style={{ borderColor: "#dde3ea" }}
+            >
               <WriteView blueprint={blueprint} />
             </div>
           ) : null}
@@ -500,24 +491,16 @@ function OpenDesigner({
               </p>
             ))}
             {style ? (
-              <ReactFlow
-                key={`${chart} ${look}`}
-                className="min-h-0 flex-1"
-                style={{ background: "#f7f9fb" }}
-                zoomOnDoubleClick={false}
-                minZoom={0.2}
-                maxZoom={1.75}
-                proOptions={{ hideAttribution: true }}
-              >
-                <Sheet>
-                  <ReadingView
-                    blueprint={blueprint}
-                    style={style}
-                    onFollow={(to) => show(to, true)}
-                    {...(standing && { standing })}
-                  />
-                </Sheet>
-              </ReactFlow>
+              <Sheet key={`${chart} ${look}`} onReady={showStart}>
+                <ReadingView
+                  blueprint={blueprint}
+                  style={style}
+                  onFollow={(to) => show(to, true)}
+                  onShowProgram={onShowProgram}
+                  marked={looked}
+                  {...(standing && { standing })}
+                />
+              </Sheet>
             ) : look === "Code" ? (
               code
             ) : (
@@ -531,6 +514,7 @@ function OpenDesigner({
           </footer>
         )}
       </main>
+      {shownProgram?.content}
       <aside
         className={`${isTryOpen ? "grid" : "hidden"} content-start gap-3 overflow-y-auto border-l p-3`}
         style={{ borderColor: "#dde3ea", background: "#fff" }}

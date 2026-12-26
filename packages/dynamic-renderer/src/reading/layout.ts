@@ -1,5 +1,6 @@
-import ELK, { type ElkExtendedEdge, type ElkNode } from "elkjs/lib/elk.bundled.js";
+import ELK, { type ElkExtendedEdge, type ElkLabel, type ElkNode } from "elkjs/lib/elk.bundled.js";
 
+import { findCrossings } from "./crossings.ts";
 import type { Card, Link, Picture, Row } from "./graph.ts";
 
 export const HEADER = 34;
@@ -22,8 +23,11 @@ export type Placed = {
   >;
 };
 
-const pen = document.createElement("canvas").getContext("2d")!;
+const pen =
+  typeof document === "undefined" ? undefined : document.createElement("canvas").getContext("2d")!;
 const measure = (text: string, size: number, isBold = false) => {
+  // Without a browser to ask, such as in a test, letters are about half as wide as they are high.
+  if (!pen) return Math.ceil(text.length * size * 0.53) + 2;
   pen.font = `${isBold ? 650 : 400} ${size}px "Segoe UI", system-ui, sans-serif`;
   return Math.ceil(pen.measureText(text).width) + 2;
 };
@@ -35,10 +39,13 @@ const rowWidth = ({ kind, text, note = "", depth }: Row) =>
   (kind === "program" ? 46 : 28);
 
 const ALSO_WIDTH = 230;
-/** What a card says under its title: the words people gave its state, what it has and lacks, then who else leads to it. */
+/** Room for the sign of who does the work, behind its name. */
+const WORK_ICON = 20;
+/** What a card says under the work it does, as long as nobody has said what happens when that fails. */
+export const OPEN_FAILURE = "if it fails: not decided yet";
+/** What a card says under its title: the words people gave its state, what it lacks, then who else leads to it. */
 export const getHeadLines = (card: Card, width: number) => [
   ...wrap(card.description?.split(/\s+/) ?? [], width - 28),
-  ...wrap(card.has ? `has ${card.has.join(", ")}`.split(" ") : [], width - 28),
   ...wrap(card.lacks ? `still needs ${card.lacks.join(", ")}`.split(" ") : [], width - 28),
   ...getAlsoLines(card, width),
 ];
@@ -106,19 +113,18 @@ export function sizeOf(card: Card) {
     (card.note ? measure(card.note, 12) + 20 : 0) +
     extras.reduce<number>((sum, extra) => sum + (extra || 0), 34);
   const names = card.alsoFrom.map((name) => measure(`also from ${name}, `, 12) + 28);
-  const does = (card.does ?? []).map((name) => measure(`do / ${name}`, 12) + 24);
+  const does = (card.does ?? []).map(({ title }) => measure(`do / ${title}`, 12) + WORK_ICON + 24);
   const width = Math.max(
     title,
     ...card.rows.map(rowWidth),
     ...names,
     ...does,
-    card.alsoFrom.length > 1 || card.description !== undefined || card.has || card.lacks
-      ? ALSO_WIDTH
-      : 130,
+    card.isFailureOpen ? measure(OPEN_FAILURE, 12) + 24 : 0,
+    card.alsoFrom.length > 1 || card.description !== undefined || card.lacks ? ALSO_WIDTH : 130,
   );
   const rows = card.rows.length - footOf(card);
   // The "do /" lines sit under the title, apart from it, as UML draws a state's compartment.
-  const work = does.length ? does.length * LINE + 9 : 0;
+  const work = does.length ? (does.length + (card.isFailureOpen ? 1 : 0)) * LINE + 9 : 0;
   return { width, height: headOf(card, width) + work + (rows ? rows * ROW + 10 : 0) };
 }
 
@@ -135,14 +141,172 @@ type Point = { x: number; y: number };
 type Routes = Map<string, NonNullable<ReturnType<Placed["routes"]["get"]>>>;
 
 export async function layout(picture: Picture): Promise<Placed> {
-  return layoutInside(picture, null);
+  return picture.messages === "arrows" ? layoutArrows(picture) : layoutInside(picture, null);
+}
+
+/** Arrows of a step to the same place are one line, but a message keeps its own, and so its shape. */
+const keyOf = ({ from, to, tone }: Link) => `${from}>${to}${tone === "message" ? " message" : ""}`;
+/** The words of the arrows that are one line, each on a line of its own. */
+const wordsOf = (links: readonly Link[], link: Link) =>
+  links
+    .flatMap((other) => (keyOf(other) === keyOf(link) && other.label ? [other.label] : []))
+    .join("\nor ");
+const toLabels = (link: Link, text: string) =>
+  text === ""
+    ? []
+    : [
+        {
+          id: `${link.id}#`,
+          text,
+          // A message's box has a notch to make room for, and a border.
+          width:
+            Math.max(...text.split("\n").map((line) => measure(line, 12))) +
+            (link.tone === "message" ? 30 : 12),
+          height: text.split("\n").length * 16 + (link.tone === "message" ? 8 : 2),
+          layoutOptions: { "elk.edgeLabels.inline": "true" },
+        },
+      ];
+
+const toLabelBox = ({ x = 0, y = 0, width = 0, height = 0, text = "" }: ElkLabel) => ({
+  x,
+  y,
+  width,
+  height,
+  text,
+});
+
+const spacing = {
+  "elk.algorithm": "layered",
+  "elk.direction": "DOWN",
+  "elk.padding": "[top=0,left=0,bottom=0,right=0]",
+  "elk.edgeRouting": "ORTHOGONAL",
+  "elk.separateConnectedComponents": "false",
+  "elk.layered.spacing.nodeNodeBetweenLayers": "48",
+  "elk.layered.spacing.edgeNodeBetweenLayers": "22",
+  "elk.layered.spacing.edgeEdgeBetweenLayers": "14",
+  "elk.spacing.nodeNode": "34",
+  "elk.spacing.edgeNode": "18",
+  "elk.spacing.edgeEdge": "28",
+  "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+  "elk.layered.nodePlacement.favorStraightEdges": "true",
+  "elk.layered.thoroughness": "40",
+  "elk.edgeLabels.inline": "true",
+};
+
+/**
+ * Ways to lay out arrows. The first keeps the order in which people drew them. The others were the
+ * ones that helped most among many, for the engine's examples: more of them hardly find anything better.
+ */
+const attempts: readonly Readonly<Record<string, string>>[] = [
+  { "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES" },
+  { "elk.randomSeed": "2" },
+  {
+    "elk.layered.cycleBreaking.strategy": "DEPTH_FIRST",
+    "elk.layered.thoroughness": "100",
+  },
+];
+
+/** Lays out arrows so that they don't cross, or as little as any of the attempts manages. */
+async function layoutArrows(picture: Picture): Promise<Placed> {
+  const outer = new Set(picture.cards.map(({ parent }) => parent));
+  let best: { readonly placed: Placed; readonly count: number } | undefined;
+  for (const attempt of attempts) {
+    const placed = await placeArrows(picture, attempt);
+    const count = findCrossings(placed, outer).length;
+    if (!best || count < best.count) best = { placed, count };
+    if (count === 0) break;
+  }
+  return best!.placed;
+}
+
+/**
+ * Lays out all boxes at once, also those inside others, so that an arrow into or out of a box is
+ * taken into account on both sides of its border. Arrows leave and enter a box wherever they cross least.
+ */
+async function placeArrows(
+  { cards, links }: Picture,
+  attempt: Readonly<Record<string, string>>,
+): Promise<Placed> {
+  const last = new Map(links.map((link) => [keyOf(link), link]));
+  const wires = [...last.values()];
+  const toNode = (card: Card): ElkNode => {
+    const size = sizeOf(card);
+    const inside = cards.filter(({ parent }) => parent === card.id);
+    const isDecision = card.kind === "decision";
+    // Into a diamond at its top point, out of it at its bottom point.
+    const top = isDecision && { x: size.width / 2, y: 0 };
+    const bottom = isDecision && { x: size.width / 2, y: size.height };
+    return {
+      id: card.id,
+      ...size,
+      children: inside.map(toNode),
+      ports: wires.flatMap(({ id, from, to }) => [
+        ...(from === card.id ? [{ id: `${id}>`, ...bottom }] : []),
+        ...(to === card.id ? [{ id: `${id}<`, ...top }] : []),
+      ]),
+      layoutOptions: {
+        "elk.portConstraints": isDecision ? "FIXED_POS" : "FREE",
+        ...(inside.length > 0 && {
+          "elk.padding": `[top=${size.height + 24},left=${PADDING},bottom=${PADDING},right=${PADDING}]`,
+          "elk.nodeSize.constraints": "MINIMUM_SIZE",
+          "elk.nodeSize.minimum": `(${size.width},${size.height})`,
+        }),
+        ...(card.isStart &&
+          card.parent === null && { "elk.layered.layering.layerConstraint": "FIRST" }),
+      },
+    };
+  };
+  const graph: ElkNode = await new ELK().layout({
+    id: "root",
+    layoutOptions: {
+      ...spacing,
+      "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+      "elk.json.shapeCoords": "ROOT",
+      "elk.json.edgeCoords": "ROOT",
+      "elk.layered.cycleBreaking.strategy": "MODEL_ORDER",
+      ...attempt,
+    },
+    children: cards.filter(({ parent }) => parent === null).map(toNode),
+    edges: wires.map((link) => ({
+      id: link.id,
+      sources: [`${link.id}>`],
+      targets: [`${link.id}<`],
+      labels: toLabels(link, wordsOf(links, link)),
+    })),
+  });
+  const boxes = new Map<string, Box>();
+  const place = ({ children = [] }: ElkNode) => {
+    for (const child of children) {
+      const { id, x = 0, y = 0, width = 0, height = 0 } = child;
+      boxes.set(id, { x, y, width, height });
+      place(child);
+    }
+  };
+  place(graph);
+  const lines = new Map(
+    (graph.edges ?? []).map(({ id, sections = [], labels = [] }) => {
+      const points = sections.flatMap(({ startPoint, bendPoints = [], endPoint }) => [
+        startPoint,
+        ...bendPoints,
+        endPoint,
+      ]);
+      return [id, { points, label: labels[0] }];
+    }),
+  );
+  const routes: Routes = new Map();
+  for (const link of links) {
+    const wire = last.get(keyOf(link))!;
+    const { points, label } = lines.get(wire.id)!;
+    routes.set(link.id, { points, ...(wire === link && label && { label: toLabelBox(label) }) });
+  }
+  return { boxes, routes, width: graph.width ?? 0, height: graph.height ?? 0 };
 }
 
 const move = (at: Point, by: Point) => ({ x: at.x + by.x, y: at.y + by.y });
 
 /** Lays out what is directly in a box, after what is in the boxes inside it. */
 async function layoutInside(picture: Picture, parent: string | null) {
-  const { cards: all, links, messages } = picture;
+  const { cards: all, links } = picture;
   const cards = all.filter((card) => card.parent === parent);
   /** The card of this box that an end of a wire is, or is in. */
   const lift = (id: string): Card | undefined => {
@@ -178,10 +342,9 @@ async function layoutInside(picture: Picture, parent: string | null) {
     if (card.kind === "decision")
       return move(origin, { x: width / 2, y: row === undefined ? 0 : height });
     if (card.kind === "name") return move(origin, { x: width / 2, y: 0 });
-    // An arrow from below comes into a step at the middle of its head.
     if (row === undefined)
       return move(origin, {
-        x: insides.has(id) ? 40 : messages === "arrows" ? width / 2 : width - 40,
+        x: insides.has(id) ? 40 : width - 40,
         y: 0,
       });
     const index = card.rows.findIndex(({ id }) => id === row);
@@ -194,43 +357,12 @@ async function layoutInside(picture: Picture, parent: string | null) {
     const isOwn = from !== to || link.from === from?.id;
     return from && to && isOwn ? [{ ...link, source: from, target: to }] : [];
   });
-  // Rows of a card that lead to the same place share the line of the last one. A message keeps an
-  // arrow of its own apart from time passing or work ending, so it keeps its shape.
-  const keyOf = ({ from, to, tone }: Link) =>
-    `${from}>${to}${tone === "message" ? " message" : ""}`;
+  // Rows of a card that lead to the same place share the line of the last one.
   const last = new Map(own.map((link) => [keyOf(link), link]));
   const wires = [...last.values()];
   const isTree = new Set(wires.map(({ target }) => target)).size === wires.length;
-  /** Arrows of a step to the same place are one, with the words of each on a line. */
-  const wordsOf = (link: Link) =>
-    own
-      .flatMap((other) => (keyOf(other) === keyOf(link) && other.label ? [other.label] : []))
-      .join("\nor ");
   const isRow = (link: Link) =>
     all.find(({ id }) => id === link.from)!.rows.some(({ id }) => id === link.row);
-  /**
-   * Where a wire leaves: a row at its pin, a diamond at its foot. An arrow leaves a step at its foot,
-   * apart from the others, or at its side when it leaves the box the step is in.
-   */
-  const exitOf = (link: Link): Point => {
-    const card = all.find(({ id }) => id === link.from)!;
-    if (card.kind === "decision" || isRow(link)) return pinOf(link.from, link.row);
-    const { width, height, origin } = frameOf(link.from);
-    if (lift(link.from) !== card) return move(origin, { x: width, y: HEADER / 2 });
-    const exits = wires.filter(({ from }) => from === card.id);
-    const index = exits.findIndex((other) => keyOf(other) === keyOf(link));
-    return { x: (width * (index + 1)) / (exits.length + 1), y: height };
-  };
-  /** Where a wire enters: arrows into a step come in at its head, apart from one another. */
-  const entryOf = (link: Link): Point => {
-    const card = all.find(({ id }) => id === link.to)!;
-    if (messages !== "arrows" || card.kind !== "state" || lift(link.to) !== card)
-      return pinOf(link.to);
-    const entries = wires.filter(({ to }) => to === card.id);
-    const index = entries.findIndex((other) => keyOf(other) === keyOf(link));
-    return { x: (sizes.get(card.id)!.width * (index + 1)) / (entries.length + 1), y: 0 };
-  };
-
   const toNode = (card: Card): ElkNode => {
     const { width, height } = sizes.get(card.id)!;
     return {
@@ -240,16 +372,16 @@ async function layoutInside(picture: Picture, parent: string | null) {
       ports: wires.flatMap((link) => [
         ...(link.source === card
           ? [
-              exitOf(link).y < height
+              pinOf(link.from, link.row).y < height
                 ? {
                     id: `${link.id}>`,
                     x: width,
-                    y: exitOf(link).y,
+                    y: pinOf(link.from, link.row).y,
                     layoutOptions: { "elk.port.side": "EAST" },
                   }
                 : {
                     id: `${link.id}>`,
-                    x: exitOf(link).x,
+                    x: pinOf(link.from, link.row).x,
                     y: height,
                     layoutOptions: { "elk.port.side": "SOUTH" },
                   },
@@ -259,7 +391,7 @@ async function layoutInside(picture: Picture, parent: string | null) {
           ? [
               {
                 id: `${link.id}<`,
-                x: entryOf(link).x,
+                x: pinOf(link.to).x,
                 y: 0,
                 layoutOptions: { "elk.port.side": "NORTH" },
               },
@@ -280,47 +412,17 @@ async function layoutInside(picture: Picture, parent: string | null) {
   const graph: ElkNode = await new ELK().layout({
     id: "root",
     layoutOptions: {
-      "elk.algorithm": "layered",
-      "elk.direction": "DOWN",
-      "elk.padding": "[top=0,left=0,bottom=0,right=0]",
-      "elk.edgeRouting": "ORTHOGONAL",
-      "elk.separateConnectedComponents": "false",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "48",
-      "elk.layered.spacing.edgeNodeBetweenLayers": "22",
-      "elk.layered.spacing.edgeEdgeBetweenLayers": "14",
-      "elk.spacing.nodeNode": "34",
-      "elk.spacing.edgeNode": "18",
-      "elk.spacing.edgeEdge": "28",
+      ...spacing,
       "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
       ...(isTree && { "elk.layered.crossingMinimization.forceNodeModelOrder": "true" }),
       "elk.layered.cycleBreaking.strategy": "MODEL_ORDER",
-      "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-      "elk.layered.nodePlacement.favorStraightEdges": "true",
-      "elk.layered.thoroughness": "40",
-      "elk.edgeLabels.inline": "true",
     },
     children: (isTree ? orderTree(cards, wires) : cards).map(toNode),
     edges: wires.map((link): ElkExtendedEdge => ({
       id: link.id,
       sources: [`${link.id}>`],
       targets: [`${link.id}<`],
-      ...(wordsOf(link) && {
-        labels: [
-          {
-            id: `${link.id}#`,
-            text: wordsOf(link),
-            // A message's box has a notch to make room for, and a border.
-            width:
-              Math.max(
-                ...wordsOf(link)
-                  .split("\n")
-                  .map((line) => measure(line, 12)),
-              ) + (link.tone === "message" ? 30 : 12),
-            height: wordsOf(link).split("\n").length * 16 + (link.tone === "message" ? 8 : 2),
-            layoutOptions: { "elk.edgeLabels.inline": "true" },
-          },
-        ],
-      }),
+      labels: toLabels(link, wordsOf(own, link)),
     })),
   });
 
@@ -346,7 +448,7 @@ async function layoutInside(picture: Picture, parent: string | null) {
       ...bendPoints,
       endPoint,
     ]);
-    const pin = move(boxes.get(link.source.id)!, exitOf(link));
+    const pin = move(boxes.get(link.source.id)!, pinOf(link.from, link.row));
     // A row joins the line of the last row to the same place; an arrow is that line, its words on the last.
     const isShared = edge.id !== link.id && isRow(link);
     const corner = points[1]!;
@@ -355,16 +457,8 @@ async function layoutInside(picture: Picture, parent: string | null) {
       isShared,
       points: isShared
         ? [pin, { x: corner.x, y: pin.y }, { x: corner.x, y: points[0]!.y + 8 }]
-        : [pin, ...points.slice(1, -1), move(boxes.get(link.target.id)!, entryOf(link))],
-      ...(label && {
-        label: {
-          x: label.x ?? 0,
-          y: label.y ?? 0,
-          width: label.width ?? 0,
-          height: label.height ?? 0,
-          text: label.text ?? "",
-        },
-      }),
+        : [pin, ...points.slice(1, -1), move(boxes.get(link.target.id)!, pinOf(link.to))],
+      ...(label && { label: toLabelBox(label) }),
     });
   }
   return { boxes, routes, width: graph.width ?? 0, height: graph.height ?? 0 };

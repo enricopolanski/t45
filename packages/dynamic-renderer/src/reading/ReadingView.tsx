@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useState } from "react";
 
-import type { Blueprint } from "../model/blueprint.ts";
+import type { Blueprint, ProgramImplementation } from "../model/blueprint.ts";
 import {
   type Card,
   type Link,
@@ -16,6 +16,7 @@ import {
   getHeadLines,
   getQuestionLines,
   headOf,
+  OPEN_FAILURE,
   HEADER,
   layout,
   type Placed,
@@ -23,6 +24,7 @@ import {
   rowTop,
   sizeOf,
 } from "./layout.ts";
+import { getProgramLook } from "./programLooks.ts";
 
 const ink = "#1f2933";
 const colors = {
@@ -78,7 +80,7 @@ export type Standing = {
   readonly branches?: readonly number[];
 };
 const live = "#e07b00";
-const pointed = "#2458b8";
+export const pointed = "#2458b8";
 /** The rows a run just went through. In a drawing with questions, that is each answer it gave. */
 function findTaken({ cards, links }: Picture, standing: Standing | undefined) {
   if (standing?.transition === undefined) return new Set<string>();
@@ -111,6 +113,7 @@ function CardView({
   onPoint,
   onPointTitle,
   onFollow,
+  onShowProgram,
 }: {
   readonly card: Card;
   readonly box: Box;
@@ -122,6 +125,7 @@ function CardView({
   readonly onPoint: (row: Row | undefined) => void;
   readonly onPointTitle: (isPointed: boolean) => void;
   readonly onFollow: (to: string) => void;
+  readonly onShowProgram: ((state: string) => void) | undefined;
 }) {
   if (card.kind === "decision") {
     const { width, height } = box;
@@ -287,12 +291,25 @@ function CardView({
             lineHeight: "16px",
           }}
         >
-          {card.does.map((name) => (
-            <div key={name}>
-              <span style={{ color: "#7b8794" }}>do / </span>
-              {name}
+          {card.does.map(({ title, by }) => (
+            <div key={title} className="flex items-center gap-1">
+              <span style={{ color: "#7b8794" }}>do /</span>
+              {onShowProgram ? (
+                <button
+                  type="button"
+                  aria-label={`Look into ${title}`}
+                  className="underline decoration-dotted underline-offset-2 hover:decoration-solid"
+                  onClick={() => onShowProgram(card.id)}
+                >
+                  {title}
+                </button>
+              ) : (
+                title
+              )}
+              {onShowProgram || by ? <ProgramIcon by={by} /> : null}
             </div>
           ))}
+          {card.isFailureOpen ? <div style={{ color: "#7b8794" }}>{OPEN_FAILURE}</div> : null}
         </div>
       ) : null}
       {card.rows.map((row, index) => (
@@ -346,7 +363,18 @@ function CardView({
             />
           ))}
           {row.kind === "program" ? <span style={{ width: 18, flex: "none" }}>⚙</span> : null}
-          <span style={{ fontWeight: row.kind === "program" ? 600 : 400 }}>{row.text}</span>
+          {row.kind === "program" && onShowProgram ? (
+            <button
+              type="button"
+              className="underline decoration-dotted underline-offset-2 hover:decoration-solid"
+              style={{ fontWeight: 600 }}
+              onClick={() => onShowProgram(card.id)}
+            >
+              {row.text}
+            </button>
+          ) : (
+            <span style={{ fontWeight: row.kind === "program" ? 600 : 400 }}>{row.text}</span>
+          )}
           {row.note ? (
             <span
               className="ml-auto rounded px-1.5"
@@ -385,12 +413,18 @@ export function ReadingView({
   style,
   standing,
   onFollow,
+  onShowProgram,
+  marked,
 }: {
   readonly blueprint: Blueprint;
   readonly style: Style;
   readonly standing?: Standing;
   /** Someone clicked a name that stands for this step. */
   readonly onFollow?: (to: string) => void;
+  /** Someone clicked the work that this step does. */
+  readonly onShowProgram?: ((state: string) => void) | undefined;
+  /** The step that something else on screen belongs to. */
+  readonly marked?: string | undefined;
 }) {
   const picture = useMemo(() => makePicture(blueprint, style), [blueprint, style]);
   const [done, setDone] = useState<{ readonly picture: object; readonly placed: Placed }>();
@@ -466,12 +500,13 @@ export function ReadingView({
             card={card}
             box={placed.boxes.get(card.id)!}
             isActive={standing?.active.has(card.id) === true}
-            isPointed={targets.has(card.id)}
+            isPointed={targets.has(card.id) || card.id === marked}
             taken={taken}
             pointedRows={pointedRows}
             onPoint={(row) => setUnder(row ? { row: row.id } : {})}
             onPointTitle={(isPointed) => setUnder(isPointed ? { card: card.id } : {})}
             onFollow={(to) => onFollow?.(to)}
+            onShowProgram={onShowProgram}
           />
         ))}
         <svg
@@ -575,6 +610,20 @@ export function ReadingView({
         })}
       </div>
     </div>
+  );
+}
+
+function ProgramIcon({ by }: { readonly by: ProgramImplementation["type"] | undefined }) {
+  const { Icon, color, words } = getProgramLook(by);
+  return (
+    <Icon
+      role="img"
+      aria-label={words}
+      aria-hidden={false}
+      size={13}
+      color={color}
+      className="ml-0.5"
+    />
   );
 }
 

@@ -113,6 +113,21 @@ export type BlueprintState = typeof BlueprintState.Type;
 const BlueprintMessage = Schema.Struct({ name: Identifier, payload: Payload });
 export type BlueprintMessage = typeof BlueprintMessage.Type;
 
+/**
+ * How a program does its work. The chart that starts it sees none of this, only what it gets and
+ * answers with, so any chart can use the same statechart or agent.
+ */
+const ProgramImplementation = Schema.Union([
+  /** Another statechart: what sets it off is what the program gets, and its ends are the answers. */
+  Schema.Struct({ type: Schema.Literal("statechart"), id: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("agent"), id: Schema.String }),
+  /** TypeScript that belongs to the drawing it is in. */
+  Schema.Struct({ type: Schema.Literal("code") }),
+  /** A person, who is sent what the program gets and whose reply is its answer. */
+  Schema.Struct({ type: Schema.Literal("user") }),
+]);
+export type ProgramImplementation = typeof ProgramImplementation.Type;
+
 const BlueprintProgram = Schema.Struct({
   name: ClassName,
   input: Schema.Array(Field),
@@ -120,6 +135,8 @@ const BlueprintProgram = Schema.Struct({
   accepts: Schema.Array(Schema.String),
   /** Messages the program sends to the chart. */
   emits: Schema.Array(Schema.String),
+  /** Left out as long as nobody has decided. */
+  implementation: Schema.optionalKey(ProgramImplementation),
 });
 export type BlueprintProgram = typeof BlueprintProgram.Type;
 

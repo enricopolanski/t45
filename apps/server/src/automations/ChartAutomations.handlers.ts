@@ -8,6 +8,7 @@ import {
 import { ChartAutomations } from "@t45/contracts/resources/ChartAutomations";
 import { NotFound } from "@t45/contracts/resources/errors";
 import { makeBlueprint } from "@t45/dynamic-renderer/model/editBlueprint";
+import { findUses } from "@t45/dynamic-renderer/model/programs";
 import { writeChart } from "@t45/dynamic-renderer/model/writeSource";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -38,13 +39,25 @@ export const layer = ChartAutomations.middleware(Authorization).toLayer(
               automation === null ? Effect.fail(new NotFound()) : Effect.succeed(automation),
             ),
           ),
-      "chartAutomations.create": ({ title }) =>
+      "chartAutomations.listUses": (program) =>
+        automations.listWhole.pipe(
+          Effect.map((all) =>
+            all.flatMap(({ id, title, blueprint }) =>
+              findUses(blueprint, program).map((state) => ({
+                id,
+                title,
+                step: { id: state.id, name: state.name },
+              })),
+            ),
+          ),
+        ),
+      "chartAutomations.create": ({ title, blueprint = makeBlueprint("NewProcess") }) =>
         Effect.gen(function* () {
           const now = yield* DateTime.now;
           const automation: ChartAutomation = {
             id: ChartAutomationId.make(yield* random.uuidV4()),
             title,
-            blueprint: makeBlueprint("NewProcess"),
+            blueprint,
             files: {},
             check: null,
             revision: 0,

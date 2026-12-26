@@ -73,7 +73,7 @@ export function SourceEditor({
 }
 
 /** The source as coloured HTML; undefined until the highlighter is there. */
-function useHighlighted(source: string) {
+export function useHighlighted(source: string) {
   const [highlighter, setHighlighter] = useState<HighlighterCore>();
   useEffect(() => {
     let isShown = true;

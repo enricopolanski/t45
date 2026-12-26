@@ -1,4 +1,4 @@
-import type { Blueprint } from "@t45/contracts/models/Blueprint";
+import type { Blueprint, BlueprintProgram } from "@t45/contracts/models/Blueprint";
 import * as BlueprintModel from "@t45/contracts/models/Blueprint";
 import {
   type ChartAutomation,
@@ -10,6 +10,7 @@ import { generateId } from "@t45/contracts/models/primitives";
 import type { Creating, ShownCollection } from "@t45/dynamic-renderer/DataEditor";
 import { toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
 import { updateDataTypes, writeDataType } from "@t45/dynamic-renderer/model/dataTypes";
+import { getProgramPath } from "@t45/dynamic-renderer/model/programs";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { ArchiveIcon, MessageCircleIcon, MoreHorizontalIcon } from "lucide-react";
@@ -19,9 +20,9 @@ import { useTranslation } from "~/i18n/locale";
 
 import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
-import { chartAutomationList } from "../../state/agents";
+import { chartAutomationList, programUses, watchChartAutomation } from "../../state/agents";
 import { appAtomRegistry } from "../../state/atomRegistry";
-import { apiQuery, apiWatch, useApiQuery } from "../../state/rpc";
+import { apiQuery, useApiQuery } from "../../state/rpc";
 import { AssistantChatPanel } from "../chat/AssistantChatPanel";
 import { PageBreadcrumb } from "../PageBreadcrumb";
 import { PageHeader } from "../PageHeader";
@@ -46,10 +47,16 @@ import { dataTypeList, useDataTypes, useLinkableCollections } from "./dataTypes"
 import { type Draft, takeLatest } from "./chartAutomations.logic";
 import { ChartAutomationCode } from "./ChartAutomationCode";
 import { CollectionPreview } from "./CollectionPreview";
+import type { ChartAutomationSearch, Place } from "./programPlaces";
+import { ProgramUses, WayBack } from "./ProgramTrail";
 
 // The designer lays out and runs charts, which only its own view needs.
 const Designer = lazy(() =>
   import("@t45/dynamic-renderer/Designer").then(({ Designer }) => ({ default: Designer })),
+);
+
+const ProgramPreview = lazy(() =>
+  import("./ProgramPreview").then(({ ProgramPreview }) => ({ default: ProgramPreview })),
 );
 
 /** What people describe while they draw is there for everyone, like what is made in the settings. */
@@ -80,15 +87,22 @@ const isStale = Schema.is(Refused);
 const isDrawable = Schema.is(BlueprintModel.Blueprint);
 const isSavable = Schema.is(SourceFiles);
 
-type View = "drawing" | "code";
 type PageProps = {
-  readonly view: View;
-  readonly onChangeView: (view: View) => void;
-  readonly isChatOpen: boolean;
-  readonly onChangeChatOpen: (isOpen: boolean) => void;
+  readonly search: ChartAutomationSearch;
+  /** A new page is one that the browser's back button leaves again. */
+  readonly onChangeSearch: (
+    search: ChartAutomationSearch,
+    options?: { readonly isNewPage: boolean },
+  ) => void;
 };
 
-const watched = apiWatch("chartAutomations.watch", { idleTtlMs: 15_000 });
+/** Asks anew where the statecharts and agents in these drawings are used. */
+function refreshUses(...blueprints: ReadonlyArray<Blueprint>) {
+  for (const { implementation } of blueprints.flatMap(({ programs }) => programs))
+    if (implementation && "id" in implementation)
+      appAtomRegistry.refresh(programUses({ type: implementation.type, id: implementation.id }));
+}
+
 const assistantChats = apiQuery("chats.getChartAutomationChat");
 
 /**
@@ -98,10 +112,12 @@ const assistantChats = apiQuery("chats.getChartAutomationChat");
 export function ChartAutomationPage({ id, ...props }: PageProps & { readonly id: string }) {
   const t = useTranslation();
   const [reloadCount, setReloadCount] = useState(0);
-  const { data: latest, error } = useApiQuery(watched({ id: ChartAutomationId.make(id) }));
+  const { data: latest, error } = useApiQuery(
+    watchChartAutomation({ id: ChartAutomationId.make(id) }),
+  );
   if (latest === null) {
     return (
-      <Frame>
+      <Frame search={props.search}>
         <div className="p-6">
           {error !== null ? (
             <ErrorText text={error} />
@@ -123,9 +139,11 @@ export function ChartAutomationPage({ id, ...props }: PageProps & { readonly id:
 }
 
 function Frame({
+  search: { from, chat },
   tabTitle,
   children,
 }: {
+  readonly search: ChartAutomationSearch;
   readonly tabTitle?: string;
   readonly children: ReactNode;
 }) {
@@ -133,7 +151,11 @@ function Frame({
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none isolate">
       <PageHeader>
-        <PageBreadcrumb title={t("Statechart automation")} tabTitle={tabTitle} />
+        <PageBreadcrumb
+          title={t("Statechart automation")}
+          tabTitle={tabTitle}
+          parent={from && <WayBack from={from} isChatOpen={chat === true} />}
+        />
       </PageHeader>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
     </SidebarInset>
@@ -142,10 +164,8 @@ function Frame({
 
 function ChartAutomationEditor({
   latest,
-  view,
-  onChangeView,
-  isChatOpen,
-  onChangeChatOpen,
+  search,
+  onChangeSearch,
   onReload,
 }: PageProps & {
   /** The automation as the server has it, whoever saved it. */
@@ -154,6 +174,13 @@ function ChartAutomationEditor({
   readonly onReload: () => void;
 }) {
   const t = useTranslation();
+  const navigate = useNavigate();
+  const { view = "drawing", file, chat: isChatOpen = false, look = [], from, at } = search;
+  /** What stays the same wherever people go on this page. */
+  const kept: ChartAutomationSearch = {
+    ...(from && { from }),
+    ...(isChatOpen && { chat: true }),
+  };
   const [designerId] = useState(() => generateId());
   const [saved, setSaved] = useState(latest);
   const [draft, setDraft] = useState<Draft>(latest);
@@ -238,6 +265,7 @@ function ChartAutomationEditor({
       const next = { ...answer, revision, title, blueprint, files };
       setSaved(next);
       appAtomRegistry.refresh(chartAutomationList);
+      refreshUses(saved.blueprint, blueprint);
       return next;
     } catch (cause) {
       fail(cause);
@@ -263,9 +291,42 @@ function ChartAutomationEditor({
   useEffect(() => {
     if (shouldSaveDrawing) saveDrawing();
   }, [shouldSaveDrawing]);
-  const saveBeforeSending = async () => {
+  /** Whether everything is saved now. */
+  const saveAll = async () => {
     if (work === "saving") return (await saving.current) !== undefined;
     return !isDirty || (await save()) !== undefined;
+  };
+
+  /** Goes to the page of what does the work of the program people look into. */
+  const openProgram = async ({ name, implementation }: BlueprintProgram) => {
+    if (!(await saveAll())) return;
+    const { chart } = look.at(-1)!;
+    const chat = isChatOpen && { chat: true as const };
+    if (implementation?.type === "code") {
+      const code = { view: "code", file: getProgramPath(name) } as const;
+      if (chart === saved.id) return onChangeSearch({ ...kept, ...code }, { isNewPage: true });
+      return navigate({
+        to: "/settings/automations/statecharts/$id",
+        params: { id: chart },
+        search: { from: [...(from ?? []), ...look.slice(0, -1)], ...chat, ...code },
+        ignoreBlocker: true,
+      });
+    }
+    const trail = { from: [...(from ?? []), ...look] };
+    if (implementation?.type === "agent")
+      return navigate({
+        to: "/settings/agents/$agentId",
+        params: { agentId: implementation.id },
+        search: trail,
+        ignoreBlocker: true,
+      });
+    if (implementation?.type === "statechart")
+      return navigate({
+        to: "/settings/automations/statecharts/$id",
+        params: { id: implementation.id },
+        search: { ...trail, ...chat },
+        ignoreBlocker: true,
+      });
   };
 
   const check = async () => {
@@ -295,6 +356,13 @@ function ChartAutomationEditor({
     }
   };
 
+  const changeChat = (isOpen: boolean) => {
+    const { chat: _, ...others } = search;
+    onChangeSearch({ ...others, ...(isOpen && { chat: true }) });
+  };
+  const lookInto = (look: ReadonlyArray<Place>) =>
+    onChangeSearch({ ...kept, ...(look.length > 0 && { look }) }, { isNewPage: true });
+
   return (
     <>
       {isChatOpen && (
@@ -302,14 +370,16 @@ function ChartAutomationEditor({
           source={assistantChats({ chartAutomationId: saved.id })}
           heldOn={{ chartAutomationId: saved.id }}
           historyLabel={t("Chats on this automation")}
-          prepareSend={saveBeforeSending}
-          onClose={() => onChangeChatOpen(false)}
+          prepareSend={saveAll}
+          onClose={() => changeChat(false)}
         />
       )}
-      <Frame tabTitle={saved.title}>
+      <Frame search={search} tabTitle={saved.title}>
         <Tabs
           value={view}
-          onValueChange={(value) => onChangeView(value === "code" ? "code" : "drawing")}
+          onValueChange={(value) =>
+            onChangeSearch({ ...kept, ...(value === "code" && { view: "code" }) })
+          }
           className="min-h-0 flex-1"
         >
           <div className="flex min-h-0 flex-1 flex-col">
@@ -329,7 +399,7 @@ function ChartAutomationEditor({
                 size="sm"
                 variant={isChatOpen ? "secondary" : "ghost"}
                 aria-pressed={isChatOpen}
-                onClick={() => onChangeChatOpen(!isChatOpen)}
+                onClick={() => changeChat(!isChatOpen)}
               >
                 <MessageCircleIcon />
                 {t("Chat")}
@@ -338,6 +408,7 @@ function ChartAutomationEditor({
                 {t("T45 checks this automation's code, but can't run it yet.")}
               </p>
               <div className="ms-auto flex items-center gap-3">
+                <ProgramUses type="statechart" id={saved.id} from={from} />
                 <span aria-live="polite" className="text-xs text-muted-foreground">
                   {work === "saving"
                     ? t("Saving…")
@@ -367,7 +438,7 @@ function ChartAutomationEditor({
             )}
             <TabsPanel value="drawing" className="min-h-0 flex-1 overflow-x-auto">
               <div
-                className="h-full min-w-[56rem]"
+                className={`h-full ${look.length > 0 ? "min-w-[50rem]" : "min-w-[56rem]"}`}
                 onInput={({ target }) => setIsTyping(isTextField(target))}
                 onBlur={() => setIsTyping(false)}
               >
@@ -381,6 +452,31 @@ function ChartAutomationEditor({
                       setDraft((draft) => ({ ...draft, blueprint }))
                     }
                     isTryOpenAtFirst={false}
+                    startAt={at}
+                    onShowProgram={(step) => lookInto([{ chart: saved.id, step }])}
+                    shownProgram={
+                      look[0] && {
+                        step: look[0].step,
+                        content: (
+                          <Suspense fallback={<div />}>
+                            <ProgramPreview
+                              key={look.map(({ chart, step }) => `${chart} ${step}`).join()}
+                              id={saved.id}
+                              draft={draft}
+                              look={look}
+                              onLook={lookInto}
+                              onEdit={(change) =>
+                                setDraft((draft) => ({
+                                  ...draft,
+                                  blueprint: change(draft.blueprint),
+                                }))
+                              }
+                              onOpen={(program) => void openProgram(program)}
+                            />
+                          </Suspense>
+                        ),
+                      }
+                    }
                     {...(dataTypes && { dataTypes })}
                     collections={collections}
                     creating={creating}
@@ -394,6 +490,7 @@ function ChartAutomationEditor({
                 title={saved.title}
                 blueprint={draft.blueprint}
                 files={draft.files}
+                firstPath={file}
                 onChangeFiles={(files) => setDraft((draft) => ({ ...draft, files }))}
                 onUploadProblem={(text) => setFailure(text ? { text, isStale: false } : undefined)}
                 diagnostics={saved.check?.diagnostics ?? null}

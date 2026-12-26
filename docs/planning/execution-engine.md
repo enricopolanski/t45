@@ -113,6 +113,7 @@ People draw charts in T45's UI and explain the rules in comments. T45 turns the 
 
 - **Programmers write the rules, stakeholders describe them.** We don't have to invent a language for conditions, and an automation can change without a release of T45.
 - **The definition is generated, not written.** Programmers import it, so the compiler tells them what a changed drawing still needs.
+- **A drawing can be the program of another.** What sets it off is what the program gets, and each of its ends is one of the program's answers, so a program needs no second description and can be drawn later than the chart that uses it.
 - **Comments are part of the chart, not notes in the code.** That's why they're still there when someone opens the drawing again.
 
 ## Not part of this design

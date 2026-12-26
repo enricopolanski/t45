@@ -48,6 +48,12 @@ const make = Effect.gen(function* () {
       Effect.flatMap(decodeSummaries),
       Effect.orDie,
     ),
+    /** With their drawings and code, without the archived ones. */
+    listWhole: sql`SELECT ${summaryColumns}, blueprint, files FROM chart_automations
+        WHERE NOT is_archived ORDER BY created_at, id`.pipe(
+      Effect.flatMap(decodeRows),
+      Effect.orDie,
+    ),
     get,
     /** The automation, then again after each change to it; null once it is archived. */
     watch: (id: ChartAutomationId) =>

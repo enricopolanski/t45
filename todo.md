@@ -27,6 +27,12 @@
 - [ ] Exercise the workflow assistant inside a real microVM on a machine with KVM: confirm that the MCP process runs in `/work`, a reply written through `sandbox.write` wakes its filesystem watcher, and all five operations return confirmed results. Local bundled-tool checks do not verify guest filesystem notifications.
 - [ ] Use the seeded Workflow designer in a real conversation to produce and save a blueprint; the seed, shared schemas and packaged tools have been checked separately.
 
+## Data types
+
+- [ ] More precise types for data. Today "a list of articles" is also fulfilled by an empty list, and a price can be negative.
+  - Lists and texts that can't be empty.
+  - Numbers that are positive, whole and so on.
+
 ## Programs instead of agents
 
 An idea to work out, not a decided design. To the engine an agent is already just one implementation of a program: a chart sees only its input, its messages and how it stopped. In the rest of T45, people build automations from agents, and only people and agents have an id and a role of their own.

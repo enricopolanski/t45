@@ -19,6 +19,7 @@ import {
   stops,
   type Trigger,
 } from "./blueprint.ts";
+import { getProgramPath } from "./programs.ts";
 import { formats } from "./types.ts";
 
 function writeFormat(type: keyof typeof formats) {
@@ -269,12 +270,12 @@ export function writeStarterFiles(blueprint: Blueprint): Readonly<Record<string,
   const states = blueprint.states.map(({ name }) => name).filter((name) => words.has(name));
   const imports = [
     `import ${wrap("{", ["chart", ...states], "}")} from "./${CHART_PATH}";`,
-    ...started.map(({ name }) => `import { program as ${name} } from "./programs/${name}.ts";`),
+    ...started.map(({ name }) => `import { program as ${name} } from "./${getProgramPath(name)}";`),
   ];
   return {
     [ENTRY_PATH]: `${imports.join("\n")}\n\n${machine}\n`,
     ...Object.fromEntries(
-      started.map((program) => [`programs/${program.name}.ts`, writeProgramStarter(program)]),
+      started.map((program) => [getProgramPath(program.name), writeProgramStarter(program)]),
     ),
   };
 }

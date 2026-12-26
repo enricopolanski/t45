@@ -17,7 +17,7 @@ export function toWords(name: string) {
 }
 const plainLetters: Readonly<Record<string, string>> = { ä: "ae", ö: "oe", ü: "ue", ß: "ss" };
 /** Without the letters that names in code can't have: "Prüfung" becomes "Pruefung". */
-export const toPlainLetters = (words: string) =>
+const toPlainLetters = (words: string) =>
   words
     .normalize("NFC")
     .replaceAll(/[äöüß]/g, (letter) => plainLetters[letter]!)
@@ -33,6 +33,13 @@ export const toName = (words: string) =>
     .filter(Boolean)
     .map(toUpperFirst)
     .join("");
+/** Words as the name of a message: "is it paid" becomes "IS_IT_PAID". */
+export const toMessageName = (words: string) =>
+  toPlainLetters(words)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .join("_")
+    .toUpperCase();
 /** What people call a field. */
 export const toLabel = ({ name, label }: Field) => label ?? toWords(name);
 /** A field's name from what people call it: "Due date" becomes `dueDate`, and "Fälligkeit" keeps its label. */

@@ -25,6 +25,7 @@ export type {
   Field,
   FieldType,
   Payload,
+  ProgramImplementation,
   SimpleType,
   Stop,
   Trigger,

@@ -1656,6 +1656,9 @@ export const it = {
   "It starts with a small example drawing for you to change.":
     "Inizia con un piccolo disegno di esempio da modificare.",
   "e.g. Approve an invoice": "es. Approvare una fattura",
+  "Used in 1 place": "Usato in 1 punto",
+  "Used in {0} places": "Usato in {0} punti",
+  "you came from here": "vieni da qui",
   Drawing: "Disegno",
   Code: "Codice",
   "Saving…": "Salvataggio…",

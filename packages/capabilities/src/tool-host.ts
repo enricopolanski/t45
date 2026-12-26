@@ -71,6 +71,7 @@ const operations = Workflows.omit("workflows.watchStep")
       "chartAutomations.archive",
       "chartAutomations.create",
       "chartAutomations.check",
+      "chartAutomations.listUses",
     ),
     DataTypes.omit("dataTypes.remove"),
   )

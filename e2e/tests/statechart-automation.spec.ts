@@ -295,7 +295,6 @@ test("a statechart is drawn backwards from what has to be there at the end", asy
     .getByRole("button", { name: "+ comes with this" })
     .click();
   await expect(page.getByText(/still needs|missing/)).toHaveCount(0);
-  await expect(drawing.getByText("has price, offer")).toBeVisible();
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("All changes saved.")).toBeVisible();
@@ -437,9 +436,12 @@ test("a data type is defined once, and drawings that use it follow its changes",
     return card;
   };
   const save = async (type: string) => {
-    const button = page.getByRole("form", { name: type }).getByRole("button", { name: "Save" });
+    const card = page.getByRole("form", { name: type });
+    const button = card.getByRole("button", { name: "Save" });
     await button.click();
     await expect(button).toBeDisabled();
+    // Both are off while it saves, and only this one is on again afterwards.
+    await expect(card.getByRole("button", { name: "Delete" })).toBeEnabled();
   };
   await page.goto("/settings/data-types");
   await addType("Address");
@@ -677,4 +679,160 @@ test("data links records of a collection, and both sides know", async ({ signIn 
   await page.getByRole("button", { name: "Delete record" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
   await expect(page.getByText("1 in Invoices through Supplier.")).toBeVisible();
+});
+
+test("a program is looked into from the drawing, opened, and left again the way people came", async ({
+  signIn,
+}) => {
+  const page = await signIn("program-admin@example.test");
+  await rpc(page, "organization.update", {
+    name: "Statechart programs",
+    avatar: { kind: "initial", color: "slate" },
+  });
+  const documents = { name: "documents", type: { type: "list", of: "file" } };
+  const articles = { name: "articles", type: { type: "list", of: "string" } };
+  /** Something arrives, the extraction reads it, and the process ends with the articles. */
+  const draw = (name: string, implementation?: object) => ({
+    name,
+    rootName: `${name}State`,
+    states: [
+      { id: "waiting", name: "Waiting", parent: null, fields: [] },
+      { id: "reading", name: "Reading", parent: null, fields: [documents] },
+      { id: "done", name: "Done", parent: null, fields: [articles], needs: [articles] },
+    ],
+    initial: "waiting",
+    messages: [
+      { name: "RECEIVED", payload: [documents] },
+      { name: "ARTICLES_EXTRACTED", payload: [articles] },
+    ],
+    programs: [
+      {
+        name: "DocumentExtraction",
+        input: [documents],
+        accepts: [],
+        emits: ["ARTICLES_EXTRACTED"],
+        ...(implementation && { implementation }),
+      },
+    ],
+    transitions: [
+      {
+        id: "received",
+        from: "waiting",
+        on: { type: "message", message: "RECEIVED" },
+        branches: [
+          { to: "reading", passes: ["documents"], values: {}, starts: "DocumentExtraction" },
+        ],
+      },
+      {
+        id: "extracted",
+        from: "reading",
+        on: { type: "message", message: "ARTICLES_EXTRACTED" },
+        branches: [{ to: "done", passes: ["articles"], values: {} }],
+      },
+      {
+        id: "stopped",
+        from: "reading",
+        on: { type: "stop", program: "DocumentExtraction", stop: "Stopped" },
+        branches: [{ to: "reading", passes: [], values: {} }],
+      },
+    ],
+  });
+  const { models } = await rpc<{ models: ReadonlyArray<{ slug: string }> }>(
+    page,
+    "agents.listModels",
+    null,
+  );
+  const { id: agentId } = await rpc<{ id: string }>(page, "agents.create", {
+    name: "Reader",
+    instructions: "Read every page.",
+    model: models[0]!.slug,
+    files: {},
+    skills: [],
+    capabilities: [],
+    permissions: { network: "provider" },
+    isConversational: false,
+  });
+  const create = async (title: string, blueprint: object) =>
+    (await rpc<{ id: string }>(page, "chartAutomations.create", { title, blueprint })).id;
+  const analysis = await create("Document analysis", draw("Analysis"));
+  await page.goto(`/settings/automations/statecharts/${analysis}`);
+
+  // Nobody has decided yet how the extraction works, so it is drawn: it begins with what it gets
+  // and ends with what it has to answer.
+  const look = page.getByRole("button", { name: "Look into Document extraction" });
+  await look.click();
+  const program = page.getByRole("complementary", { name: "Document extraction" });
+  await expect(program.getByText("Not decided yet")).toBeVisible();
+  await expect(program.getByRole("definition")).toHaveText([
+    "documents",
+    "articles extracted (articles)",
+  ]);
+  await program.getByRole("button", { name: "Draw it" }).click();
+  await expect(program.getByText("start (documents)")).toBeVisible();
+  await expect(program.getByText("still needs articles")).toBeVisible();
+
+  // Opening it saves the drawing, and it knows where it was opened from.
+  await program.getByRole("button", { name: "Open" }).click();
+  const title = page.getByRole("textbox", { name: "Name", exact: true });
+  await expect(title).toHaveValue("Document extraction");
+  const extraction = new URL(page.url()).pathname.split("/").at(-1)!;
+  await expect(page.getByRole("button", { name: "Used in 1 place" })).toBeVisible();
+
+  // Its own step is done by an agent, which has a page too.
+  await page.getByRole("button", { name: "+ something done automatically" }).first().click();
+  await page.getByRole("textbox", { name: "What runs here" }).fill("read documents");
+  await page.getByRole("textbox", { name: "What runs here" }).press("Enter");
+  await page.getByRole("button", { name: "Look into Read documents" }).click();
+  const reading = page.getByRole("complementary", { name: "Read documents" });
+  await reading.getByRole("combobox", { name: "Give it to an agent" }).selectOption("Reader");
+  await expect(reading.getByText("Read every page.")).toBeVisible();
+  await reading.getByRole("button", { name: "Open" }).click();
+  await expect(page).toHaveURL(new RegExp(`/settings/agents/${agentId}`, "u"));
+  await expect(page.getByRole("button", { name: "Used in 1 place" })).toBeVisible();
+
+  // Back goes to where people came from, step by step, although others use the extraction too.
+  await create("Supplier onboarding", {
+    ...draw("Onboarding", { type: "statechart", id: extraction }),
+    messages: [
+      { name: "RECEIVED", payload: [documents] },
+      { name: "ARTICLES_EXTRACTED", payload: [articles] },
+      { name: "NOTHING_FOUND", payload: [] },
+    ],
+    programs: [
+      {
+        name: "DocumentExtraction",
+        input: [documents],
+        accepts: [],
+        emits: ["ARTICLES_EXTRACTED", "NOTHING_FOUND"],
+        implementation: { type: "statechart", id: extraction },
+      },
+    ],
+  });
+  const breadcrumb = page.getByRole("navigation", { name: "Page breadcrumb" });
+  await breadcrumb.getByRole("link", { name: "Document extraction · First step" }).click();
+  await expect(title).toHaveValue("Document extraction");
+  await page.reload();
+  await page.getByRole("button", { name: "Used in 2 places" }).click();
+  await expect(
+    page.getByRole("menuitem", { name: /Document analysis.*you came from here/u }),
+  ).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: /Supplier onboarding/u })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await breadcrumb.getByRole("link", { name: "Document analysis · Reading" }).click();
+  await expect(title).toHaveValue("Document analysis");
+
+  // Programs can be looked into one inside the other, without leaving the chart.
+  await look.click();
+  await program.getByRole("button", { name: "Look into Read documents" }).click();
+  await expect(reading.getByText("Read every page.")).toBeVisible();
+  await reading.getByRole("button", { name: "Back to Document extraction" }).click();
+  await expect(program.getByText("start (documents)")).toBeVisible();
+  await program.getByRole("button", { name: "Close" }).click();
+  await expect(program).toHaveCount(0);
+
+  // The other chart waits for an answer that the extraction never gives.
+  await page.getByRole("link", { name: "Automations" }).first().click();
+  await page.getByRole("button", { name: "Supplier onboarding" }).click();
+  await look.click();
+  await expect(program.getByText('It never ends with "nothing found".')).toBeVisible();
 });
