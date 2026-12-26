@@ -151,3 +151,18 @@ it("a patch passes only data that is there, and never writes it on a state alone
   const needing = change(review, { states: [{ ...paid, fields: [], needs: [amount] }] });
   assert.deepEqual(needing.states.find(({ id }) => id === "paid")?.fields, [amount]);
 });
+
+it("a changed state keeps its needs and its description until the patch says otherwise", () => {
+  const amount = { name: "amount", type: "number" } as const;
+  const paid = { id: "paid", name: "Paid", parent: null, fields: [] };
+  const paidOf = (blueprint: Blueprint) => blueprint.states.find(({ id }) => id === "paid");
+  const needing = change(review, { states: [{ ...paid, needs: [amount] }] });
+
+  const described = change(needing, { states: [{ ...paid, description: "It is paid." }] });
+  assert.deepEqual(paidOf(described)?.needs, [amount]);
+  assert.deepEqual(paidOf(described)?.fields, [amount]);
+
+  const freed = change(described, { states: [{ ...paid, needs: [] }] });
+  assert.deepEqual(paidOf(freed)?.fields, []);
+  assert.strictEqual(paidOf(freed)?.description, "It is paid.");
+});

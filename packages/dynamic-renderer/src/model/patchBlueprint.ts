@@ -34,7 +34,8 @@ export const BlueprintPatch = Schema.Struct({
   rootName: Schema.optionalKey(rootName),
   initial: Schema.optionalKey(initial),
   states: Schema.optionalKey(states).annotate({
-    description: "New ones, and changed ones in full under the id they have.",
+    description:
+      "New ones, and changed ones in full under the id they have. A changed one that leaves out `needs` or `description` keeps what it has: send `[]` when it no longer needs anything.",
   }),
   messages: Schema.optionalKey(messages).annotate({
     description: "New ones, and changed ones in full under the name they have.",
@@ -61,6 +62,13 @@ function put<Item>(
     ...[...byKey.values()].filter((item) => !known.has(keyOf(item))),
   ];
 }
+
+/** `changed` with the needs and descriptions it leaves out, as they are in `current`. */
+const keepUnsaid = (current: readonly BlueprintState[], changed: readonly BlueprintState[]) =>
+  changed.map((state): BlueprintState => {
+    const { needs, description } = current.find(({ id }) => id === state.id) ?? {};
+    return { ...(needs && { needs }), ...(description && { description }), ...state };
+  });
 
 /** Parents before their children. */
 function sortStates(states: readonly BlueprintState[]) {
@@ -125,7 +133,7 @@ export function patchBlueprint(
     states:
       patch.states === undefined
         ? next.states
-        : sortStates(put(next.states, patch.states, ({ id }) => id)),
+        : sortStates(put(next.states, keepUnsaid(next.states, patch.states), ({ id }) => id)),
     messages: put(next.messages, patch.messages, ({ name }) => name),
     programs: put(next.programs, patch.programs, ({ name }) => name),
     transitions: put(next.transitions, patch.transitions, ({ id }) => id),
