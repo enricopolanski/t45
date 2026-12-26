@@ -26,6 +26,7 @@
   },
   "dependencies": {
     "@opencode/schema": "catalog:",
+    "@t45/execution-engine": "workspace:*",
     "effect": "catalog:"
   },
   "devDependencies": {

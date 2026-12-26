@@ -1,4 +1,6 @@
 import * as AutomationRepository from "../automations/AutomationRepository.ts";
+import * as DataTypeRepository from "../automations/DataTypeRepository.ts";
+import * as Schedules from "../automations/Schedules.ts";
 import * as WorkflowRepository from "../workflows/WorkflowRepository.ts";
 import * as NotificationRepository from "../workflows/NotificationRepository.ts";
 import * as UserRepository from "../org/UserRepository.ts";
@@ -11,6 +13,7 @@ import type { Session } from "@opencode/schema/session";
 import { agents as presets } from "@t45/capabilities/agents";
 import { stepOperations } from "@t45/capabilities/steps";
 import { stepScripts } from "@t45/capabilities/step-scripts";
+import { statechartDrawing } from "@t45/capabilities/statechart-drawing";
 import { projectOperations } from "@t45/capabilities/projects";
 import { workflowDrafting } from "@t45/capabilities/workflows";
 import { webBrowser } from "@t45/capabilities/browser";
@@ -38,10 +41,15 @@ import * as CollectionService from "../collections/CollectionService.ts";
 import * as ServerConfig from "../config.ts";
 import * as CommandLogRepository from "../persistence/CommandLogRepository.ts";
 import * as Postgres from "../persistence/Postgres.ts";
+import * as ActorRepository from "../engine/ActorRepository.ts";
+import * as BuildVersion from "../engine/BuildVersion.ts";
+import * as DefinitionRepository from "../engine/DefinitionRepository.ts";
+import * as Engine from "../engine/Engine.ts";
 import * as FakeRunner from "../runner/FakeRunner.testkit.ts";
 import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
 import { ChatService, type Member } from "./ChatService.ts";
+import * as ChartAutomationRepository from "../automations/ChartAutomationRepository.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
 import * as ProjectRepository from "../workflows/ProjectRepository.ts";
 
@@ -57,6 +65,7 @@ const seedPresets = Effect.gen(function* () {
   yield* (yield* CapabilityRepository.CapabilityRepository).saveAll([
     stepOperations,
     stepScripts,
+    statechartDrawing,
     projectOperations,
     workflowDrafting,
     webBrowser,
@@ -84,6 +93,8 @@ const seedPresets = Effect.gen(function* () {
 const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      ActorRepository.layer,
+      DefinitionRepository.layer,
       AutomationRepository.layer,
       ChatRepository.layer,
       UserRepository.layer,
@@ -95,6 +106,7 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       AttachmentRepository.layer,
       AgentRepository.layer,
       SkillRepository.layer,
+      DataTypeRepository.layer,
       CapabilityRepository.layer,
       CollectionRepository.layer,
       CollectionRecordRepository.layer,
@@ -103,6 +115,8 @@ const layerPersistence = Layer.effectDiscard(seedPresets).pipe(
       Layer.provideMerge(ChatDisks.layerDirectory),
       Layer.provideMerge(BlobStore.layer),
       Layer.provideMerge(Restarts.layerNode),
+      Layer.provideMerge(BuildVersion.layerCommit),
+      Layer.provideMerge(Schedules.layerWakeupsNode),
       // The fake runner relays no requests, so its own API is never called.
       Layer.provideMerge(OwnApi.layerLoopback),
       Layer.provideMerge(ServerConfig.testLayer("t3-chats-")),
@@ -129,11 +143,18 @@ const seedApiKey = Effect.gen(function* () {
   );
 }).pipe(Effect.orDie);
 
+/** What a server start builds over what an earlier one left. */
+export const layerServerStart = Engine.layerResumed.pipe(
+  Layer.provideMerge(WorkflowService.layer),
+  Layer.provideMerge(ChatService.layer),
+  Layer.provideMerge(Engine.layer),
+  Layer.provideMerge(ChartAutomationRepository.layer),
+);
+
 /** Chats over a fresh database. */
-export const layer = WorkflowService.layer.pipe(
+export const layer = layerServerStart.pipe(
   Layer.provideMerge(Layer.effectDiscard(seedApiKey)),
   Layer.provideMerge(CollectionService.layer),
-  Layer.provideMerge(ChatService.layer),
   Layer.provideMerge(FakeRunner.layer),
   Layer.provideMerge(layerPersistence),
 );
@@ -198,6 +219,7 @@ export const seedChat = (chat: {
             ownerUserId: chat.ownerUserId,
             projectId: null,
             stepId: null,
+            chartAutomationId: null,
           }
         : {
             kind: "automation",

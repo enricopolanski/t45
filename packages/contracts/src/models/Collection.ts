@@ -20,6 +20,7 @@ import {
   RecordTableColumns as CollectionColumnOrder,
   valuesProblem,
 } from "./Field.ts";
+import { ClassName } from "./Blueprint.ts";
 import type { Role } from "./User.ts";
 import { StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
 
@@ -214,6 +215,13 @@ export class Collection extends Schema.Opaque<Collection>()(
     title: Title,
     fields: Fields,
     primaryKeyFieldId: FieldPathSegment,
+    /** What its records are, such as suppliers: it has exactly those fields. */
+    dataType: Schema.optionalKey(
+      ClassName.annotate({
+        description:
+          "The data type that the records are. The collection has exactly its fields, with ids such as data-name, and follows its changes: send no fields of its own.",
+      }),
+    ),
     /** Table order; fields without an entry follow in their definition order. */
     columnOrder: Schema.optionalKey(CollectionColumnOrder),
     /**
@@ -362,11 +370,11 @@ export const relinkProblem = (
   after: FieldValues,
 ) => {
   const relinked = foreignKeys(fields, before).find(
-    ({ field, recordKey }) => after[field.id] !== undefined && after[field.id] !== recordKey,
+    ({ path, recordKey }) => after[path] !== undefined && after[path] !== recordKey,
   );
   return relinked === undefined
     ? null
-    : `${relinked.field.id} links ${relinked.recordKey}: clear it and save before linking another record.`;
+    : `${relinked.path} links ${relinked.recordKey}: clear it and save before linking another record.`;
 };
 
 const isSameField = Schema.toEquivalence(Field);
@@ -487,6 +495,10 @@ export const showsPage = (asked: string, stored: string): boolean => {
 };
 
 const REFUSALS = {
+  title_taken: "There is already a collection with this name.",
+  unknown_data_type: "There is no such data type.",
+  data_type_fields:
+    "This collection has the fields of its data type, and no others: change the data type.",
   invalid_primary_key:
     "Choose one of the collection's own top-level text or link fields as its primary key.",
   invalid_record: "Those values don't fit the collection's fields.",

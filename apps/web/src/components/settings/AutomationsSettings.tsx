@@ -2,7 +2,7 @@ import { useLocale, useTranslation } from "~/i18n/locale";
 import { type Automation, webhookPath } from "@t45/contracts/models/Automation";
 import { canUse } from "@t45/contracts/models/Agent";
 import type { AutomationRun, AutomationSummary } from "@t45/contracts/resources/Automations";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import * as DateTime from "effect/DateTime";
 import {
   ArchiveIcon,
@@ -17,6 +17,7 @@ import {
   PlusIcon,
   SquareIcon,
   TimerIcon,
+  WorkflowIcon,
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
@@ -26,7 +27,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useRowKeys } from "../../hooks/useRowKeys";
 import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
-import { agentsList, stepAutomationList } from "../../state/agents";
+import { agentsList, chartAutomationList, stepAutomationList } from "../../state/agents";
 import { appAtomRegistry } from "../../state/atomRegistry";
 import { apiWatch, useApiQuery } from "../../state/rpc";
 import { useSession } from "../../state/session";
@@ -59,6 +60,7 @@ import { RunHistory } from "../work/RunPage";
 import { RUN_STATUSES, RunDetail } from "../work/StepPage";
 import { runNumber, runTitle } from "../work/workLogic";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
+import { NewAutomationDialog } from "./NewAutomationDialog";
 import {
   draftOf,
   type DraftPhase,
@@ -84,6 +86,9 @@ export function AutomationsSettings({
   const t = useTranslation();
   const automationsQuery = useApiQuery(automationList);
   const automations = automationsQuery.data;
+  const chartAutomations = useApiQuery(chartAutomationList);
+  const navigate = useNavigate();
+  const [isChoosing, setIsChoosing] = useState(false);
   const [editor, setEditor] = useState<{ automation: Automation | null } | null>(null);
   const selected = automations?.find(({ id }) => id === selectedId) ?? null;
   const shown = selected === null ? (automations ?? []) : [selected];
@@ -128,12 +133,26 @@ export function AutomationsSettings({
               <span className="min-w-0">{automation.title}</span>
             </AutomationNavButton>
           ))}
-          <Button
-            size="sm"
-            variant="outline"
-            className="mt-3"
-            onClick={() => setEditor({ automation: null })}
-          >
+          {(chartAutomations.data ?? []).map(({ id, title }) => (
+            <AutomationNavButton
+              key={id}
+              isCurrent={false}
+              onSelect={() =>
+                void navigate({ to: "/settings/automations/statecharts/$id", params: { id } })
+              }
+            >
+              <span
+                role="img"
+                aria-label={t("Statechart")}
+                className="flex size-5 shrink-0 items-center justify-center rounded-full bg-success/8 text-success-foreground"
+              >
+                <WorkflowIcon aria-hidden className="size-3" />
+              </span>
+              <span className="min-w-0">{title}</span>
+            </AutomationNavButton>
+          ))}
+          {chartAutomations.error !== null && <ErrorText text={chartAutomations.error} />}
+          <Button size="sm" variant="outline" className="mt-3" onClick={() => setIsChoosing(true)}>
             <PlusIcon aria-hidden />
             {t("New automation")}
           </Button>
@@ -191,6 +210,15 @@ export function AutomationsSettings({
           </ol>
         </section>
       )}
+      {isChoosing ? (
+        <NewAutomationDialog
+          onSelectAgent={() => {
+            setIsChoosing(false);
+            setEditor({ automation: null });
+          }}
+          onClose={() => setIsChoosing(false)}
+        />
+      ) : null}
       {editor ? (
         <AutomationEditorDialog
           automation={editor.automation}

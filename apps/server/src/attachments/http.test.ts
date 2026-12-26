@@ -22,6 +22,7 @@ import { SESSION_COOKIE_NAME } from "../auth/http.ts";
 import * as Fixture from "../chats/Chats.testkit.ts";
 import * as CollectionRecordRepository from "../collections/CollectionRecordRepository.ts";
 import * as CollectionRepository from "../collections/CollectionRepository.ts";
+import * as DataTypeRepository from "../automations/DataTypeRepository.ts";
 import * as CollectionService from "../collections/CollectionService.ts";
 import * as ServerConfig from "../config.ts";
 import * as AttachmentRepository from "./AttachmentRepository.ts";
@@ -144,7 +145,11 @@ describe("attachment routes", () => {
     Layer.provideMerge(
       CollectionService.layer.pipe(
         Layer.provideMerge(
-          Layer.mergeAll(CollectionRepository.layer, CollectionRecordRepository.layer),
+          Layer.mergeAll(
+            CollectionRepository.layer,
+            CollectionRecordRepository.layer,
+            DataTypeRepository.layer,
+          ),
         ),
       ),
     ),

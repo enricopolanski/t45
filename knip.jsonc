@@ -7,6 +7,12 @@
     // The overrides in pnpm-workspace.yaml use catalog entries, and knip doesn't read overrides.
     "catalog": "off",
   },
+  // The chart editor loads these examples with `import.meta.glob`, which knip doesn't follow.
+  "ignoreIssues": {
+    "packages/execution-engine/src/examples/decisions/*.ts": ["exports"],
+    // Only the module that bundle.ts writes around each program imports `serve`.
+    "packages/execution-engine/src/guest.ts": ["exports"],
+  },
   "workspaces": {
     ".": {
       // Keep vendored reference repositories outside the root project.
@@ -36,9 +42,17 @@
     },
     "apps/runner": {
       // The OpenCode Worker's `main` is built by scripts/build-opencode-worker.ts.
-      "entry": ["cloudflare/opencode-worker.ts", "scripts/build-opencode-worker.ts"],
-      // `cloudflare:workers` is a module of the Workers runtime, not a package.
-      "ignoreDependencies": ["cloudflare"],
+      // The tests bundle the programs, and start the other two as processes of their own.
+      "entry": [
+        "cloudflare/opencode-worker.ts",
+        "scripts/build-opencode-worker.ts",
+        "tests/programs/*.ts",
+        "tests/crowded-runner.ts",
+        "tests/stranded-runner.ts",
+      ],
+      // `cloudflare:workers` is a module of the Workers runtime, not a package. WorkerdPlace.ts
+      // resolves workerd for the path of its binary.
+      "ignoreDependencies": ["cloudflare", "workerd"],
     },
     "apps/web": {
       // The tsconfig plugin name is read by the Effect diagnostics that `effect-tsgo patch` adds to tsgo.

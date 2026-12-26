@@ -59,7 +59,7 @@ const CollectionDraft = Schema.Struct({
 export const CollectionOperations = RpcGroup.make(
   /** An admin creates collections. */
   Rpc.make("create", {
-    payload: CollectionDraft,
+    payload: { ...CollectionDraft.fields, dataType: Collection.fields.dataType },
     success: Collection,
     error: CollectionErrors,
   }),
@@ -79,6 +79,25 @@ export const CollectionOperations = RpcGroup.make(
     },
     /** Null when the collection holds no record with that key. */
     success: Schema.NullOr(CollectionRecordView),
+    error: CollectionErrors,
+  }),
+  /** The records that link this one, by the fields that do, in the collections the caller reads. */
+  Rpc.make("listLinks", {
+    payload: {
+      collectionId: StringId,
+      key: TrimmedNonEmptyString.annotate({ description: "The record's primary key value." }),
+    },
+    success: Schema.Array(
+      Schema.Struct({
+        collectionId: StringId,
+        title: Schema.String,
+        /** The field that links, with the groups it lies in. */
+        label: Schema.String,
+        recordCount: Schema.Int,
+        /** The first of them. */
+        keys: Schema.Array(Schema.String),
+      }),
+    ),
     error: CollectionErrors,
   }),
   /** The records with these primary key values; keys the collection holds no record for are left out. */

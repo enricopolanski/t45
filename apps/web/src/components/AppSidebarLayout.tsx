@@ -42,8 +42,8 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
   const t = useTranslation();
   const pathname = useLocation({ select: (location) => location.pathname });
   const isAdmin = useIsAdmin();
-  // A step's chat takes the rails' place.
-  const isStepChat = useSearch({ strict: false, select: (search) => search.chat === true });
+  // The chat beside a step or a statechart takes the rails' place.
+  const isChatBeside = useSearch({ strict: false, select: (search) => search.chat === true });
   useTrackMainAppLocation();
   useOrganizationFavicon();
   const showSettingsSidebar =
@@ -52,7 +52,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
 
   return (
     <SidebarProvider>
-      {isStepChat ? null : (
+      {isChatBeside ? null : (
         <Sidebar role="navigation" aria-label={showSettingsSidebar ? t("Settings") : t("Main")}>
           {showSettingsSidebar ? (
             <>
@@ -66,7 +66,7 @@ export function AppSidebarLayout({ children }: { children: ReactNode }) {
       )}
       {children}
       <SidebarControl />
-      {isStepChat ? null : <SupportButton />}
+      {isChatBeside ? null : <SupportButton />}
     </SidebarProvider>
   );
 }

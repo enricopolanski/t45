@@ -119,7 +119,7 @@ const makeOrigins = Effect.gen(function* () {
     sql<{ readonly origin: unknown }>`SELECT jsonb_build_object('chatId', chat_id,
       'kind', CASE WHEN owner_user_id IS NULL THEN 'automation' ELSE 'conversation' END,
       'ownerUserId', owner_user_id, 'projectId', project_id, 'stepId', step_id,
-      'trigger', trigger) AS origin
+      'chartAutomationId', chart_automation_id, 'trigger', trigger) AS origin
       FROM chat_origins WHERE ${where}`.pipe(
       Effect.flatMap((rows) => Effect.forEach(rows, (row) => decodeOrigin(row.origin))),
       Effect.orDie,
@@ -134,16 +134,21 @@ const makeOrigins = Effect.gen(function* () {
   return {
     get,
     insert: (origin: ChatOrigin) =>
-      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id, trigger)
+      sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id,
+        chart_automation_id, trigger)
       VALUES (${origin.chatId}, ${origin.kind === "conversation" ? origin.ownerUserId : null},
         ${origin.kind === "conversation" ? origin.projectId : null},
         ${origin.kind === "conversation" ? origin.stepId : null},
+        ${origin.kind === "conversation" ? origin.chartAutomationId : null},
         ${origin.kind === "automation" ? encodeTrigger(origin.trigger) : null}::jsonb)`.pipe(
         Effect.asVoid,
         Effect.orDie,
       ),
-    /** The conversations `ownerUserId` holds on a ticket step, latest first. */
-    listOnStep: (ownerUserId: string, stepId: string) =>
+    /** The conversations `ownerUserId` holds on a ticket step or a statechart automation, latest first. */
+    listHeldOn: (
+      ownerUserId: string,
+      place: { readonly stepId: string } | { readonly chartAutomationId: string },
+    ) =>
       sql<{
         readonly chatId: ChatId;
         readonly agentId: string;
@@ -151,7 +156,11 @@ const makeOrigins = Effect.gen(function* () {
       }>`SELECT
           o.chat_id AS "chatId", c.agent_id AS "agentId", c.title AS "title" FROM chat_origins o
           JOIN chats c ON c.id = o.chat_id
-          WHERE o.owner_user_id = ${ownerUserId} AND o.step_id = ${stepId}
+          WHERE o.owner_user_id = ${ownerUserId} AND c.deleted_at IS NULL AND ${
+            "stepId" in place
+              ? sql`o.step_id = ${place.stepId}`
+              : sql`o.chart_automation_id = ${place.chartAutomationId}`
+          }
           ORDER BY c.created_at DESC, c.id DESC`.pipe(Effect.orDie),
     /** The ticket's steps that currently have a running automation chat. */
     runningStepIds: (ticketId: string) =>
@@ -346,10 +355,25 @@ const make = Effect.gen(function* () {
       readonly agentId: Agent["id"];
       readonly title: string | null;
       readonly at: string;
+      /** The actor of the automation's run it is a phase of. */
+      readonly automationRunId?: string;
     }) =>
-      sql`INSERT INTO chats (id, agent_id, title, created_at, updated_at)
+      sql`INSERT INTO chats (id, agent_id, title, created_at, updated_at, automation_run_id)
         VALUES (${row.id}, ${row.agentId}, ${row.title},
-          ${row.at}, ${row.at})`.pipe(Effect.asVoid, Effect.orDie),
+          ${row.at}, ${row.at}, ${row.automationRunId ?? null})`.pipe(Effect.asVoid, Effect.orDie),
+    /** The actor of the automation's run the chat is a phase of; null for any other chat. */
+    automationRunId: (chatId: ChatId) =>
+      sql<{ readonly runId: string | null }>`SELECT automation_run_id AS "runId" FROM chats
+        WHERE id = ${chatId}`.pipe(
+        Effect.map(([row]) => row?.runId ?? null),
+        Effect.orDie,
+      ),
+    /** Until the transaction ends, nobody else gives out places in the run queue. */
+    lockRunQueue: (name: string) =>
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${`run-queue:${name}`}, 0))`.pipe(
+        Effect.asVoid,
+        Effect.orDie,
+      ),
     list: (member: Member) =>
       sql`SELECT c.id, c.agent_id AS "agentId", c.title, c.status, c.reports, c.updated_at AS "lastActivityAt",
           a.name AS "agentName", o.project_id AS "projectId", p.name AS "projectName"
@@ -385,7 +409,7 @@ const make = Effect.gen(function* () {
         Effect.map((rows) => rows.length > 0),
         Effect.orDie,
       ),
-    /** The chats whose execution is owed, which a server start runs again. */
+    /** The chats whose execution is owed, which a server start runs again or settles. */
     owed: sql<{ readonly id: ChatId }>`SELECT id FROM chats
         WHERE deleted_at IS NULL AND status = 'running' ORDER BY id`.pipe(
       Effect.map((rows) => rows.map((row) => row.id)),

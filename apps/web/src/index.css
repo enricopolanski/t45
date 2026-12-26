@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The chart designer's components are in a package of their own. */
+@source "../../../packages/dynamic-renderer/src/reading";
 
 :root {
   color-scheme: light;

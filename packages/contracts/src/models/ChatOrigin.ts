@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { AutomationId } from "./Automation.ts";
+import { ChartAutomationId } from "./ChartAutomation.ts";
 import { ChatId, type ChatStatus } from "./Chat.ts";
 import { StringId } from "./primitives.ts";
 
@@ -58,6 +59,8 @@ const Conversation = Schema.Struct({
   projectId: Schema.NullOr(StringId),
   /** The ticket step the conversation is held on, whose tools its agent gets. */
   stepId: Schema.NullOr(StringId),
+  /** The statechart automation the conversation is held on, whose drawing its agent edits. */
+  chartAutomationId: Schema.NullOr(ChartAutomationId),
 });
 export const AutomationOrigin = Schema.Struct({
   kind: Schema.Literal("automation"),

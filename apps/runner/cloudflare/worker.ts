@@ -1,9 +1,6 @@
-import {
-  AnswerInvalid,
-  ExecutionFailed,
-  QuestionGone,
-  RunnerRpcs,
-} from "@t45/contracts/resources/Runner";
+import { CheckFailed } from "@t45/contracts/models/ChartAutomation";
+import { AnswerInvalid, QuestionGone, RunnerRpcs } from "@t45/contracts/resources/Runner";
+import { AlreadyStarted, NotRunning } from "@t45/execution-engine/protocol";
 import { env } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,73 +10,36 @@ import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 
-import { makeScripts, ScriptSandbox } from "../src/Scripts.ts";
-import type { ScriptResult } from "./calculation.ts";
-import { decodeLine, ExecutionRequestJson } from "./execution.ts";
-import { runInIsolate, runsInIsolate } from "./isolate.ts";
+import { execute, executionOf, scripts } from "./machine.ts";
+import { decodeEvent, RunRequestJson } from "./program-run.ts";
 
 export { Calculation } from "./calculation.ts";
 export { Execution, Outbound } from "./execution.ts";
+export { ProgramRun } from "./program-run.ts";
 
 /** Room for a message's attachments, each up to the attachment limit. */
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 
-const encodeRequest = Schema.encodeSync(ExecutionRequestJson);
+const encodeRun = Schema.encodeSync(RunRequestJson);
 
-/**
- * Each script in a new isolate when it only prints, else in a new container; the binding's type
- * refers back to this module, so it is annotated.
- */
-const calculationSandbox = Layer.succeed(ScriptSandbox, {
-  run: (script) =>
-    Effect.tryPromise({
-      try: (): Promise<ScriptResult> =>
-        runsInIsolate(script)
-          ? runInIsolate(env.LOADER, script)
-          : env.CALCULATION.get(env.CALCULATION.newUniqueId()).run(script),
-      catch: (error) => new ExecutionFailed({ reason: `The sandbox failed: ${String(error)}` }),
-    }).pipe(
-      Effect.flatMap((result) =>
-        "reason" in result
-          ? Effect.fail(new ExecutionFailed({ reason: result.reason }))
-          : Effect.succeed(result),
-      ),
-    ),
-});
+const runOf = (runId: string) => env.PROGRAM_RUN.getByName(runId);
 
-const executionOf = (rootId: string) => env.EXECUTION.getByName(rootId);
-
-/** An execution's updates, one JSON line each, ending at the failure line if it failed. */
-const updatesOf = (body: ReadableStream<Uint8Array>) =>
-  Stream.fromReadableStream({
-    evaluate: () => body,
-    onError: (error) => new ExecutionFailed({ reason: `The sandbox stopped: ${String(error)}` }),
-  }).pipe(
+/** A run's events, one JSON line each. When its Durable Object dies, nobody knows how far it got. */
+const eventsOf = (body: ReadableStream<Uint8Array>) =>
+  Stream.fromReadableStream({ evaluate: () => body, onError: () => "gone" }).pipe(
     Stream.decodeText,
     Stream.splitLines,
-    Stream.mapEffect((line) =>
-      decodeLine(line).pipe(
-        Effect.orDie,
-        Effect.flatMap((update) =>
-          update._tag === "ExecutionFailed" ? Effect.fail(update) : Effect.succeed(update),
-        ),
-      ),
-    ),
+    Stream.mapEffect((line) => Effect.orDie(decodeEvent(line))),
+    Stream.catch(() => Stream.succeed({ _tag: "Lost" as const })),
   );
 
 const handlers = RunnerRpcs.toLayer(
-  Effect.map(makeScripts, (scripts) =>
+  Effect.map(scripts, ({ runScriptForFile }) =>
     RunnerRpcs.of({
-      ...scripts,
-      execute: (request) =>
-        Stream.unwrap(
-          Effect.tryPromise({
-            try: (): Promise<ReadableStream<Uint8Array>> =>
-              executionOf(request.rootId).execute(encodeRequest(request)),
-            catch: (error) =>
-              new ExecutionFailed({ reason: `The sandbox failed: ${String(error)}` }),
-          }).pipe(Effect.map(updatesOf)),
-        ),
+      runScriptForFile,
+      checkImplementation: () =>
+        Effect.fail(new CheckFailed({ reason: "This runner can't check code yet." })),
+      execute,
       send: (payload) => Effect.promise(() => executionOf(payload.rootId).send(payload)),
       cancel: (payload) => Effect.promise(() => executionOf(payload.rootId).cancel(payload)),
       answer: (payload) =>
@@ -98,9 +58,29 @@ const handlers = RunnerRpcs.toLayer(
         ),
       respond: ({ rootId, ...response }) =>
         Effect.promise(() => executionOf(rootId).respond(response)),
+      runProgram: (request) =>
+        Stream.unwrap(
+          Effect.tryPromise({
+            try: (): Promise<ReadableStream<Uint8Array> | null> =>
+              runOf(request.runId).run(encodeRun(request)),
+            catch: (error) => `The run didn't start: ${String(error)}`,
+          }).pipe(
+            Effect.map((events) =>
+              events === null ? Stream.fail(new AlreadyStarted()) : eventsOf(events),
+            ),
+            Effect.catch((error) =>
+              Effect.succeed(Stream.succeed({ _tag: "Failed" as const, error })),
+            ),
+          ),
+        ),
+      sendToProgram: (message) =>
+        Effect.promise(() => runOf(message.runId).send(message)).pipe(
+          Effect.flatMap((isTaken) => (isTaken ? Effect.void : Effect.fail(new NotRunning()))),
+        ),
+      stopProgram: (run) => Effect.promise(() => runOf(run.runId).stop(run)),
     }),
   ),
-).pipe(Layer.provide(calculationSandbox));
+);
 
 /** Only T45 calls the runner, with its bearer token; the body is read after the check. */
 const routes = Layer.unwrap(

@@ -6,6 +6,7 @@ import {
   CurrentActor,
 } from "@t45/contracts/auth/Authorization";
 import { benchmarking } from "@t45/capabilities/benchmarking";
+import { statechartDrawing } from "@t45/capabilities/statechart-drawing";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import { canManageUsers, type Role } from "@t45/contracts/models/User";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
@@ -51,6 +52,25 @@ const BENCHMARKING_OPERATIONS = new Set([
   "agents.update",
   "automations.list",
   "automations.update",
+]);
+
+/**
+ * What an agent with the statechart drawing capability reaches besides workflows, whatever its own
+ * role: it reads agents, automations and statecharts, saves only the statechart that its conversation
+ * is held on, and defines the data types that statecharts share. As with benchmarks, an active admin has to be the one chatting with it.
+ */
+const STATECHART_OPERATIONS = new Set([
+  "chartAutomations.list",
+  "chartAutomations.get",
+  "chartAutomations.save",
+  "dataTypes.list",
+  "dataTypes.create",
+  "dataTypes.update",
+  "dataTypes.listCollections",
+  "dataTypes.getCollection",
+  "agents.list",
+  "agents.get",
+  "automations.list",
 ]);
 
 /** What an execution token reaches; each operation checks what the agent may do with it. */
@@ -101,15 +121,29 @@ export const Authorization = {
         Effect.forever,
         Effect.forkScoped,
       );
-      /** Whether the chat's agent may benchmark: it has the capability and an admin chats with it. */
-      const canBenchmark = (agentId: string, chatId: ChatId) =>
+      /** The role a chat's agent has for one of its capabilities' operations; null refuses it. */
+      const roleFromCapability = (
+        actor: { readonly id: string; readonly role: Role; readonly chatId: ChatId },
+        tag: string,
+        payload: unknown,
+      ) =>
         Effect.gen(function* () {
-          const agent = yield* agents.get(agentId);
-          if (agent === null || !agent.capabilities.includes(benchmarking.id)) return false;
-          const origin = yield* origins.get(chatId);
-          if (origin?.kind !== "conversation") return false;
+          const agent = yield* agents.get(actor.id);
+          const origin = yield* origins.get(actor.chatId);
+          if (agent === null || origin?.kind !== "conversation") return null;
           const owner = yield* users.get(origin.ownerUserId);
-          return owner !== null && canManageUsers(owner);
+          if (owner === null || !canManageUsers(owner)) return null;
+          if (
+            STATECHART_OPERATIONS.has(tag) &&
+            agent.capabilities.includes(statechartDrawing.id) &&
+            origin.chartAutomationId !== null &&
+            (tag !== "chartAutomations.save" ||
+              (Predicate.hasProperty(payload, "id") && payload.id === origin.chartAutomationId))
+          )
+            return "admin" as const;
+          return BENCHMARKING_OPERATIONS.has(tag) && agent.capabilities.includes(benchmarking.id)
+            ? actor.role
+            : null;
         });
       const authenticate = (headers: Headers.Headers) =>
         Effect.gen(function* () {
@@ -139,7 +173,7 @@ export const Authorization = {
           });
           return { actor, cached: false, authMs: performance.now() - startedAt };
         });
-      return AuthorizationMiddleware.of((effect, { rpc, headers }) => {
+      return AuthorizationMiddleware.of((effect, { rpc, payload, headers }) => {
         if (headers.authorization !== undefined) {
           const isStream = RpcSchema.isStreamSchema(rpc.successSchema);
           const signedIn = bearerActor(headers.authorization);
@@ -150,17 +184,15 @@ export const Authorization = {
               (actor) => !isStream || !("chatId" in actor),
               () => denied,
             ),
-            Effect.filterOrFail(
+            Effect.filterOrElse(
+              (actor) => !("chatId" in actor) || isAgentOperation(rpc._tag),
               (actor) =>
-                !("chatId" in actor) ||
-                isAgentOperation(rpc._tag) ||
-                BENCHMARKING_OPERATIONS.has(rpc._tag),
-              () => denied,
-            ),
-            Effect.tap((actor) =>
-              "chatId" in actor && BENCHMARKING_OPERATIONS.has(rpc._tag)
-                ? Effect.filterOrFail(canBenchmark(actor.id, actor.chatId), Boolean, () => denied)
-                : Effect.void,
+                "chatId" in actor
+                  ? roleFromCapability(actor, rpc._tag, payload).pipe(
+                      Effect.filterOrFail(Predicate.isNotNull, () => denied),
+                      Effect.map((role) => ({ ...actor, role })),
+                    )
+                  : Effect.fail(denied),
             ),
             Effect.flatMap((actor) => {
               const authorized = Effect.provideService(effect, CurrentActor, actor);

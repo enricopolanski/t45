@@ -9,11 +9,15 @@ import { log, toIsoTime, writeFiles } from "./container.ts";
 const MAX_STDOUT_BYTES = 1024 * 1024;
 const TIMEOUT_MS = 30_000;
 const WORK = "/work";
+/** A script that something else killed: its container died, or had no memory left. */
+const SIGKILL_EXIT_CODE = 137;
 /** The largest container Cloudflare allows by default, so a calculation never waits on CPU or memory. */
 const INSTANCE = { vcpu: 4, memoryMib: 12_288, diskMb: 20_000 };
 
 /** What the script printed and the file it wrote, if asked for one; `reason` when it failed. */
-export type ScriptResult = { stdout: string; output: Uint8Array | null } | { reason: string };
+export type ScriptResult =
+  | { stdout: string; output: Uint8Array | null }
+  | { reason: string; isSandboxGone?: true };
 
 class ScriptFailure extends Error {}
 
@@ -105,7 +109,10 @@ export class Calculation extends DurableObject<Env> {
       finishedAt = Date.now();
       result =
         exitCode !== 0
-          ? { reason: `The calculation exited with code ${exitCode}.` }
+          ? {
+              reason: `The calculation exited with code ${exitCode}.`,
+              ...(exitCode === SIGKILL_EXIT_CODE && { isSandboxGone: true }),
+            }
           : {
               stdout,
               output: outputPath === null ? null : await readOutputFile(files, outputPath),
@@ -115,6 +122,7 @@ export class Calculation extends DurableObject<Env> {
       result = {
         reason:
           error instanceof ScriptFailure ? error.message : `The sandbox failed: ${String(error)}`,
+        ...(!(error instanceof ScriptFailure) && { isSandboxGone: true }),
       };
     } finally {
       clearTimeout(timer);
@@ -138,5 +146,10 @@ export class Calculation extends DurableObject<Env> {
       });
     }
     return result;
+  }
+
+  /** Destroys the container of a calculation nobody waits for anymore. */
+  async stop() {
+    await this.ctx.container?.destroy();
   }
 }

@@ -2,6 +2,7 @@ import { Form } from "@opencode/schema/form";
 import { Session } from "@opencode/schema/session";
 import { SessionInbox } from "@opencode/schema/session-inbox";
 import { SessionMessage } from "@opencode/schema/session-message";
+import { AlreadyStarted, NotRunning, RunEvents } from "@t45/execution-engine/protocol";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
@@ -10,6 +11,7 @@ import * as Struct from "effect/Struct";
 import { Agent, AGENT_SETUP_PATHS } from "../models/Agent.ts";
 import { ATTACHMENT_MAX_FILE_BYTES } from "../models/Attachment.ts";
 import { Capability } from "../models/Capability.ts";
+import { CheckFailed, Diagnostic, SourceFiles } from "../models/ChartAutomation.ts";
 import { FilesByPath, Translations, TrimmedNonEmptyString } from "../models/primitives.ts";
 import { SkillSetup } from "../models/Skill.ts";
 
@@ -101,6 +103,13 @@ export const ScriptFileRequest = Schema.Struct({
 });
 export type ScriptFileRequest = typeof ScriptFileRequest.Type;
 
+export const ImplementationRequest = Schema.Struct({
+  /** The code of chart.ts, made from the drawing. */
+  chart: Schema.String,
+  files: SourceFiles,
+});
+export type ImplementationRequest = typeof ImplementationRequest.Type;
+
 export const ExecutionUpdate = Schema.Union([
   Schema.TaggedStruct("sessions", { sessions: Schema.Array(Session.Info) }),
   Schema.TaggedStruct("messages", {
@@ -156,21 +165,55 @@ export const isSettled = (message: SessionMessage.Info) => {
 /** Why an execution stopped before it finished, said for whoever reads the run. */
 export class ExecutionFailed extends Schema.TaggedError<ExecutionFailed>()("ExecutionFailed", {
   reason: Schema.String,
+  /** The machine itself died, so nobody knows how far the work got. */
+  isSandboxGone: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 export class QuestionGone extends Schema.TaggedError<QuestionGone>()("QuestionGone", {}) {}
 
 export class AnswerInvalid extends Schema.TaggedError<AnswerInvalid>()("AnswerInvalid", {}) {}
 
+/** What only the runner's half of a capability sees: never in a program, a state or the history. */
+export const CapabilitySettings = Schema.Union([
+  Schema.TaggedStruct("Scripts", { request: ScriptRequest }),
+  Schema.TaggedStruct("OpenCode", { request: ExecutionRequest, canChangeKey: Schema.Boolean }),
+]);
+export type CapabilitySettings = typeof CapabilitySettings.Type;
+
+export const RunRequest = Schema.Struct({
+  runId: Schema.String,
+  code: Schema.String,
+  input: Schema.Json,
+  capabilities: Schema.Array(
+    Schema.Struct({ id: Schema.String, settings: Schema.NullOr(CapabilitySettings) }),
+  ),
+});
+export type RunRequest = typeof RunRequest.Type;
+
+/** `Update` is what a capability tells T45 beside the program's messages, such as an agent's transcript. */
+export const RunEvent = Schema.Union([
+  ...RunEvents,
+  Schema.TaggedStruct("Update", { update: ExecutionUpdate }),
+]);
+export type RunEvent = typeof RunEvent.Type;
+
 const question = { rootId: Session.ID, sessionId: Session.ID, formId: Form.ID };
 
-/** One execution per root session at a time; it lasts as long as its `execute` call. */
+/**
+ * One execution per root session at a time; it lasts as long as its `execute` call. A program's run
+ * also lasts as long as its `runProgram` call.
+ */
 export const RunnerRpcs = RpcGroup.make(
-  Rpc.make("runScript", { payload: ScriptRequest, success: ScriptOutputs, error: ExecutionFailed }),
   Rpc.make("runScriptForFile", {
     payload: ScriptFileRequest,
     success: ScriptFileBytes,
     error: ExecutionFailed,
+  }),
+  /** Typechecks and compiles a chart automation's code, without running it. No diagnostics means it passes. */
+  Rpc.make("checkImplementation", {
+    payload: ImplementationRequest,
+    success: Schema.Array(Diagnostic),
+    error: CheckFailed,
   }),
   Rpc.make("execute", {
     payload: ExecutionRequest,
@@ -194,4 +237,21 @@ export const RunnerRpcs = RpcGroup.make(
       body: Schema.Uint8Array,
     },
   }),
+  Rpc.make("runProgram", {
+    payload: RunRequest,
+    success: RunEvent,
+    error: AlreadyStarted,
+    stream: true,
+  }),
+  Rpc.make("sendToProgram", {
+    payload: {
+      runId: Schema.String,
+      messageId: Schema.String,
+      tag: Schema.String,
+      payload: Schema.Json,
+    },
+    error: NotRunning,
+  }),
+  /** Returns once the place is gone. */
+  Rpc.make("stopProgram", { payload: { runId: Schema.String } }),
 );

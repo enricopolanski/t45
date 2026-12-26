@@ -1,6 +1,8 @@
 import { translate, useTranslation } from "~/i18n/locale";
 import type { Collection } from "@t45/contracts/models/Collection";
 import { Fields } from "@t45/contracts/models/Field";
+import { toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
+import type { NamedType } from "@t45/dynamic-renderer/model/dataTypes";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { XIcon } from "lucide-react";
@@ -15,6 +17,7 @@ import {
   MarkdownSwitch,
   OptionsEditor,
 } from "../fields/FieldsEditor";
+import { useDataTypes } from "../settings/dataTypes";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
 import { Input } from "../ui/input";
@@ -33,6 +36,7 @@ import { blankField, type DraftField, FIELD_TYPES } from "../workflows/workflowL
 
 const encodeFields = Schema.encodeSync(Fields);
 const cleanFields = Schema.decodeSync(Fields);
+const NO_DATA_TYPE = "";
 
 interface Draft {
   readonly title: string;
@@ -40,6 +44,7 @@ interface Draft {
   readonly primaryKeyFieldId: string;
   readonly memberUserIds: ReadonlyArray<string>;
   readonly isPublished: boolean;
+  readonly dataType?: string;
 }
 
 /** A new collection starts with one text field as its primary key. */
@@ -54,8 +59,20 @@ const newDraft = (): Draft => {
   };
 };
 
+/** The same new collection, for records of a data type, or of none. */
+const withDataType = (draft: Draft, dataType: NamedType | undefined): Draft => {
+  const { dataType: _, ...rest } = draft;
+  if (dataType === undefined) {
+    const { fields, primaryKeyFieldId } = newDraft();
+    return { ...rest, fields, primaryKeyFieldId };
+  }
+  const fields = toCollectionFields(dataType.fields);
+  const key = fields.find(({ type }) => type === "text");
+  return { ...rest, dataType: dataType.name, fields, primaryKeyFieldId: key?.id ?? "" };
+};
+
 /**
- * A field the collection's records hold: only its display settings can change, and a top-level
+ * A field the collection's records hold, or its data type has: only its display settings can change, and a top-level
  * select's options, as long as no record holds one it loses. A top-level field no record holds
  * can go.
  */
@@ -128,8 +145,11 @@ function LockedField({
 export function CollectionEditor({
   collectionId,
   parentCollectionId,
+  dataTypeName,
 }: {
   readonly collectionId: string | null;
+  /** What the records of a new collection are at first. */
+  readonly dataTypeName?: string;
   readonly parentCollectionId?: string;
 }) {
   const t = useTranslation();
@@ -138,6 +158,7 @@ export function CollectionEditor({
   const directory = useWorkDirectory();
   const { data: collections, refresh } = useApiQuery(collectionListQuery);
   const linkable = collections ?? [];
+  const dataTypes = useDataTypes();
   const [draft, setDraft] = useState<Draft | null>(null);
   // The layout saves on its own, apart from the draft.
   const [layout, setLayout] = useState<NonNullable<Collection["layout"]>>({});
@@ -160,10 +181,22 @@ export function CollectionEditor({
             primaryKeyFieldId: collection.primaryKeyFieldId,
             memberUserIds: collection.memberUserIds,
             isPublished: collection.isPublished,
+            ...(collection.dataType !== undefined && { dataType: collection.dataType }),
           },
     );
   }, []);
   const { detail, busy, error, run } = useWorkflowData(load, onLoad);
+  // Chosen once, as soon as the data types are there.
+  const [suggested, setSuggested] = useState(dataTypeName);
+  if (suggested !== undefined && draft !== null && dataTypes !== null) {
+    setSuggested(undefined);
+    setDraft(
+      withDataType(
+        draft,
+        dataTypes.find(({ name }) => name === suggested),
+      ),
+    );
+  }
   const title = collectionId === null ? t("New collection") : t("Edit collection");
   if (detail === null || draft === null)
     return (
@@ -192,21 +225,25 @@ export function CollectionEditor({
       />
     );
   const { hasRecords } = detail;
+  // Only the data type changes its fields; here people choose how they show.
+  const hasDataType = draft.dataType !== undefined;
   // A layout's columns replace "Show in table".
   const hasLayoutColumns = layout.table?.columns !== undefined;
   // Fields the records were saved with lead the draft; removing one leaves the rest in place.
   const savedIds = hasRecords ? (detail.collection?.fields ?? []).map(({ id }) => id) : [];
-  const locked = draft.fields.filter(({ id }) => savedIds.includes(id));
-  const editable = draft.fields.filter(({ id }) => !savedIds.includes(id));
+  const isLocked = (field: DraftField) => hasDataType || savedIds.includes(field.id);
+  const locked = draft.fields.filter(isLocked);
+  const editable = draft.fields.filter((field) => !isLocked(field));
   const keyChoices = draft.fields.filter(
     (field) => field.type === "text" || field.type === "foreignKey",
   );
   const save = () =>
     void run(async () => {
-      const payload = { ...draft, fields: cleanFields(draft.fields) };
+      const { dataType, ...settings } = draft;
+      const payload = { ...settings, fields: cleanFields(draft.fields) };
       const saved =
         collectionId === null
-          ? await api("collections.create", payload)
+          ? await api("collections.create", { ...payload, ...(dataType && { dataType }) })
           : await api("collections.update", { collectionId, ...payload });
       refresh();
       await (extension === undefined
@@ -253,6 +290,37 @@ export function CollectionEditor({
             disabled={busy}
           />
         </div>
+        {collectionId === null && dataTypes !== null && dataTypes.length > 0 ? (
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={`${id}-data-type`}>{t("Data type")}</Label>
+            <Select
+              value={draft.dataType ?? NO_DATA_TYPE}
+              onValueChange={(chosen) =>
+                setDraft(
+                  withDataType(
+                    draft,
+                    dataTypes.find(({ name }) => name === chosen),
+                  ),
+                )
+              }
+              disabled={busy}
+            >
+              <SelectTrigger id={`${id}-data-type`}>
+                <SelectValue>
+                  {(chosen: string) => (chosen === NO_DATA_TYPE ? t("None") : chosen)}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value={NO_DATA_TYPE}>{t("None")}</SelectItem>
+                {dataTypes.map(({ name }) => (
+                  <SelectItem key={name} value={name}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        ) : null}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium">{t("Fields")}</span>
@@ -264,53 +332,66 @@ export function CollectionEditor({
               />
             )}
           </div>
-          {hasRecords ? (
-            <>
-              <p className="text-xs text-muted-foreground">
-                {t(
-                  "This collection has records: add fields, but its fields and primary key stay as they are. You can change which show in the table and where links are displayed, and remove fields or select options that no record holds.",
-                )}
-              </p>
-              <ul className="flex flex-col gap-1">
-                {locked.map((field, at) => {
-                  const setField = (changed: DraftField) =>
-                    setDraft({ ...draft, fields: draft.fields.with(at, changed) });
-                  return (
-                    <li key={field.id} className="flex flex-col gap-1 rounded-lg border px-3 py-2">
-                      <LockedField
-                        field={field}
-                        fields={draft.fields}
-                        isColumn={!hasLayoutColumns && field.id !== draft.primaryKeyFieldId}
-                        isTopLevel
-                        onChange={setField}
-                        onRemove={
-                          field.id === draft.primaryKeyFieldId
-                            ? undefined
-                            : () =>
-                                setDraft({
-                                  ...draft,
-                                  fields: draft.fields.filter((other) => other.id !== field.id),
-                                })
-                        }
-                        disabled={busy}
-                      />
-                    </li>
-                  );
-                })}
-              </ul>
-            </>
+          {draft.dataType === undefined ? null : (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "The fields are those of the data type {0}. Change them there; here you choose how they show.",
+                draft.dataType,
+              )}{" "}
+              <Link to="/settings/data-types" className="underline">
+                {t("Data types")}
+              </Link>
+            </p>
+          )}
+          {hasRecords && !hasDataType ? (
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "This collection has records: add fields, but its fields and primary key stay as they are. You can change which show in the table and where links are displayed, and remove fields or select options that no record holds.",
+              )}
+            </p>
           ) : null}
-          <FieldsEditor
-            fields={editable}
-            siblings={draft.fields}
-            depth={0}
-            areColumns={!hasLayoutColumns}
-            keyFieldId={draft.primaryKeyFieldId}
-            collections={linkable}
-            areCollectionFields
-            onChange={(fields) => setDraft({ ...draft, fields: [...locked, ...fields] })}
-            disabled={busy}
-          />
+          {locked.length > 0 ? (
+            <ul className="flex flex-col gap-1">
+              {locked.map((field, at) => {
+                const setField = (changed: DraftField) =>
+                  setDraft({ ...draft, fields: draft.fields.with(at, changed) });
+                return (
+                  <li key={field.id} className="flex flex-col gap-1 rounded-lg border px-3 py-2">
+                    <LockedField
+                      field={field}
+                      fields={draft.fields}
+                      isColumn={!hasLayoutColumns && field.id !== draft.primaryKeyFieldId}
+                      isTopLevel={!hasDataType}
+                      onChange={setField}
+                      onRemove={
+                        field.id === draft.primaryKeyFieldId || hasDataType
+                          ? undefined
+                          : () =>
+                              setDraft({
+                                ...draft,
+                                fields: draft.fields.filter((other) => other.id !== field.id),
+                              })
+                      }
+                      disabled={busy}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {hasDataType ? null : (
+            <FieldsEditor
+              fields={editable}
+              siblings={draft.fields}
+              depth={0}
+              areColumns={!hasLayoutColumns}
+              keyFieldId={draft.primaryKeyFieldId}
+              collections={linkable}
+              areCollectionFields
+              onChange={(fields) => setDraft({ ...draft, fields: [...locked, ...fields] })}
+              disabled={busy}
+            />
+          )}
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${id}-key`}>{t("Primary key")}</Label>

@@ -23,6 +23,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import type * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
@@ -293,6 +294,7 @@ const createOpencodeReader = (
 };
 
 const isExecutionFailed = Schema.is(ExecutionFailed);
+const isStreamEnded = Schema.is(StreamEndedError);
 
 function describeClientError(cause: unknown, operation?: string): string {
   const summary =
@@ -335,8 +337,23 @@ const runOpenCodeOperation = <A, E extends { readonly _tag: string }, R>(
     ),
   );
 
-/** The runner calls that drive an execution; scripts and relayed server requests are the runner's own. */
-const ExecutionRpcs = RunnerRpcs.omit("runScript", "runScriptForFile", "respond");
+/** Whether OpenCode stopped answering, as it does when its sandbox dies. */
+const isSandboxGone = (error: unknown): boolean => {
+  if (HttpClientError.isHttpClientError(error)) return error.reason._tag === "TransportError";
+  return (
+    isStreamEnded(error) || (Predicate.hasProperty(error, "cause") && isSandboxGone(error.cause))
+  );
+};
+
+/** The runner calls that drive an execution; the others are the runner's own. */
+const ExecutionRpcs = RunnerRpcs.omit(
+  "runScriptForFile",
+  "checkImplementation",
+  "respond",
+  "runProgram",
+  "sendToProgram",
+  "stopProgram",
+);
 
 export class SandboxError extends Schema.TaggedError<SandboxError>()("SandboxError", {
   operation: Schema.String,
@@ -547,6 +564,7 @@ export const makeExecutions = Effect.gen(function* () {
             isExecutionFailed(error)
               ? error
               : new ExecutionFailed({
+                  ...(isSandboxGone(error) && { isSandboxGone: true }),
                   reason:
                     error._tag === "OpenCodeOperationFailed"
                       ? error.reason

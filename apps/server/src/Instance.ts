@@ -9,16 +9,21 @@ import * as AttachmentsHttp from "./attachments/http.ts";
 import * as Authentication from "./auth/Authentication.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as AutomationRepository from "./automations/AutomationRepository.ts";
+import * as DataTypeRepository from "./automations/DataTypeRepository.ts";
+import * as ChartAutomationRepository from "./automations/ChartAutomationRepository.ts";
 import * as AutomationsHttp from "./automations/http.ts";
 import * as Schedules from "./automations/Schedules.ts";
 import { BenchmarkRepository } from "./benchmarks/BenchmarkRepository.ts";
 import * as CapabilityRepository from "./capabilities/CapabilityRepository.ts";
-import type { ExecutionModel } from "./chats/ChatExecutions.ts";
+import type { ExecutionModel } from "./chats/AutomationRuns.ts";
 import * as ChatRepository from "./chats/ChatRepository.ts";
 import { ChatService } from "./chats/ChatService.ts";
 import * as CollectionRecordRepository from "./collections/CollectionRecordRepository.ts";
 import * as CollectionRepository from "./collections/CollectionRepository.ts";
 import * as CollectionService from "./collections/CollectionService.ts";
+import * as ActorRepository from "./engine/ActorRepository.ts";
+import * as DefinitionRepository from "./engine/DefinitionRepository.ts";
+import * as Engine from "./engine/Engine.ts";
 import * as HttpServer from "./http.ts";
 import * as OrgHttp from "./org/http.ts";
 import * as OrganizationRepository from "./org/OrganizationRepository.ts";
@@ -40,6 +45,7 @@ const Store = BuiltIns.layer.pipe(
       AttachmentRepository.layer,
       AgentRepository.layer,
       SkillRepository.layer,
+      DataTypeRepository.layer,
       CapabilityRepository.layer,
       CollectionRecordRepository.layer,
     ),
@@ -56,9 +62,13 @@ const WorkflowRepositories = Layer.mergeAll(
 
 const storeWithChats = (executionModel?: ExecutionModel) =>
   (executionModel === undefined ? ChatService.layer : ChatService.forModel(executionModel)).pipe(
+    // The services on top of it register their charts.
+    Layer.provideMerge(Engine.layer),
+    Layer.provideMerge(Layer.merge(ActorRepository.layer, DefinitionRepository.layer)),
     Layer.provideMerge(RunnerService.layer),
     // Chats read their automation's run queue.
     Layer.provideMerge(AutomationRepository.layer),
+    Layer.provideMerge(ChartAutomationRepository.layer),
     Layer.provideMerge(WorkflowRepositories),
     Layer.provideMerge(Store),
     Layer.provideMerge(OrganizationRepository.layer),
@@ -71,7 +81,8 @@ const Collections = CollectionService.layer.pipe(Layer.provideMerge(CollectionRe
  * database (`SqlClient`) and files its platform provides. Each instance builds its own.
  */
 export const dependencies = (executionModel?: ExecutionModel) =>
-  Layer.effect(UserService, UserService.make).pipe(
+  Engine.layerResumed.pipe(
+    Layer.provideMerge(Layer.effect(UserService, UserService.make)),
     Layer.provide(Authentication.layer),
     Layer.provideMerge(WorkflowService.layer),
     Layer.provideMerge(Collections),

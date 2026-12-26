@@ -51,7 +51,7 @@ const webhook = HttpRouter.add(
           attachments: [],
         },
       })
-      .pipe(Effect.catchTags({ NotFound: Effect.die }), Effect.result);
+      .pipe(Effect.result);
     return Result.isSuccess(run)
       ? HttpServerResponse.jsonUnsafe({ chatId: run.success }, { status: 202 })
       : HttpServerResponse.jsonUnsafe({ error: run.failure.message }, { status: 422 });

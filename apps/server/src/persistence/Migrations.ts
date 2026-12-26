@@ -9,6 +9,11 @@ import Migration0001 from "./Migrations/001_Initial.ts";
 import Migration0002 from "./Migrations/002_PerformanceIndexes.ts";
 import Migration0003 from "./Migrations/003_AttachmentSweepIndex.ts";
 import Migration0004 from "./Migrations/004_TicketStepDefinitions.ts";
+import Migration0005 from "./Migrations/005_ChartActors.ts";
+import Migration0006 from "./Migrations/006_ChartAutomations.ts";
+import Migration0007 from "./Migrations/007_ChartAutomationChats.ts";
+import Migration0008 from "./Migrations/008_DataTypes.ts";
+import Migration0009 from "./Migrations/009_CollectionDataTypes.ts";
 
 /**
  * Append only. The migrator skips every id up to the highest a database has recorded, so a
@@ -19,6 +24,11 @@ const migrations = [
   [2, "PerformanceIndexes", Migration0002],
   [3, "AttachmentSweepIndex", Migration0003],
   [4, "TicketStepDefinitions", Migration0004],
+  [5, "ChartActors", Migration0005],
+  [6, "ChartAutomations", Migration0006],
+  [7, "ChartAutomationChats", Migration0007],
+  [8, "DataTypes", Migration0008],
+  [9, "CollectionDataTypes", Migration0009],
 ] as const;
 
 const migrate = Migrator.make({});

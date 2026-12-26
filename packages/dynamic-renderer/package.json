@@ -1,0 +1,62 @@
+{
+  "name": "@t45/dynamic-renderer",
+  "version": "0.0.45",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./Designer": {
+      "types": "./src/reading/Designer.tsx",
+      "import": "./src/reading/Designer.tsx"
+    },
+    "./DataEditor": {
+      "types": "./src/reading/DataEditor.tsx",
+      "import": "./src/reading/DataEditor.tsx"
+    },
+    "./Details": {
+      "types": "./src/reading/Details.tsx",
+      "import": "./src/reading/Details.tsx"
+    },
+    "./ProgramPanel": {
+      "types": "./src/reading/ProgramPanel.tsx",
+      "import": "./src/reading/ProgramPanel.tsx"
+    },
+    "./words": {
+      "types": "./src/reading/words.ts",
+      "import": "./src/reading/words.ts"
+    },
+    "./model/*": {
+      "types": "./src/model/*.ts",
+      "import": "./src/model/*.ts"
+    }
+  },
+  "scripts": {
+    "dev": "vp dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vp test run --config ../../vite.base.config.ts --dir ."
+  },
+  "dependencies": {
+    "@pierre/theme": "1.1.0",
+    "@shikijs/core": "4.2.0",
+    "@shikijs/engine-oniguruma": "4.2.0",
+    "@shikijs/langs": "4.2.0",
+    "@t45/contracts": "workspace:*",
+    "@t45/execution-engine": "workspace:*",
+    "@xyflow/react": "^13.0.3",
+    "effect": "catalog:",
+    "elkjs": "0.11.1",
+    "lucide-react": "^0.564.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "zustand": "^5.0.11"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@tailwindcss/vite": "catalog:",
+    "@types/react": "~19.3.0",
+    "@types/react-dom": "~19.2.3",
+    "@vitejs/plugin-react": "^6.0.0",
+    "tailwindcss": "catalog:",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

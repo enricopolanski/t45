@@ -9,10 +9,15 @@ import { describeFailure } from "../lib/failures";
 import { type ApiInput, api, atomRuntime, call } from "../rpc/api";
 import { appAtomRegistry } from "./atomRegistry";
 import { LoadFailed, mutate, useLoaded } from "./query";
-import { apiQuery } from "./rpc";
+import { apiQuery, apiWatch } from "./rpc";
 
 export const agentsList = apiQuery("agents.list")(undefined);
 export const stepAutomationList = apiQuery("automations.listForSteps")(undefined);
+export const agentSetup = apiQuery("agents.get");
+export const chartAutomationList = apiQuery("chartAutomations.list")(undefined);
+export const watchChartAutomation = apiWatch("chartAutomations.watch", { idleTtlMs: 15_000 });
+/** The steps whose program is a statechart or an agent. */
+export const programUses = apiQuery("chartAutomations.listUses");
 const skillsList = apiQuery("skills.list")(undefined);
 
 const agentForm = Atom.family((agentId: string | null) =>

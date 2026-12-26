@@ -1,6 +1,24 @@
 # Automations
 
-An automation is a prompt for an agent, run in a new chat each time. Admins manage them under **Settings › Automations**; a workflow step can also run one.
+An automation is a prompt for an agent, run in a new chat each time. Admins manage automations under **Settings › Automations**; a workflow step can also run one.
+
+## Statechart automations
+
+**New automation** also offers a **Statechart automation**: a process you draw as steps and what leads from one to the next, instead of a prompt. T45 can't run these yet; they are there to draw a process, try it out by hand and write its code.
+
+Programmers add that code in TypeScript on the **Code** tab, or upload it. `implementation.ts` holds the reducers, which choose the next step, and `programs/` holds the work that steps do by themselves. **Create starter files** writes what the drawing already settles and leaves the rest as errors, so **Check code** passes only once every decision and program is written. Files can import only each other, `chart.ts`, which T45 makes from the drawing, `effect`, `@t45/execution-engine/core` and `@t45/charts/capabilities`. After you change the drawing, the starter for `implementation.ts` shows what to add. T45 on Cloudflare can't check code yet.
+
+What happens can come with data, and so can the answer of the work in a step: that says what the work has to produce, before anyone decides how. **+ data** asks what it is: something simple, such as a text, a number, a date or a file; a record of a collection or something of a data type; or something new, which you describe there. Choose a collection to see one of its real records, or what each of its fields is, before you add it; choosing it means one of its records, not the one you see. Something new only needs a name to go on with; it shows as not described yet until someone says what it is made of. New things are saved as a data type, so you can use them again, and you can create a collection for them at the same time. When a collection's records are of a data type, such as Suppliers, the work can answer with a record that is already there or with a new one.
+
+Start with the end: at the last step, say **what has to be there** for the process to be done, such as a supplier, a price and the articles. Then work backwards. Each line into the step shows what it still needs, and you say whether that comes with what happens, is given back by the work, or was already needed one step earlier. **+ a step before** adds what has to happen first. Do this until nothing is missing, and you have the way it goes when all is well; add what happens when something goes wrong after that.
+
+A step only has the data that is passed to it. On each line, tick what it passes on, from what just came and from what the step before has; whatever isn't ticked ends there. Every line into a step has to pass the same data, so when one can't, such as when the work went wrong, let it lead to a step of its own. Then tick what the work in a step gets. A question's code decides by the data at hand, so without any, give the program a different answer for each case instead.
+
+Click the work in a step to look into it beside the drawing, and to decide who or what does it: another statechart, an agent, code or a user. **Draw it** makes a statechart that begins with what the work gets and has an end for each of its answers. **Open** goes to the page of that statechart or agent, with a way back to the step you came from. Several statecharts can use the same one, so a change to it counts for all of them: **Used in** lists them. Code belongs to its own statechart.
+
+You define data types under **Settings › Data types** too. A drawing takes a changed data type the next time you open and save it. A collection can hold records of a data type as well: see [Collections](collections.md).
+
+**Chat** opens an assistant beside the drawing. Tell it how the process goes, or what to change, and the drawing changes as it works; **Undo** takes its last change back. It also reads your agents, automations, workflows and other statecharts, so you can refer to them, but changes only the statechart it is open on, and never its code. When you name something with details of its own, such as articles, it defines a data type for it and asks later what you need to know about each one; it can suggest fields from a collection that holds something similar. **Undo** doesn't take back changes to data types, which other statecharts and collections may use too. While the chat is open, your own changes to the drawing save by themselves.
 
 ## Running by itself
 
@@ -9,6 +27,8 @@ Besides by hand and on steps, an automation can run by itself: every few minutes
 A webhook automation gets a secret URL once saved: copy it from the automation's menu. Each `POST` to it starts a run, with the request's body added after the prompt, and answers with the run's chat id. Add `?reference=<name>`, such as the file the run is about, and agents can wait on that run by its reference; a request repeating a reference the automation already ran with answers that run instead of starting another. Anyone holding the URL can start runs, so treat it like a password; switching the automation to another kind of run ends it, and switching back gives a new one.
 
 Give automations the same **Run queue** and at most its number of their runs work at once, whoever started them; the others show that they wait and start as runs end. Each run counts against its own automation's number. A waiting run can be stopped like any other. Don't let a run wait on runs of its own queue: once the queue is full, nothing in it can start.
+
+A run keeps the prompts, phases, agents and skills it started with: edits apply from the next run. If T45 is updated or restarted while a run works, the run ends as failed and its report says so. It isn't repeated by itself, because that could do its work twice: run it again when you're ready.
 
 ## Started by other agents
 

@@ -1,5 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - Hashes the input and program behind each result.
 import * as NodeCrypto from "node:crypto";
+
+import { Calculated, calculation, Idle, NotCalculated, readAnswer } from "@t45/charts/calculation";
+import { Scripts } from "@t45/charts/capabilities/Scripts";
+import type { RunScript } from "@t45/charts/programs/run-script";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import { canUse } from "@t45/contracts/models/Agent";
 import { type Automation, AutomationId } from "@t45/contracts/models/Automation";
@@ -11,11 +15,9 @@ import {
 import { recordKeys } from "@t45/contracts/models/Field";
 import {
   applyScriptResultValues,
-  buildScriptResult,
   getScriptOutputFields,
   isScriptOutputField,
   readScriptCalculator,
-  readScriptedReview,
   readScriptExport,
   readScriptResultValues,
   type StepCalculator,
@@ -48,6 +50,7 @@ import {
 } from "@t45/contracts/resources/Runner";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -59,11 +62,19 @@ import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { CollectionRepository } from "../collections/CollectionRepository.ts";
 import { CollectionService } from "../collections/CollectionService.ts";
+import { BuildVersion } from "../engine/BuildVersion.ts";
+import { Engine } from "../engine/Engine.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
 import { TicketRepository } from "./TicketRepository.ts";
 import { WorkflowRepository } from "./WorkflowRepository.ts";
 
 export const SCRIPT_RESULT_KEY = "$calculation";
+/** What the script answered. */
+type Answer = { readonly output: Parameters<typeof readAnswer>[1] };
+const INPUTS_CHANGED = "The inputs changed.";
+const isIdle = Schema.is(Idle);
+const isCalculated = Schema.is(Calculated);
+const isNotCalculated = Schema.is(NotCalculated);
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 
 type CalculatorInput = StepCalculator["inputs"][string];
@@ -80,9 +91,11 @@ export const makeScriptCalculations = Effect.gen(function* () {
   const agents = yield* AgentRepository;
   const files = yield* AttachmentRepository;
   const automations = yield* AutomationRepository;
+  const build = yield* BuildVersion;
   const capabilities = yield* CapabilityRepository;
   const collectionAccess = yield* CollectionService;
   const collections = yield* CollectionRepository;
+  const engine = yield* Engine;
   const records = yield* CollectionRecordRepository;
   const runner = yield* RunnerService;
   const sql = yield* SqlClient.SqlClient;
@@ -493,118 +506,168 @@ export const makeScriptCalculations = Effect.gen(function* () {
         : { label: config.label };
   });
 
-  const calculate = Effect.fnUntraced(function* (ticket: Ticket, destination: StepDefinition) {
-    const binding = destination.calculator;
-    if (binding?.kind !== "script") return;
-    const input = yield* tickets.transaction(
-      Effect.gen(function* () {
-        const fresh = yield* tickets.get(ticket.id);
-        if (fresh?.status.type !== "open") return null;
-        if (currentStep(fresh)?.stepDefinitionId !== destination.id) return null;
-        const prepared = yield* readRequest(fresh, destination);
-        if (hasRecordInputs(binding))
-          yield* tickets.resultHistory.setInputs(
-            fresh.id,
-            prepared?.interests ?? new Map(),
-            destination.id,
-          );
-        return prepared;
-      }),
-    );
-    if (input === null) return;
-    const previous = yield* latest(ticket.id, destination.id);
-    if (previous?.snapshot.inputRevision === input.revision) return;
-    const output = yield* runner.runScript(input.request);
-    const report = input.binding.review ? readScriptedReview(output) : null;
-    if (input.binding.review && report?.review === undefined)
-      return yield* new ExecutionFailed({ reason: "The calculation must return its review." });
-    const result = buildScriptResult(input.binding, destination.fields, report?.outputs ?? output);
-    if (typeof result === "string") return yield* new ExecutionFailed({ reason: result });
-    yield* tickets.transaction(
-      Effect.gen(function* () {
-        const fresh = yield* tickets.get(ticket.id);
-        if (fresh?.status.type !== "open") return;
-        const active = currentStep(fresh);
-        if (active?.stepDefinitionId !== destination.id) return;
-        const current = yield* readRequest(fresh, destination);
-        if (current?.revision !== input.revision) return;
-        const snapshot = {
-          ...result,
-          ...(report?.review === undefined ? {} : { review: report.review }),
-          ...(report?.data === undefined ? {} : { data: report.data }),
-          inputRevision: input.revision,
-          sources: input.sources.map(({ name, label, historyValue: value }) => ({
-            id: name,
-            title: label,
-            values:
-              typeof value === "number"
-                ? [{ id: name, type: "number" as const, value }]
-                : [{ id: name, type: "text" as const, value: encodeJson(value) }],
-          })),
-        };
-        yield* tickets.resultHistory.append(fresh.id, destination.id, [
-          { key: SCRIPT_RESULT_KEY, snapshot },
-        ]);
-        yield* tickets.update(
-          putTicketStep(fresh, {
-            ...active,
-            values: applyScriptResultValues(active.values, readScriptResultValues(snapshot)),
-          }),
-        );
+  /** What the calculation of the ticket's current step works on, if it has one. */
+  const readCurrent = Effect.fnUntraced(function* (ticket: Ticket) {
+    const step = ticket.status.type === "open" ? currentStep(ticket) : null;
+    if (step === null) return null;
+    const version = yield* workflows.versions.get(ticket.workflowVersionId);
+    const destination = version?.steps.find(({ id }) => id === step.stepDefinitionId);
+    if (version === null || destination === undefined) return null;
+    const input = yield* readRequest(ticket, destination, version);
+    return input === null ? null : { ...input, step, destination };
+  });
+
+  /**
+   * The calculation of a step. A deploy stops every calculation for good, so each build has its own,
+   * and another one each time that a release goes back to it.
+   */
+  const findActor = Effect.fnUntraced(function* (stepId: string) {
+    for (let deploy = 1; ; deploy++) {
+      const actor = `calculation:${stepId}:${build}:${deploy}`;
+      if ((yield* calculations.saved(actor))?.stop?._tag !== "Cancelled") return actor;
+    }
+  });
+  const stepIdOf = (actor: string) => actor.split(":")[1]!;
+  const readTicketOf = (actor: string) =>
+    Effect.map(tickets.getByStepId(stepIdOf(actor)), (ticket) => ticket!);
+  /** What the calculation works on, if that is still the revision it was told. */
+  const readUnchanged = Effect.fnUntraced(function* (
+    ticket: Ticket,
+    actor: string,
+    revision: string,
+  ) {
+    const current = yield* readCurrent(ticket);
+    return current !== null && current.step.id === stepIdOf(actor) && current.revision === revision
+      ? current
+      : null;
+  });
+
+  const calculations = yield* engine.register({
+    chart: calculation,
+    // Read again, because a calculation is saved without its script and inputs.
+    settingsOf: Effect.fnUntraced(function* ({ actor, input }) {
+      const { revision } = input as typeof RunScript.definition.input.Type;
+      const current = yield* readUnchanged(yield* readTicketOf(actor), actor, revision);
+      if (current === null) return yield* Effect.fail(INPUTS_CHANGED);
+      return new Map([[Scripts.key, { _tag: "Scripts", request: current.request }]]);
+    }),
+    save: ({ actor, tag, after, payload }) => {
+      if (tag === "CALCULATED" && isCalculated(after))
+        return saveResult(actor, after, payload as Answer);
+      if (!isNotCalculated(after)) return Effect.void;
+      const { reason } = after;
+      return Effect.flatMap(readTicketOf(actor), ({ id: ticketId }) =>
+        reason === INPUTS_CHANGED
+          ? scheduleTicket(ticketId)
+          : Effect.logWarning("Calculation failed", { ticketId, stepId: stepIdOf(actor), reason }),
+      );
+    },
+  });
+
+  const saveResult = Effect.fnUntraced(function* (
+    actor: string,
+    { expected, revision }: Calculated,
+    { output }: Answer,
+  ) {
+    // The whole ticket is written back, so a change to it in between would be undone.
+    yield* tickets.lockByStepId(stepIdOf(actor));
+    const ticket = yield* readTicketOf(actor);
+    const current = yield* readUnchanged(ticket, actor, revision);
+    const result = readAnswer(expected, output);
+    if (current === null || typeof result === "string") return yield* scheduleTicket(ticket.id);
+    const { step, destination, sources } = current;
+    const snapshot = {
+      ...result,
+      inputRevision: revision,
+      sources: sources.map(({ name, label, historyValue: value }) => ({
+        id: name,
+        title: label,
+        values:
+          typeof value === "number"
+            ? [{ id: name, type: "number" as const, value }]
+            : [{ id: name, type: "text" as const, value: encodeJson(value) }],
+      })),
+    };
+    yield* tickets.resultHistory.append(ticket.id, destination.id, [
+      { key: SCRIPT_RESULT_KEY, snapshot },
+    ]);
+    yield* tickets.update(
+      putTicketStep(ticket, {
+        ...step,
+        values: applyScriptResultValues(step.values, readScriptResultValues(snapshot)),
       }),
     );
   });
 
+  const tell = Effect.fnUntraced(function* (actor: string, tag: string, payload?: unknown) {
+    const reply = yield* calculations.send(actor, tag, payload);
+    if (reply._tag === "Refused")
+      yield* Effect.logWarning("A calculation refused a message", {
+        actor,
+        tag,
+        reason: reply.reason,
+      });
+  });
+
+  /** Tells the calculations of a ticket's steps what they work on now. */
   const refresh = Effect.fnUntraced(function* (ticketId: string) {
+    // Of two changes, the older must not be told last.
+    yield* tickets.resultHistory.lock(ticketId);
     const ticket = yield* tickets.get(ticketId);
     if (ticket === null) return;
     const version = yield* workflows.versions.get(ticket.workflowVersionId);
     if (version === null) return;
-    const activeId =
-      ticket.status.type === "open" ? currentStep(ticket)?.stepDefinitionId : undefined;
+    const current = yield* readCurrent(ticket);
     for (const destination of version.steps) {
-      if (destination.calculator?.kind !== "script") continue;
-      if (destination.id === activeId) yield* calculate(ticket, destination);
-      else if (hasRecordInputs(destination.calculator))
-        yield* tickets.transaction(
-          tickets.resultHistory.setInputs(ticketId, new Map(), destination.id),
+      const { calculator, fields } = destination;
+      if (calculator?.kind !== "script") continue;
+      const own = current?.destination.id === destination.id ? current : null;
+      if (hasRecordInputs(calculator))
+        yield* tickets.resultHistory.setInputs(
+          ticketId,
+          own?.interests ?? new Map(),
+          destination.id,
         );
+      for (const { id, stepDefinitionId } of ticket.steps) {
+        if (stepDefinitionId !== destination.id || id === own?.step.id) continue;
+        const actor = yield* findActor(id);
+        const state = yield* calculations.state(actor);
+        if (state !== undefined && !isIdle(state)) yield* tell(actor, "LEAVE_STEP");
+      }
+      if (own === null) continue;
+      const actor = yield* findActor(own.step.id);
+      const calculated = (yield* latest(ticketId, destination.id))?.snapshot.inputRevision ?? null;
+      yield* calculations.start(actor, { expected: { calculator, fields }, calculated });
+      const state = yield* calculations.state(actor);
+      // It answered while the inputs were others, so that answer wasn't saved.
+      if (isCalculated(state) && state.revision === own.revision && calculated !== own.revision)
+        yield* tell(actor, "LEAVE_STEP");
+      yield* tell(actor, "INPUTS_CHANGED", { revision: own.revision });
     }
-  });
+  }, tickets.transaction);
 
-  const jobs = new Map<string, { pending: boolean }>();
-  const scheduleTicket = (ticketId: string) =>
-    sql.afterCommit(
-      Effect.gen(function* () {
-        const running = jobs.get(ticketId);
-        if (running !== undefined) {
-          running.pending = true;
-          return;
-        }
-        const job = { pending: true };
-        jobs.set(ticketId, job);
-        yield* Effect.forkIn(
-          Effect.gen(function* () {
-            while (job.pending) {
-              job.pending = false;
-              yield* refresh(ticketId).pipe(
-                Effect.catch((error) =>
-                  Effect.logWarning("Calculation failed", { ticketId, error }),
-                ),
-              );
-            }
-            jobs.delete(ticketId);
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (jobs.get(ticketId) === job) jobs.delete(ticketId);
-              }),
-            ),
-          ),
-          scope,
-        );
-      }),
+  /** Nobody asks again for a calculation that wasn't told, and the database can be away. */
+  const refreshSafely = <A, E>(refreshing: Effect.Effect<A, E>) =>
+    refreshing.pipe(
+      Effect.sandbox,
+      Effect.retry({ schedule: Schedule.exponential("100 millis"), times: 6 }),
+      Effect.ignore({ log: "Error", message: "Telling calculations their inputs failed." }),
     );
+  /** The tickets being refreshed, and whether another change came since: then once more. */
+  const refreshing = new Map<string, boolean>();
+  /** Any number of requests at once take one database connection per ticket. */
+  const refreshOnce = Effect.fnUntraced(function* (ticketId: string) {
+    const isRefreshing = refreshing.has(ticketId);
+    refreshing.set(ticketId, isRefreshing);
+    if (isRefreshing) return;
+    do {
+      refreshing.set(ticketId, false);
+      yield* refreshSafely(refresh(ticketId));
+    } while (refreshing.get(ticketId) === true);
+    refreshing.delete(ticketId);
+  });
+  const scheduleTicket = (ticketId: string): Effect.Effect<void> =>
+    sql.afterCommit(refreshOnce(ticketId).pipe(Effect.forkIn(scope), Effect.asVoid));
   const schedule = (ticketId: string, steps: ReadonlyArray<StepDefinition>) =>
     steps.some(({ calculator }) => calculator?.kind === "script")
       ? scheduleTicket(ticketId)
@@ -615,9 +678,15 @@ export const makeScriptCalculations = Effect.gen(function* () {
     Queue.offerUnsafe(changes, [collectionId, key]);
   });
   yield* Queue.takeBetween(changes, 1, 128).pipe(
-    Effect.flatMap(tickets.resultHistory.calculationsForRecords),
-    Effect.flatMap((matching) =>
-      Effect.forEach(matching, ({ id }) => scheduleTicket(id), { discard: true }),
+    Effect.flatMap((records) =>
+      tickets.resultHistory
+        .calculationsForRecords(records)
+        .pipe(
+          Effect.flatMap(
+            Effect.forEach(({ id }) => refreshOnce(id), { concurrency: 4, discard: true }),
+          ),
+          refreshSafely,
+        ),
     ),
     Effect.forever,
     Effect.forkScoped,
