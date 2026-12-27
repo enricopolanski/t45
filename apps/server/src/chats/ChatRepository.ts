@@ -11,6 +11,7 @@ import type * as Statement from "effect/sql/Statement";
 import {
   AutomationOrigin,
   ChatOrigin,
+  ProgramOrigin,
   runStatusOf,
   Trigger,
 } from "@t45/contracts/models/ChatOrigin";
@@ -19,6 +20,7 @@ import { isSettled } from "@t45/contracts/resources/Runner";
 import type { Agent } from "@t45/contracts/models/Agent";
 import { RUN_REPORTS } from "@t45/contracts/models/Collection";
 import type { AutomationId } from "@t45/contracts/models/Automation";
+import type { ChartRunId } from "@t45/contracts/models/ChartRun";
 import {
   Chat,
   type ChatId,
@@ -57,6 +59,9 @@ export interface MessageRow {
 const decodeOrigin = Schema.decodeUnknownEffect(ChatOrigin);
 const decodeTranscriptMessage = Schema.decodeEffect(Schema.fromJsonString(SessionMessage.Info));
 const encodeTrigger = Schema.encodeSync(Schema.fromJsonString(Trigger));
+const encodeProgram = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Struct(Struct.omit(ProgramOrigin.fields, ["kind", "chatId"]))),
+);
 const AutomatedRow = Schema.Struct({
   origin: AutomationOrigin,
   agentId: Chat.fields.agentId,
@@ -117,9 +122,11 @@ const makeOrigins = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const select = (where: Statement.Fragment) =>
     sql<{ readonly origin: unknown }>`SELECT jsonb_build_object('chatId', chat_id,
-      'kind', CASE WHEN owner_user_id IS NULL THEN 'automation' ELSE 'conversation' END,
+      'kind', CASE WHEN owner_user_id IS NOT NULL THEN 'conversation'
+        WHEN trigger IS NOT NULL THEN 'automation' ELSE 'program' END,
       'ownerUserId', owner_user_id, 'projectId', project_id, 'stepId', step_id,
-      'chartAutomationId', chart_automation_id, 'trigger', trigger) AS origin
+      'chartAutomationId', chart_automation_id, 'trigger', trigger)
+        || COALESCE(program, '{}'::jsonb) AS origin
       FROM chat_origins WHERE ${where}`.pipe(
       Effect.flatMap((rows) => Effect.forEach(rows, (row) => decodeOrigin(row.origin))),
       Effect.orDie,
@@ -135,13 +142,23 @@ const makeOrigins = Effect.gen(function* () {
     get,
     insert: (origin: ChatOrigin) =>
       sql`INSERT INTO chat_origins (chat_id, owner_user_id, project_id, step_id,
-        chart_automation_id, trigger)
+        chart_automation_id, trigger, program)
       VALUES (${origin.chatId}, ${origin.kind === "conversation" ? origin.ownerUserId : null},
         ${origin.kind === "conversation" ? origin.projectId : null},
         ${origin.kind === "conversation" ? origin.stepId : null},
         ${origin.kind === "conversation" ? origin.chartAutomationId : null},
-        ${origin.kind === "automation" ? encodeTrigger(origin.trigger) : null}::jsonb)`.pipe(
+        ${origin.kind === "automation" ? encodeTrigger(origin.trigger) : null}::jsonb,
+        ${origin.kind === "program" ? encodeProgram(origin) : null}::jsonb)`.pipe(
         Effect.asVoid,
+        Effect.orDie,
+      ),
+    /** The chats in which agents do the work of a statechart's run, by the actors whose work it is. */
+    listForChartRun: (runId: ChartRunId) =>
+      sql<{ readonly actor: string; readonly chatId: ChatId }>`SELECT
+          c.automation_run_id AS actor, o.chat_id AS "chatId"
+        FROM chat_origins o JOIN chats c ON c.id = o.chat_id
+        WHERE o.program IS NOT NULL AND (o.program ->> 'runId') = ${runId}`.pipe(
+        Effect.map((rows) => new Map(rows.map(({ actor, chatId }) => [actor, chatId]))),
         Effect.orDie,
       ),
     /** The conversations `ownerUserId` holds on a ticket step or a statechart automation, latest first. */
@@ -355,13 +372,13 @@ const make = Effect.gen(function* () {
       readonly agentId: Agent["id"];
       readonly title: string | null;
       readonly at: string;
-      /** The actor of the automation's run it is a phase of. */
+      /** The actor of the automation's run it is a phase of, or of the program its agent works on. */
       readonly automationRunId?: string;
     }) =>
       sql`INSERT INTO chats (id, agent_id, title, created_at, updated_at, automation_run_id)
         VALUES (${row.id}, ${row.agentId}, ${row.title},
           ${row.at}, ${row.at}, ${row.automationRunId ?? null})`.pipe(Effect.asVoid, Effect.orDie),
-    /** The actor of the automation's run the chat is a phase of; null for any other chat. */
+    /** The actor whose work the chat's agent does; null for a conversation. */
     automationRunId: (chatId: ChatId) =>
       sql<{ readonly runId: string | null }>`SELECT automation_run_id AS "runId" FROM chats
         WHERE id = ${chatId}`.pipe(

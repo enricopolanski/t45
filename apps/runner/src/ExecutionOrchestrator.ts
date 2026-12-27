@@ -352,6 +352,7 @@ const ExecutionRpcs = RunnerRpcs.omit(
   "respond",
   "runProgram",
   "sendToProgram",
+  "answerCall",
   "stopProgram",
 );
 

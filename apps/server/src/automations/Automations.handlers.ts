@@ -32,6 +32,7 @@ import {
   isActionable,
   ticketAccess,
   type Step,
+  type StepAutomationId,
   type Ticket,
 } from "@t45/contracts/models/Workflow";
 import * as Struct from "effect/Struct";
@@ -47,6 +48,7 @@ import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import { UserRepository } from "../org/UserRepository.ts";
 import { AutomationRepository } from "./AutomationRepository.ts";
+import { ChartAutomationRepository } from "./ChartAutomationRepository.ts";
 import { Schedules } from "./Schedules.ts";
 
 /**
@@ -59,6 +61,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const automations = yield* AutomationRepository;
+    const chartAutomations = yield* ChartAutomationRepository;
     const chats = yield* ChatService;
     const chatRepository = yield* ChatRepository;
     const changes = yield* ChatEvents;
@@ -249,7 +252,7 @@ export const layer = Automations.middleware(Authorization).toLayer(
         {
           readonly ticketTitle: string;
           readonly isRunnable: boolean;
-          readonly attachedAutomationIds: ReadonlySet<AutomationId>;
+          readonly attachedAutomationIds: ReadonlySet<StepAutomationId>;
         }
       >();
       for (const ticket of lightTickets) {
@@ -347,8 +350,8 @@ export const layer = Automations.middleware(Authorization).toLayer(
       "automations.listForSteps": () =>
         Effect.gen(function* () {
           const { id } = yield* CurrentActor;
-          const [allAgents, allAutomations] = yield* Effect.all(
-            [agents.listSummaries, automations.list],
+          const [allAgents, allAutomations, charts] = yield* Effect.all(
+            [agents.listSummaries, automations.list, chartAutomations.list],
             { concurrency: "unbounded" },
           );
           const usable = allAgents.filter(
@@ -369,12 +372,16 @@ export const layer = Automations.middleware(Authorization).toLayer(
               )
               .map((agent) => agent.id),
           );
-          return allAutomations
-            .filter((automation) => available.has(automation.agentId))
-            .map(({ nextPhases = [], ...automation }) => ({
-              ...Struct.pick(automation, ["id", "title", "prompt", "agentId", "firstPhaseTitle"]),
-              nextPhases: nextPhases.map((phase) => Struct.pick(phase, ["title"])),
-            }));
+          return [
+            ...allAutomations
+              .filter((automation) => available.has(automation.agentId))
+              .map(({ nextPhases = [], ...automation }) => ({
+                kind: "agent" as const,
+                ...Struct.pick(automation, ["id", "title", "prompt", "agentId", "firstPhaseTitle"]),
+                nextPhases: nextPhases.map((phase) => Struct.pick(phase, ["title"])),
+              })),
+            ...charts.map(({ id, title }) => ({ kind: "statechart" as const, id, title })),
+          ];
         }),
       "automations.listStartable": () =>
         Effect.gen(function* () {

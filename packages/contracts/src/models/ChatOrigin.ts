@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import { AutomationId } from "./Automation.ts";
 import { ChartAutomationId } from "./ChartAutomation.ts";
+import { ChartRun, ChartRunId } from "./ChartRun.ts";
 import { ChatId, type ChatStatus } from "./Chat.ts";
 import { StringId } from "./primitives.ts";
 
@@ -69,5 +70,17 @@ export const AutomationOrigin = Schema.Struct({
 });
 export type AutomationOrigin = typeof AutomationOrigin.Type;
 
-export const ChatOrigin = Schema.Union([Conversation, AutomationOrigin]);
+/** An agent does the work of a step in a statechart's run. */
+export const ProgramOrigin = Schema.Struct({
+  kind: Schema.Literal("program"),
+  chatId: ChatId,
+  runId: ChartRunId,
+  /** What the run is of. */
+  automationId: ChartAutomationId,
+  /** What the work is called in the drawing. */
+  program: Schema.String,
+  step: ChartRun.fields.step,
+});
+
+export const ChatOrigin = Schema.Union([Conversation, AutomationOrigin, ProgramOrigin]);
 export type ChatOrigin = typeof ChatOrigin.Type;

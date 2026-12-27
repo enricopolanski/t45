@@ -113,6 +113,7 @@ People draw charts in T45's UI and explain the rules in comments. T45 turns the 
 
 - **Programmers write the rules, stakeholders describe them.** We don't have to invent a language for conditions, and an automation can change without a release of T45.
 - **The definition is generated, not written.** Programmers import it, so the compiler tells them what a changed drawing still needs.
+- **Reducers that people provide run on the runner.** They are pure, so the server asks a worker there for the next state, saves nothing until it has the answer, and asks again if the runner can't be reached. That takes milliseconds per message. A drawing that leaves nothing to write needs no code, and the server works out its states itself.
 - **A drawing can be the program of another.** What sets it off is what the program gets, and each of its ends is one of the program's answers, so a program needs no second description and can be drawn later than the chart that uses it.
 - **Comments are part of the chart, not notes in the code.** That's why they're still there when someone opens the drawing again.
 
@@ -122,7 +123,6 @@ People draw charts in T45's UI and explain the rules in comments. T45 turns the 
 
 ## Open points
 
-- **Where the reducers that people provide run.** Reducers run on the server with their chart, which holds for T45's own charts. Those that people provide need an isolated place that is still quick, because every message goes through one. Until it's decided, automations drawn in T45 can be checked but not run.
 - **Runs could survive the server.** On the server, a run is only a relay, so a restarted server could reconnect to a run that kept going. It costs little, but a program waiting for an answer would wait until the server is back.
 
 ## Actor definitions and hosting

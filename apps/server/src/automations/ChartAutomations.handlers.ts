@@ -86,7 +86,7 @@ export const layer = ChartAutomations.middleware(Authorization).toLayer(
           // Before asking the runner, and again when keeping its answer: people save meanwhile.
           if (automation.revision !== revision)
             return yield* new Refused({ reason: "stale_revision" });
-          const diagnostics = yield* runner
+          const { diagnostics, bundle } = yield* runner
             .checkImplementation({
               chart: writeChart(automation.blueprint),
               files: automation.files,
@@ -103,7 +103,7 @@ export const layer = ChartAutomations.middleware(Authorization).toLayer(
               }),
             );
           const checked: ChartAutomation = { ...automation, check: { diagnostics } };
-          yield* automations.update(checked, revision);
+          yield* automations.update(checked, revision, bundle);
           return checked;
         }),
       "chartAutomations.archive": ({ id }) =>

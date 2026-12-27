@@ -7,6 +7,7 @@ import {
   CheckFailed,
   Refused as ChartAutomationRefused,
 } from "@t45/contracts/models/ChartAutomation";
+import { Refused as ChartRunRefused } from "@t45/contracts/models/ChartRun";
 import { Refused as CollectionRefused } from "@t45/contracts/models/Collection";
 import { Refused as DataTypeRefused } from "@t45/contracts/models/DataType";
 import { InvalidAvatar } from "@t45/contracts/models/Avatar";
@@ -27,6 +28,7 @@ const isRefusal = Schema.is(
     ChatRefused,
     AutomationRefused,
     ChartAutomationRefused,
+    ChartRunRefused,
     CheckFailed,
     CollectionRefused,
     DataTypeRefused,

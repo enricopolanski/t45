@@ -6,6 +6,7 @@ import { findProblems } from "../src/model/findProblems.ts";
 import {
   drawProgram,
   findContractGaps,
+  findRestarts,
   findUses,
   followContract,
   getContract,
@@ -105,6 +106,18 @@ it("a chart says where its program differs from the statechart that does the wor
     'It never ends with "nothing found".',
     'It can also end with "unreadable", which nothing here waits for.',
   ]);
+});
+
+it("a statechart that waits again for what set it off can't be started by another one", () => {
+  const [start] = analysis.transitions;
+  const count = (added: Partial<typeof start>) => {
+    const again = { ...start!, id: "again", from: "reading", ...added };
+    return findRestarts({ ...analysis, transitions: [...analysis.transitions, again] }).length;
+  };
+  assert.deepEqual(findRestarts(analysis), []);
+  assert.equal(count({}), 1);
+  const back = { to: "waiting", values: {} };
+  assert.equal(count({ on: { type: "message", message: "NOTHING_FOUND" }, branches: [back] }), 1);
 });
 
 it("a step takes over what its program needs and answers, and keeps what was drawn", () => {

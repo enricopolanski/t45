@@ -11,6 +11,13 @@ const stepEnvironment = {
   T45_STEP_ID: "{{stepId}}",
 };
 
+const pluginEnvironment = {
+  OPENCODE_CONFIG_CONTENT: JSON.stringify({
+    plugins: [`file://${CAPABILITIES_DIR}/document-extraction`],
+  }),
+  T45_PROGRAM: "{{program}}",
+};
+
 export const documentExtraction = Capability.make({
   id: DOCUMENT_EXTRACTION_CAPABILITY_ID,
   name: "Document extraction",
@@ -19,9 +26,7 @@ export const documentExtraction = Capability.make({
   requiredContext: ["stepId"],
   environment: {
     ...stepEnvironment,
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      plugins: [`file://${CAPABILITIES_DIR}/document-extraction`],
-    }),
+    ...pluginEnvironment,
   },
   mcpServers: {
     extraction: {
@@ -40,10 +45,9 @@ export const documentReading = Capability.make({
   description:
     "Reads the text and images of the attached PDFs and answers with everything they state, without saving anything.",
   requiredContext: ["stepId"],
+  isForPrograms: true,
   environment: {
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      plugins: [`file://${CAPABILITIES_DIR}/document-extraction`],
-    }),
+    ...pluginEnvironment,
     T45_DOCUMENT_MODE: "read",
   },
 });
@@ -62,9 +66,7 @@ export const extractionSaving = Capability.make({
   requiredContext: ["stepId"],
   environment: {
     ...stepEnvironment,
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      plugins: [`file://${CAPABILITIES_DIR}/document-extraction`],
-    }),
+    ...pluginEnvironment,
     T45_DOCUMENT_MODE: "save",
   },
   mcpServers: {

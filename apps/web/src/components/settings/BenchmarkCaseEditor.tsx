@@ -36,7 +36,7 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { FieldInputs } from "../work/StepFields";
-import { RUN_STATUSES } from "../work/StepPage";
+import { RUN_STATUSES } from "../work/runStatuses";
 import { STEP_STATE_LABELS } from "../work/workLogic";
 import { BenchmarkPage, benchmarkInventory, benchmarksPath } from "./BenchmarkEditor";
 

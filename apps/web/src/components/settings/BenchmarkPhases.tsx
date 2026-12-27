@@ -27,7 +27,8 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { ErrorText } from "../ui/error-text";
-import { RUN_STATUSES, stepperStatus } from "../work/StepPage";
+import { RUN_STATUSES } from "../work/runStatuses";
+import { stepperStatus } from "../work/StepPage";
 import { formatCost, formatElapsed } from "./BenchmarkGrid";
 
 const transcriptQuery = apiQuery("benchmarks.transcript");

@@ -8,6 +8,7 @@ import { Notifications } from "./Notifications.ts";
 import { Organization } from "./Organization.ts";
 import { Automations } from "./Automations.ts";
 import { ChartAutomations } from "./ChartAutomations.ts";
+import { ChartRuns } from "./ChartRuns.ts";
 import { DataTypes } from "./DataTypes.ts";
 import { Benchmarks } from "./Benchmarks.ts";
 import { Skills } from "./Skills.ts";
@@ -22,6 +23,7 @@ export const RpcApi = Skills.merge(
   Chats,
   Automations,
   ChartAutomations,
+  ChartRuns,
   DataTypes,
   Benchmarks,
   Assignments,

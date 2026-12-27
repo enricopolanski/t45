@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { stepAutomationList } from "../../state/agents";
 import { useApiQuery } from "../../state/rpc";
 import { useIsAdmin } from "../../state/session";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { ErrorText } from "../ui/error-text";
@@ -30,8 +31,15 @@ export function StepAutomationsEditor({
         const automation = query.data?.find((automation) => automation.id === id);
         return (
           <div key={id} className="flex flex-col gap-2 rounded-lg border p-3 text-sm">
-            <p className="font-medium">{automation?.title ?? t("Unavailable automation")}</p>
-            <p className="whitespace-pre-wrap text-muted-foreground">{automation?.prompt}</p>
+            <p className="flex items-center gap-2 font-medium">
+              {automation?.title ?? t("Unavailable automation")}
+              {automation?.kind === "statechart" ? (
+                <Badge variant="secondary">{t("Statechart")}</Badge>
+              ) : null}
+            </p>
+            {automation?.kind === "agent" ? (
+              <p className="whitespace-pre-wrap text-muted-foreground">{automation.prompt}</p>
+            ) : null}
             <Button
               variant="ghost"
               size="sm"
@@ -57,6 +65,11 @@ export function StepAutomationsEditor({
           {available.map((automation) => (
             <SelectItem key={automation.id} value={automation.id}>
               {automation.title}
+              {automation.kind === "statechart" ? (
+                <Badge variant="secondary" size="sm" className="ms-2">
+                  {t("Statechart")}
+                </Badge>
+              ) : null}
             </SelectItem>
           ))}
         </SelectPopup>

@@ -5,7 +5,7 @@ import {
   ENTRY_PATH,
   type SourceFiles,
 } from "@t45/contracts/models/ChartAutomation";
-import { writeChart, writeStarterFiles } from "@t45/dynamic-renderer/model/writeSource";
+import { needsCode, writeChart, writeStarterFiles } from "@t45/dynamic-renderer/model/writeSource";
 import {
   DownloadIcon,
   FileCode2Icon,
@@ -100,6 +100,7 @@ export function ChartAutomationCode({
     setPlace(undefined);
   };
   const { [path]: source = "", ...others } = files;
+  const hasNothingToCode = Object.keys(files).length === 0 && !needsCode(blueprint);
 
   const createStarterFiles = () => {
     const next = addMissingFiles(files, writeStarterFiles(blueprint));
@@ -138,30 +139,41 @@ export function ChartAutomationCode({
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-        <Button size="sm" variant="outline" onClick={createStarterFiles}>
-          <SparklesIcon aria-hidden />
-          {t("Create starter files")}
-        </Button>
-        <Button size="sm" variant="outline" onClick={() => setDialog("add")}>
-          <FilePlusIcon aria-hidden />
-          {t("Add file")}
-        </Button>
-        <UploadButton label={t("Upload files")} Icon={FileUpIcon} onUpload={upload} />
-        <UploadButton label={t("Upload folder")} Icon={FolderUpIcon} onUpload={upload} isFolder />
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() => downloadFiles(title, { [CHART_PATH]: chart, ...files })}
-        >
-          <DownloadIcon aria-hidden />
-          {t("Download all")}
-        </Button>
-        <div className="ms-auto flex items-center gap-3">
-          <CheckStatus diagnostics={diagnostics} isDirty={isDirty} work={work} />
-          <Button size="sm" disabled={work !== null} onClick={onCheck}>
-            {isDirty ? t("Save and check code") : t("Check code")}
-          </Button>
-        </div>
+        {hasNothingToCode ? (
+          <p className="text-sm text-muted-foreground">{t("This drawing needs no code.")}</p>
+        ) : (
+          <>
+            <Button size="sm" variant="outline" onClick={createStarterFiles}>
+              <SparklesIcon aria-hidden />
+              {t("Create starter files")}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setDialog("add")}>
+              <FilePlusIcon aria-hidden />
+              {t("Add file")}
+            </Button>
+            <UploadButton label={t("Upload files")} Icon={FileUpIcon} onUpload={upload} />
+            <UploadButton
+              label={t("Upload folder")}
+              Icon={FolderUpIcon}
+              onUpload={upload}
+              isFolder
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => downloadFiles(title, { [CHART_PATH]: chart, ...files })}
+            >
+              <DownloadIcon aria-hidden />
+              {t("Download all")}
+            </Button>
+            <div className="ms-auto flex items-center gap-3">
+              <CheckStatus diagnostics={diagnostics} isDirty={isDirty} work={work} />
+              <Button size="sm" disabled={work !== null} onClick={onCheck}>
+                {isDirty ? t("Save and check code") : t("Check code")}
+              </Button>
+            </div>
+          </>
+        )}
       </div>
       <div className="flex min-h-0 flex-1">
         <nav

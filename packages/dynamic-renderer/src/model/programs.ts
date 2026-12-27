@@ -45,22 +45,43 @@ export const getContract = (
  * sets it off, and each of its ends is an answer, with the data that is there.
  */
 export function readContract(blueprint: Blueprint): Contract {
-  const { states, messages, transitions } = blueprint;
-  const start = resolveEntry(blueprint, blueprint.initial);
-  const first = transitions.find(
-    ({ from, on }) => from === start && on.type === "message" && on.after === undefined,
-  )?.on;
-  const message = messages.find(({ name }) => first?.type === "message" && name === first.message);
+  const message = findStartMessage(blueprint);
   return {
     input: message ? getFields(message.payload) : [],
-    answers: states
+    answers: blueprint.states
       .filter(({ id }) => isEnd(blueprint, id))
       .map(({ name, fields, needs = [] }) => ({
-        name: toMessageName(toWords(name)),
+        name: getAnswerName(name),
         payload: [...needs, ...findLacking(needs, fields)],
       })),
   };
 }
+
+/** What sets a statechart off: the message that leads out of the step it starts in. */
+export function findStartMessage(blueprint: Blueprint): BlueprintMessage | undefined {
+  const start = resolveEntry(blueprint, blueprint.initial);
+  const first = blueprint.transitions.find(
+    ({ from, on }) => from === start && on.type === "message" && on.after === undefined,
+  )?.on;
+  return blueprint.messages.find(({ name }) => first?.type === "message" && name === first.message);
+}
+
+/** Another statechart sets it off once, so nothing brings that message again later. */
+export function findRestarts(blueprint: Blueprint): readonly string[] {
+  const message = findStartMessage(blueprint);
+  const first = resolveEntry(blueprint, blueprint.initial);
+  const isAwaitedAgain = blueprint.transitions.some(
+    ({ from, on, branches }) =>
+      (from !== first && on.type === "message" && !on.after && on.message === message?.name) ||
+      branches.some(({ to }) => resolveEntry(blueprint, to) === first),
+  );
+  return message && isAwaitedAgain
+    ? [`It waits for "${toWords(message.name)}" again later, but it only gets that once here.`]
+    : [];
+}
+
+/** The answer that an end of a statechart gives, by the end's name. */
+export const getAnswerName = (state: string) => toMessageName(toWords(state));
 
 /** Those of `wanted` that `fields` doesn't have. */
 const findLacking = (fields: readonly Field[], wanted: readonly Field[]) =>

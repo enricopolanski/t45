@@ -3,6 +3,7 @@
  * starts and stops programs. In memory and on a server it's this same host, with another storage
  * and another place for the programs.
  */
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -38,6 +39,7 @@ import {
   type SavedCommand,
 } from "./saved.ts";
 import {
+  cancel as cancelActor,
   newActor,
   type Pending,
   programOf,
@@ -45,6 +47,7 @@ import {
   type Seen,
   settle,
   startIdOf,
+  Undecided,
   type Work,
 } from "./settle.ts";
 import type { Sender } from "./step.ts";
@@ -71,6 +74,10 @@ export interface Host<R> {
   }) => Effect.Effect<void, never, R>;
   /** Sends a command from outside. A repeated id gets the first reply again. */
   readonly send: (command: Command) => Effect.Effect<Reply, never, R>;
+  /** The same for a chart that another one started, on behalf of whoever does its work. */
+  readonly sendToProgram: (command: Command) => Effect.Effect<Reply, never, R>;
+  /** Stops an actor and all that works for it; false if it has stopped or is at its end. */
+  readonly cancel: (actor: string) => Effect.Effect<boolean, never, R>;
   /** The state, or its saved JSON if the actor's build no longer runs. */
   readonly state: (actor: string) => Effect.Effect<unknown, never, R>;
   readonly states: (actor: string) => Stream.Stream<unknown, never, R>;
@@ -289,14 +296,16 @@ export const makeHost = Effect.fnUntraced(function* <R = never>({
       Effect.forkIn(scope),
     );
 
+  type Change = (
+    saved: readonly SavedActor[],
+    handled: SavedCommand | undefined,
+  ) => Effect.Effect<Settled, never, R>;
+
   /** Saves what `change` decides, then does the work. */
-  const commit = (
+  const commitDecided = (
     root: string,
     command: Pick<Command, "actor" | "id"> | undefined,
-    change: (
-      saved: readonly SavedActor[],
-      handled: SavedCommand | undefined,
-    ) => Effect.Effect<Settled, never, R>,
+    change: Change,
   ) =>
     Effect.suspend(() => {
       let attempt: Attempt | undefined;
@@ -338,6 +347,18 @@ export const makeHost = Effect.fnUntraced(function* <R = never>({
           ),
         );
     });
+
+  /** The same, also for a change that has to wait for a reducer whose code runs elsewhere. */
+  const commit = (...change: Parameters<typeof commitDecided>): Effect.Effect<Settled, never, R> =>
+    commitDecided(...change).pipe(
+      Effect.catchCause((cause) => {
+        const error = Cause.squash(cause);
+        // Not alone with the tree meanwhile, so it may decide on another state then.
+        return error instanceof Undecided
+          ? Effect.andThen(error.decide, commit(...change))
+          : Effect.failCause(cause);
+      }),
+    );
 
   /** The actors with their charts, or nothing if this build doesn't run them. */
   const readTree = Effect.fnUntraced(function* (saved: readonly SavedActor[], root: string) {
@@ -429,12 +450,26 @@ export const makeHost = Effect.fnUntraced(function* <R = never>({
     readonly crash?: string | undefined;
   }) => (crash === undefined ? Effect.succeed(reply) : Effect.die(new Error(crash)));
 
-  const send = (command: Command) =>
-    [command.id, command.actor].some((id) => id.includes("/"))
-      ? Effect.succeed(
-          new Refused({ reason: `The id of a command or an actor can't contain "/".` }),
-        )
+  const refuseId = Effect.succeed(
+    new Refused({ reason: `The id of a command or an actor can't contain "/".` }),
+  );
+  const sendToProgram = (command: Command) =>
+    command.id.includes("/")
+      ? refuseId
       : Effect.flatMap(deliver(command, { type: "outside" }), orCrash);
+  const send = (command: Command) =>
+    command.actor.includes("/") ? refuseId : sendToProgram(command);
+
+  const cancel = (id: string) =>
+    commit(rootOf(id), undefined, (saved) =>
+      Effect.gen(function* () {
+        const known = saved.find((one) => one.id === id);
+        const actors = yield* readTree(saved, rootOf(id));
+        if (!known || known.stop || known.isAtEnd || !actors)
+          return settled(new Refused({ reason: "It has stopped." }));
+        return settled(new Accepted({ state: known.state }), cancelActor(actors, id));
+      }),
+    ).pipe(Effect.map(({ reply }) => reply._tag === "Accepted"));
 
   const start: Host<R>["start"] = ({ id, chart: name, version, state, input }) =>
     id.includes("/")
@@ -565,6 +600,8 @@ export const makeHost = Effect.fnUntraced(function* <R = never>({
   return {
     start,
     send,
+    sendToProgram,
+    cancel,
     state: (id) => Effect.map(read(id), (actor) => actor?.state),
     states: (id) =>
       Stream.unwrap(

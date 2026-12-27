@@ -10,7 +10,9 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse, Mime } from "effect/http";
 
+import { makeActiveActor } from "../auth/Authentication.ts";
 import { actor } from "../auth/http.ts";
+import { ChartRuns } from "../automations/ChartRuns.ts";
 import { ChatService } from "../chats/ChatService.ts";
 import { CollectionService } from "../collections/CollectionService.ts";
 import { WorkflowService } from "../workflows/WorkflowService.ts";
@@ -85,11 +87,16 @@ const attachmentRoute = HttpRouter.add(
     const chats = yield* ChatService;
     const workflows = yield* WorkflowService;
     const collections = yield* CollectionService;
+    const runs = yield* ChartRuns;
+    const activeActor = yield* makeActiveActor;
     const readable = Effect.gen(function* () {
       const historical = yield* workflows.completedStepFileAccess(actorId, attachment.id);
       if (historical === true) return true;
       if (attachment.collectionId !== null)
         return yield* collections.canReadFile(actorId, attachment);
+      const reader = yield* activeActor(actorId);
+      for (const runId of yield* files.runsHolding(attachment.id))
+        if (reader !== null && (yield* Effect.isSuccess(runs.getFor(reader, runId)))) return true;
       const holders = yield* files.chatsHolding(attachment.id);
       if (attachment.stepId === null && holders.length === 0) {
         return historical === null && attachment.uploader === actorId;

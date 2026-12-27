@@ -140,11 +140,31 @@ const make = Effect.gen(function* () {
         WHERE stop IS NULL AND NOT is_at_end AND version <> ${code}
           AND NOT starts_with(version, ${`${code}/`})`.pipe(Effect.asVoid, Effect.orDie),
   };
-  return storage;
+  return {
+    ...storage,
+    /** An actor and all that ever worked for it, each before those that it started. */
+    listTree: (root: string) =>
+      sql<ActorRow & { readonly startedAt: string }>`
+        SELECT ${sql.literal(ACTOR)}, created_at AS "startedAt" FROM chart_actors
+        WHERE root_id = ${root} ORDER BY created_at, id COLLATE "C"`.pipe(
+        Effect.map((rows) =>
+          rows.map(({ startedAt, ...row }) => ({
+            ...actorOf(row),
+            startedAt: Date.parse(startedAt),
+          })),
+        ),
+        Effect.orDie,
+      ),
+    /** What each actor of the tree received, in its order. */
+    listTreeCommands: (root: string) =>
+      listCommands(sql`actor_id IN (SELECT id FROM chart_actors WHERE root_id = ${root})
+        ORDER BY actor_id, seq`),
+  };
 });
 
 /** The running charts and every command they received, on Node and on Cloudflare alike. */
-export class ActorRepository extends Context.Service<ActorRepository, ActorStorage>()(
-  "t45/engine/ActorRepository",
-) {}
+export class ActorRepository extends Context.Service<
+  ActorRepository,
+  Effect.Success<typeof make>
+>()("t45/engine/ActorRepository") {}
 export const layer = Layer.effect(ActorRepository, make);

@@ -57,7 +57,8 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { RunHistory } from "../work/RunPage";
-import { RUN_STATUSES, RunDetail } from "../work/StepPage";
+import { RUN_STATUSES } from "../work/runStatuses";
+import { RunDetail } from "../work/StepPage";
 import { runNumber, runTitle } from "../work/workLogic";
 import { AutomationNavButton, AutomationSettingsLayout } from "./AutomationSettingsLayout";
 import { NewAutomationDialog } from "./NewAutomationDialog";

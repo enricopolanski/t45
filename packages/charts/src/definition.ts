@@ -8,6 +8,14 @@ import { Skill } from "@t45/contracts/models/Skill";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+/** An agent with what it uses, as `AgentTurns` runs it. */
+export const AgentSetup = Schema.Struct({
+  agent: Agent,
+  skills: Schema.Array(Skill),
+  capabilities: Schema.Array(Capability),
+});
+export type AgentSetup = typeof AgentSetup.Type;
+
 /**
  * All that a run of an automation uses, kept as it was when the run started. The automation's
  * schedule, webhook and archiving decide when runs start, so they aren't part of it.
@@ -23,9 +31,7 @@ export const AutomationDefinition = Schema.Struct({
       ...Struct.pick(Phase.fields, ["stepContext"]),
       /** Of a run without an automation, the text of its input. */
       prompt: Schema.String,
-      agent: Agent,
-      skills: Schema.Array(Skill),
-      capabilities: Schema.Array(Capability),
+      ...AgentSetup.fields,
     }),
   ),
 });
@@ -44,8 +50,9 @@ const sortKeys = (value: Schema.Json): Schema.Json => {
   );
 };
 
-/** The definition's version: the same for the same content, whatever the order of its keys. */
-export const hashOf = (definition: AutomationDefinition) =>
+/** The version of what a chart reads: the same for the same content, whatever the order of its keys. */
+export const hashContent = (content: Schema.Json) =>
   NodeCrypto.createHash("sha256")
-    .update(encodeJson(sortKeys(encode(definition))))
+    .update(encodeJson(sortKeys(content)))
     .digest("hex");
+export const hashOf = (definition: AutomationDefinition) => hashContent(encode(definition));

@@ -6,14 +6,22 @@ import {
   Refused,
   SourceFiles,
 } from "@t45/contracts/models/ChartAutomation";
+import { ChartRunId } from "@t45/contracts/models/ChartRun";
 import { generateId } from "@t45/contracts/models/primitives";
 import type { Creating, ShownCollection } from "@t45/dynamic-renderer/DataEditor";
 import { toCollectionFields } from "@t45/dynamic-renderer/model/collectionFields";
 import { updateDataTypes, writeDataType } from "@t45/dynamic-renderer/model/dataTypes";
 import { getProgramPath } from "@t45/dynamic-renderer/model/programs";
+import { needsCode } from "@t45/dynamic-renderer/model/writeSource";
 import { useBlocker, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { ArchiveIcon, MessageCircleIcon, MoreHorizontalIcon } from "lucide-react";
+import {
+  ArchiveIcon,
+  ArrowLeftIcon,
+  MessageCircleIcon,
+  MoreHorizontalIcon,
+  PlayIcon,
+} from "lucide-react";
 import { lazy, type ReactNode, Suspense, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { useTranslation } from "~/i18n/locale";
@@ -26,6 +34,9 @@ import { apiQuery, useApiQuery } from "../../state/rpc";
 import { AssistantChatPanel } from "../chat/AssistantChatPanel";
 import { PageBreadcrumb } from "../PageBreadcrumb";
 import { PageHeader } from "../PageHeader";
+import { ChartRun } from "../runs/ChartRun";
+import { ChartRunList } from "../runs/ChartRunList";
+import { StartChartRun } from "../runs/StartChartRun";
 import { Button } from "../ui/button";
 import {
   AlertDialog,
@@ -175,7 +186,7 @@ function ChartAutomationEditor({
 }) {
   const t = useTranslation();
   const navigate = useNavigate();
-  const { view = "drawing", file, chat: isChatOpen = false, look = [], from, at } = search;
+  const { view = "drawing", file, run, chat: isChatOpen = false, look = [], from, at } = search;
   /** What stays the same wherever people go on this page. */
   const kept: ChartAutomationSearch = {
     ...(from && { from }),
@@ -186,6 +197,8 @@ function ChartAutomationEditor({
   const [draft, setDraft] = useState<Draft>(latest);
   const [work, setWork] = useState<"saving" | "checking" | null>(null);
   const [failure, setFailure] = useState<{ readonly text: string; readonly isStale: boolean }>();
+  /** The automation to run, while people say what sets it off. */
+  const [starting, setStarting] = useState<ChartAutomation>();
   // The designer takes a text once its field loses focus.
   const [isTyping, setIsTyping] = useState(false);
   const title = draft.title.trim();
@@ -329,9 +342,8 @@ function ChartAutomationEditor({
       });
   };
 
-  const check = async () => {
-    const current = isDirty ? await save() : saved;
-    if (current === undefined) return;
+  /** Answers with the automation once its code is checked, or undefined when it couldn't be. */
+  const checkCode = async (current: ChartAutomation) => {
     setFailure(undefined);
     setWork("checking");
     try {
@@ -344,16 +356,38 @@ function ChartAutomationEditor({
       ];
       if (problem) {
         const text = t("The drawing has a mistake, so the code can't be checked: {0}", problem);
-        return setFailure({ text, isStale: false });
+        setFailure({ text, isStale: false });
+        return undefined;
       }
       const { id, revision } = current;
       const { check } = await api("chartAutomations.check", { id, revision });
-      setSaved({ ...current, check });
+      const next = { ...current, check };
+      setSaved(next);
+      return next;
     } catch (cause) {
       fail(cause);
+      return undefined;
     } finally {
       setWork(null);
     }
+  };
+  const saveAndCheck = async () => {
+    const current = isDirty ? await save() : saved;
+    if (current) await checkCode(current);
+  };
+
+  const showRun = (run: ChartRunId) =>
+    onChangeSearch({ ...kept, view: "runs", run }, { isNewPage: true });
+  /** Asks for what sets a run off, once the code has passed its check. */
+  const prepareRun = async () => {
+    const current = isDirty ? await save() : saved;
+    if (current === undefined) return;
+    if (!needsCode(current.blueprint)) return setStarting(current);
+    const checked = current.check === null ? await checkCode(current) : current;
+    if (checked === undefined) return;
+    if (checked.check?.diagnostics.length === 0) return setStarting(checked);
+    onChangeSearch({ ...kept, view: "code" }, { isNewPage: true });
+    setFailure({ text: t("The code has errors, so it can't run yet."), isStale: false });
   };
 
   const changeChat = (isOpen: boolean) => {
@@ -378,7 +412,10 @@ function ChartAutomationEditor({
         <Tabs
           value={view}
           onValueChange={(value) =>
-            onChangeSearch({ ...kept, ...(value === "code" && { view: "code" }) })
+            onChangeSearch({
+              ...kept,
+              ...((value === "code" || value === "runs") && { view: value }),
+            })
           }
           className="min-h-0 flex-1"
         >
@@ -394,6 +431,7 @@ function ChartAutomationEditor({
               <TabsList>
                 <TabsTab value="drawing">{t("Drawing")}</TabsTab>
                 <TabsTab value="code">{t("Code")}</TabsTab>
+                <TabsTab value="runs">{t("Runs")}</TabsTab>
               </TabsList>
               <Button
                 size="sm"
@@ -404,14 +442,13 @@ function ChartAutomationEditor({
                 <MessageCircleIcon />
                 {t("Chat")}
               </Button>
-              <p className="text-xs text-muted-foreground">
-                {t("T45 checks this automation's code, but can't run it yet.")}
-              </p>
               <div className="ms-auto flex items-center gap-3">
                 <ProgramUses type="statechart" id={saved.id} from={from} />
                 <span aria-live="polite" className="text-xs text-muted-foreground">
-                  {work === "saving"
-                    ? t("Saving…")
+                  {work !== null
+                    ? work === "saving"
+                      ? t("Saving…")
+                      : t("Checking…")
                     : isUnsaved
                       ? t("Unsaved changes.")
                       : t("All changes saved.")}
@@ -422,6 +459,15 @@ function ChartAutomationEditor({
                   onClick={() => void save()}
                 >
                   {t("Save")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={work !== null}
+                  onClick={() => void prepareRun()}
+                >
+                  <PlayIcon aria-hidden />
+                  {t("Run now")}
                 </Button>
                 <ArchiveMenu automation={saved} />
               </div>
@@ -496,12 +542,43 @@ function ChartAutomationEditor({
                 diagnostics={saved.check?.diagnostics ?? null}
                 isDirty={isDirty}
                 work={work}
-                onCheck={() => void check()}
+                onCheck={() => void saveAndCheck()}
               />
+            </TabsPanel>
+            <TabsPanel value="runs" className="min-h-0 flex-1 overflow-y-auto">
+              {run === undefined ? (
+                <div className="mx-auto max-w-3xl p-6">
+                  <ChartRunList automationId={saved.id} onOpen={showRun} />
+                </div>
+              ) : (
+                <ChartRun
+                  runId={ChartRunId.make(run)}
+                  trail={
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => onChangeSearch({ ...kept, view: "runs" }, { isNewPage: true })}
+                    >
+                      <ArrowLeftIcon aria-hidden />
+                      {t("Runs")}
+                    </Button>
+                  }
+                />
+              )}
             </TabsPanel>
           </div>
         </Tabs>
       </Frame>
+      {starting && (
+        <StartChartRun
+          automation={starting}
+          onStarted={(run) => {
+            setStarting(undefined);
+            showRun(run);
+          }}
+          onClose={() => setStarting(undefined)}
+        />
+      )}
     </>
   );
 }

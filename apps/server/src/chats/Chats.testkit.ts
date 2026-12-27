@@ -50,6 +50,8 @@ import { inputMessageId } from "./ChatIds.ts";
 import * as ChatRepository from "./ChatRepository.ts";
 import { ChatService, type Member } from "./ChatService.ts";
 import * as ChartAutomationRepository from "../automations/ChartAutomationRepository.ts";
+import * as ChartRunRepository from "../automations/ChartRunRepository.ts";
+import * as ChartRuns from "../automations/ChartRuns.ts";
 import * as TicketRepository from "../workflows/TicketRepository.ts";
 import * as ProjectRepository from "../workflows/ProjectRepository.ts";
 
@@ -146,9 +148,10 @@ const seedApiKey = Effect.gen(function* () {
 /** What a server start builds over what an earlier one left. */
 export const layerServerStart = Engine.layerResumed.pipe(
   Layer.provideMerge(WorkflowService.layer),
+  Layer.provideMerge(ChartRuns.layer),
   Layer.provideMerge(ChatService.layer),
   Layer.provideMerge(Engine.layer),
-  Layer.provideMerge(ChartAutomationRepository.layer),
+  Layer.provideMerge(Layer.merge(ChartAutomationRepository.layer, ChartRunRepository.layer)),
 );
 
 /** Chats over a fresh database. */

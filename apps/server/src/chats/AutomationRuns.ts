@@ -17,7 +17,6 @@ import type { Agent } from "@t45/contracts/models/Agent";
 import { checkResult, type Phase, ResultRefused } from "@t45/contracts/models/Automation";
 import {
   ChatId,
-  InputId,
   type InputPayload,
   inputRefusal,
   type Refusal,
@@ -30,7 +29,6 @@ import type { ActorState } from "@t45/execution-engine/core";
 import type { SavedChange } from "@t45/execution-engine/host";
 import type { StartedRun } from "@t45/execution-engine/programs";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as Redacted from "effect/Redacted";
@@ -44,9 +42,7 @@ import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { DefinitionRepository, definitionVersionOf } from "../engine/DefinitionRepository.ts";
 import { Engine } from "../engine/Engine.ts";
-import type { AgentTurns } from "./AgentTurns.ts";
-import { ChatDisks } from "./ChatDisks.ts";
-import { ChatEvents } from "./ChatEvents.ts";
+import { type AgentTurns, UPDATED } from "./AgentTurns.ts";
 import { ChatRepository } from "./ChatRepository.ts";
 import * as PromptService from "./PromptService.ts";
 
@@ -87,10 +83,6 @@ const decodeDefinition = Schema.decodeUnknownEffect(AutomationDefinition);
 
 type EndHandler = (chatId: ChatId, skipReason: AutomationSkipReason | null) => Effect.Effect<void>;
 
-const RESULT_REMINDER_ID = InputId.make("result-reminder");
-const RESULT_REMINDER =
-  "You ended your run without calling run_return_result. Call it now, once, with your result as your input asked, then end.";
-
 export const make = Effect.fnUntraced(function* (
   turns: AgentTurns,
   {
@@ -108,12 +100,9 @@ export const make = Effect.fnUntraced(function* (
   const definitions = yield* DefinitionRepository;
   const automations = yield* AutomationRepository;
   const attachments = yield* AttachmentRepository;
-  const disks = yield* ChatDisks;
   const repository = yield* ChatRepository;
-  const changes = yield* ChatEvents;
   const scope = yield* Effect.scope;
   const { origins } = repository;
-  const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
   const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     sql.withTransaction(effect).pipe(Effect.catchTags({ SqlError: Effect.die }));
 
@@ -125,12 +114,7 @@ export const make = Effect.fnUntraced(function* (
     { readonly chatId: ChatId; readonly token: string; readonly keyName: string | null }
   >();
 
-  const publishLater = (chatId: ChatId, kind: "chat" | "inputs" | "posted") =>
-    sql.afterCommit(changes.publish({ kind, chatId }));
-  const report = Effect.fnUntraced(function* (chatId: ChatId, message: string) {
-    yield* repository.appendReport(chatId, { message, at: yield* DateTime.now });
-    yield* publishLater(chatId, "chat");
-  });
+  const { report, settle } = turns;
 
   const definitionOf = (version: string) =>
     definitions
@@ -146,23 +130,9 @@ export const make = Effect.fnUntraced(function* (
   ) {
     const refusal = inputRefusal(input, PromptService.format(input).length);
     if (refusal !== null) return yield* new Refused({ reason: refusal });
-    const at = yield* nowIso;
-    yield* repository.insert({ id: chatId, agentId, title, at, automationRunId: runId });
-    yield* origins.insert({ kind: "automation", chatId, trigger });
+    const origin = { kind: "automation", chatId, trigger } as const;
+    yield* turns.createChat(origin, { actor: runId, agentId, title, input });
     yield* attachments.bindToChat(chatId, input.attachments, uploader);
-    const inputId = InputId.make(yield* random.uuidV4());
-    yield* repository.addInput(chatId, { inputId, payload: input, at });
-    yield* repository.markRunning(chatId, at);
-    yield* publishLater(chatId, "posted");
-  });
-
-  const settle = Effect.fnUntraced(function* (
-    chatId: ChatId,
-    status: "failed" | "interrupted" | null,
-  ) {
-    yield* turns.settleMessages(chatId);
-    yield* repository.setStatus(chatId, status, yield* nowIso);
-    yield* publishLater(chatId, "chat");
   });
 
   /** Ends a run in its last chat. */
@@ -174,19 +144,8 @@ export const make = Effect.fnUntraced(function* (
     yield* (yield* Deferred.await(endHandler))(chatId, skipReason);
   });
   const fail = Effect.fnUntraced(function* (chatId: ChatId, reason: string | null) {
-    // It can quote what a program printed, and reports are JSONB, which refuses a \u0000.
-    if (reason !== null) yield* report(chatId, `Failed: ${reason.replaceAll("\u0000", "")}`.trim());
-    yield* settle(chatId, "failed");
+    yield* turns.settleFailed(chatId, reason);
     yield* (yield* Deferred.await(endHandler))(chatId, null);
-  });
-
-  const remindOfResult = Effect.fnUntraced(function* (chatId: ChatId) {
-    yield* repository.addInput(chatId, {
-      inputId: RESULT_REMINDER_ID,
-      payload: { text: RESULT_REMINDER, attachments: [] },
-      at: yield* nowIso,
-    });
-    yield* publishLater(chatId, "inputs");
   });
 
   /**
@@ -287,7 +246,7 @@ export const make = Effect.fnUntraced(function* (
       } else if (after._tag === "BetweenPhases" && before._tag !== "BetweenPhases")
         yield* sql.afterCommit(handOver(actor));
       else if (after._tag === "AskedForResult" && before._tag === "Working")
-        yield* remindOfResult(chatId);
+        yield* turns.remindOfResult(chatId);
       return;
     }
     if (crash !== undefined) {
@@ -333,14 +292,7 @@ export const make = Effect.fnUntraced(function* (
       return yield* Effect.asVoid(
         turns.keepUpdate({ chatId, keyName: current.get(actor)?.keyName ?? null }, update),
       );
-    yield* transaction(
-      Effect.gen(function* () {
-        yield* turns.settleMessages(chatId);
-        // SQL rollback cannot undo this replacement; a failed commit can leave the disk ahead of the rows.
-        yield* disks.save(chatId, update.disk);
-        yield* repository.commit(chatId);
-      }),
-    );
+    yield* turns.saveTurn(chatId, update.disk);
   });
 
   /** A run that a new build stopped, or that an older T45 ran without an actor. */
@@ -354,7 +306,7 @@ export const make = Effect.fnUntraced(function* (
       (yield* origins.result(chatId)) !== null &&
       (yield* repository.pendingInputs(chatId)).length === 0;
     if (isDone) yield* complete(chatId, null);
-    else yield* fail(chatId, "T45 was updated during the run. Run it again.");
+    else yield* fail(chatId, UPDATED);
   }, transaction);
 
   const settleAtStart: Effect.Effect<void> = Effect.gen(function* () {

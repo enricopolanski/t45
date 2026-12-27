@@ -125,7 +125,7 @@ export function NewAutomationDialog({
                 Icon={WorkflowIcon}
                 title={t("Statechart automation")}
                 description={t(
-                  "A process you draw step by step, with TypeScript code from programmers. It can't run yet.",
+                  "A process you draw step by step, with agents, people and code doing the work.",
                 )}
                 onClick={() => setIsStatechart(true)}
               />

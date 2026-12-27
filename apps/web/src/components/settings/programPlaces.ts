@@ -11,7 +11,9 @@ export interface TrailSearch {
   readonly from?: ReadonlyArray<Place>;
 }
 export interface ChartAutomationSearch extends TrailSearch {
-  readonly view?: "code";
+  readonly view?: "code" | "runs";
+  /** The run to follow. */
+  readonly run?: string;
   /** The code file to begin with. */
   readonly file?: string;
   /** The assistant is open, in the navigation's place. */
@@ -33,7 +35,8 @@ export const readChartAutomationSearch = (
   const look = Option.getOrUndefined(decodePlaces(search.look));
   return {
     ...readTrail(search),
-    ...(search.view === "code" && { view: "code" }),
+    ...((search.view === "code" || search.view === "runs") && { view: search.view }),
+    ...(typeof search.run === "string" && { run: search.run }),
     ...(typeof search.file === "string" && { file: search.file }),
     ...(search.chat === true && { chat: true }),
     ...(look && { look }),

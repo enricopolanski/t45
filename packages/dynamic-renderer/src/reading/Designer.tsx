@@ -1,14 +1,6 @@
-import { ReactFlowProvider, useReactFlow } from "@xyflow/react";
+import { ReactFlowProvider } from "@xyflow/react";
 import { type LucideIcon, PanelRight, PanelRightClose } from "lucide-react";
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import {
   type Blueprint,
@@ -43,7 +35,7 @@ import type { ActorView } from "../run/trace.ts";
 import { findProblems } from "../model/findProblems.ts";
 import { Legend, Outline, pointed, ReadingView, type Standing } from "./ReadingView.tsx";
 import { diamonds, drawing, type Style } from "./graph.ts";
-import { Sheet } from "./Sheet.tsx";
+import { Sheet, useShowStep } from "./Sheet.tsx";
 import { toDuration, toLabel, toName, toTitle, toWords } from "./words.ts";
 import { Words } from "./WordsInput.tsx";
 import { WriteView } from "./WriteView.tsx";
@@ -289,34 +281,7 @@ function OpenDesigner({
   const [isTryOpen, setIsTryOpen] = useState(isTryOpenAtFirst);
   const style = views[look];
   const canvas = useRef<HTMLDivElement>(null);
-  const { getZoom, screenToFlowPosition, setViewport } = useReactFlow();
-  /** Puts a step in the middle of the drawing; unless it must, only when the step is out of sight. */
-  const show = useCallback(
-    (id: string, isAlways: boolean) => {
-      const pane = canvas.current?.querySelector(".react-flow")?.getBoundingClientRect();
-      const card = canvas.current
-        ?.querySelector(`[data-card="${CSS.escape(id)}"]`)
-        ?.getBoundingClientRect();
-      if (!pane || !card) return;
-      const isInSight =
-        card.left >= pane.left &&
-        card.right <= pane.right &&
-        card.top >= pane.top &&
-        card.bottom <= pane.bottom;
-      if (isInSight && !isAlways) return;
-      const { x, y } = screenToFlowPosition({
-        x: card.left + card.width / 2,
-        y: card.top + card.height / 2,
-      });
-      const zoom = getZoom();
-      // The library only learns of a new size, such as next to a panel, after it was drawn.
-      void setViewport(
-        { x: pane.width / 2 - x * zoom, y: pane.height / 2 - y * zoom, zoom },
-        { duration: 300, interpolate: "linear" },
-      );
-    },
-    [getZoom, screenToFlowPosition, setViewport],
-  );
+  const show = useShowStep(canvas);
   const looked = shownProgram?.step;
   useEffect(() => {
     if (looked !== undefined) show(looked, false);
@@ -348,10 +313,12 @@ function OpenDesigner({
   const standing: Standing | undefined = view && {
     active: new Set(Object.keys(view.states).flatMap((path) => idOf.get(path) ?? [])),
     ...(view.lastMove && {
-      transition: findTransition(blueprint, view.lastMove)?.id ?? "",
-      branches: (findTransition(blueprint, view.lastMove)?.branches ?? []).flatMap(
-        ({ to }, index) => (getStatePath(blueprint, to) === view.lastMove!.to ? [index] : []),
-      ),
+      last: {
+        transition: findTransition(blueprint, view.lastMove)?.id ?? "",
+        branches: (findTransition(blueprint, view.lastMove)?.branches ?? []).flatMap(
+          ({ to }, index) => (getStatePath(blueprint, to) === view.lastMove!.to ? [index] : []),
+        ),
+      },
     }),
   };
   const isIn = (id: string) => latest?.states[getStatePath(blueprint, id)] !== undefined;

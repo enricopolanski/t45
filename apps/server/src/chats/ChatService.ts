@@ -46,6 +46,7 @@ import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import * as AttachmentRepository from "../attachments/AttachmentRepository.ts";
 import { RunnerService } from "../runner/RunnerService.ts";
+import * as AgentPrograms from "./AgentPrograms.ts";
 import * as AgentTurns from "./AgentTurns.ts";
 import * as AutomationRuns from "./AutomationRuns.ts";
 import * as ChatEvents from "./ChatEvents.ts";
@@ -192,6 +193,7 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
     executionModel,
     continueConversations: Effect.suspend(() => continueConversations),
   });
+  const agentPrograms = yield* AgentPrograms.make(turns, runs.stop);
   /** Members see the input, and execution takes it, once the post commits. */
   const announce = (chatId: ChatId, posted: AgentTurns.Posted) =>
     sql.afterCommit(
@@ -311,23 +313,29 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
   const memberChat = (member: Member, chatId: ChatId) =>
     access(member, chatId).pipe(Effect.filterOrFail((chat) => chat !== null, notFound));
   /**
-   * A chat someone reads: their own, an automation's run on a step they see, or, for an admin, a
-   * run off any step. The run shows its agent's setup, so it reads only to those who can use that
-   * agent, as running it does.
+   * A chat someone reads: their own, one in which an agent works for an automation or a statechart
+   * on a step they see, or, for an admin, off any step. It shows its agent's setup, so it reads only
+   * to those who can use that agent, as running it does.
    */
   const readableChat = (member: Member, chatId: ChatId) =>
     Effect.gen(function* () {
       const origin = yield* origins.get(chatId);
-      if (origin?.kind !== "automation") return yield* memberChat(member, chatId);
+      if (origin === null || origin.kind === "conversation")
+        return yield* memberChat(member, chatId);
       const chat = yield* liveChat(chatId);
       const agent = yield* agents.get(chat.agentId);
-      const { trigger } = origin;
+      const step =
+        origin.kind === "program"
+          ? origin.step
+          : origin.trigger.type === "step"
+            ? origin.trigger
+            : null;
       const isReadable =
         agent !== null &&
         canUse(agent, member.userId) &&
-        (trigger.type === "step"
-          ? yield* projectAccess.seesStep(member.userId, trigger.ticketId, trigger.stepId)
-          : member.role === "admin");
+        (step === null
+          ? member.role === "admin"
+          : yield* projectAccess.seesStep(member.userId, step.ticketId, step.stepId));
       return isReadable ? chat : yield* notFound();
     });
   const summaryOf = (chat: Chat, agentName: string | null) =>
@@ -481,12 +489,22 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
     ) => runs.start(agentId, { trigger, title, input, uploader, nextPhases, skipReason }),
     stopAutomation: runs.stop,
     closeStep: runs.closeStep,
-    returnRunResult: runs.returnResult,
+    /** The work that agents do in statecharts' runs. */
+    agentPrograms,
+    returnRunResult: Effect.fnUntraced(function* (chatId: ChatId, result: Schema.Json) {
+      const isForProgram = (yield* origins.get(chatId))?.kind === "program";
+      yield* isForProgram
+        ? agentPrograms.returnAnswer(chatId, result)
+        : runs.returnResult(chatId, result);
+    }),
     finalAnswer,
     onEnd: runs.onEnd,
     onNextPhase: runs.onNextPhase,
     authenticateAgent: Effect.fnUntraced(function* (token: string) {
-      const chatId = executions.chatForToken(token) ?? runs.chatForToken(token);
+      const chatId =
+        executions.chatForToken(token) ??
+        runs.chatForToken(token) ??
+        agentPrograms.chatForToken(token);
       if (chatId === null) return yield* notFound();
       const chat = yield* repository.get(chatId);
       if (chat?.status !== "running") return yield* notFound();

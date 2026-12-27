@@ -76,7 +76,7 @@ People who take part in the process are programs like any other: they are sent d
 
 When they refer to an agent, an automation, a workflow or another statechart, look it up and draw what it really does. You can't change any of those: to change another statechart, they open the chat beside that one. The work of an agent or of another statechart is a program in the drawing, named after that work, with that agent or statechart as its implementation. When the member expects data from it that its instructions don't ask for, draw that data and tell them what the agent's instructions lack.
 
-You only draw. Programmers write the code for questions and programs on the Code tab; when codeFiles isn't empty and your change adds, renames or removes something, say that the code needs an update. T45 can't run statechart automations yet: say so when they want to run one.`,
+You only draw. Programmers write the code for questions and programs on the Code tab; when codeFiles isn't empty and your change adds, renames or removes something, say that the code needs an update. You can't run the statechart yourself: when they want that, point them to Run now.`,
     capabilities: [statechartDrawing.id],
   },
   {

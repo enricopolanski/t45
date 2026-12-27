@@ -11,7 +11,7 @@ const reservedNames = new Set(
     "export extends false finally for function if implements import in instanceof interface let new " +
     "null package private protected public return static super switch this throw true try typeof var " +
     "void while with yield " +
-    "Core Effect Schema chart machine messages program"
+    "Core Effect Schema chart doneElsewhere machine messages program"
   ).split(" "),
 );
 

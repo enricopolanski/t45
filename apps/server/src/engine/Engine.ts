@@ -1,8 +1,14 @@
 /** Hosts every chart of the server: keeps its actors in the database, and its programs on the runner. */
 import { code } from "@t45/charts/programs";
 import { programs } from "@t45/charts/programs/index";
-import type { CapabilitySettings, ExecutionUpdate } from "@t45/contracts/resources/Runner";
-import type { ActorState, Reply, SendOptions, Statechart } from "@t45/execution-engine/core";
+import type {
+  CapabilityAnswer,
+  CapabilityCall,
+  CapabilitySettings,
+  ExecutionUpdate,
+  RunUpdate,
+} from "@t45/contracts/resources/Runner";
+import type { ActorState, Code, Reply, SendOptions, Statechart } from "@t45/execution-engine/core";
 import { makeHost, type SavedChange } from "@t45/execution-engine/host";
 import type { StartedRun } from "@t45/execution-engine/programs";
 import { makeRelays } from "@t45/execution-engine/relay";
@@ -19,6 +25,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
 import type * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Stream from "effect/Stream";
@@ -31,8 +38,7 @@ import { BuildVersion } from "./BuildVersion.ts";
 import { DefinitionRepository, definitionVersionOf } from "./DefinitionRepository.ts";
 
 /** What the server adds to a chart that it hosts. The charts that this one starts belong to it. */
-export type ChartHosting<Chart extends Statechart> = {
-  readonly chart: Chart;
+type Hosting = {
   /**
    * Rows of the server that belong to a change, in the transaction that saves it. If it fails,
    * nothing is saved. To send to the same actor, wait for the commit with `sql.afterCommit`.
@@ -46,20 +52,48 @@ export type ChartHosting<Chart extends Statechart> = {
     run: StartedRun,
   ) => Effect.Effect<ReadonlyMap<string, CapabilitySettings>, string>;
   readonly onUpdate?: (run: StartedRun, update: ExecutionUpdate) => Effect.Effect<void>;
+  /** Does the work of a capability's tool that only the server can do. */
+  readonly answerCall?: (run: StartedRun, call: CapabilityCall) => Effect.Effect<CapabilityAnswer>;
   /** At start, once every chart resumed: settling old rows, giving out queue places. */
   readonly onResumed?: Effect.Effect<void>;
 };
+export type ChartHosting<Chart extends Statechart> = Hosting & { readonly chart: Chart };
+
+/** Charts that are made from their definitions, which people drew, rather than written here. */
+export type DrawnHosting = Hosting & {
+  /** What all of them are saved as. */
+  readonly name: string;
+  /** The chart of a definition, always the same one for the same version. */
+  readonly compile: (definitionVersion: string) => Effect.Effect<Statechart | undefined>;
+};
+
+type Definition = { readonly version: string; readonly content: Schema.Json };
+
+export type HostedDrawings = {
+  /** In a caller's transaction, it can be sent to once that commits. */
+  readonly start: (id: string, definition: Definition) => Effect.Effect<void>;
+  /** Also to a chart that does the work of a step. A repeated id gets the first reply again. */
+  readonly send: (
+    actor: string,
+    tag: string,
+    payload: Schema.Json,
+    id?: string,
+  ) => Effect.Effect<Reply>;
+  /** Stops an actor with all that works for it; false if it is over. */
+  readonly cancel: (id: string) => Effect.Effect<boolean>;
+};
+
+/** Code that people wrote, as the implementation of a program. */
+export type WrittenCode = Pick<Code, "capabilities"> & { readonly bundle: string };
+const isWrittenCode = (implementation: unknown): implementation is WrittenCode =>
+  Predicate.hasProperty(implementation, "bundle");
 
 type HostedChart<Chart extends Statechart> = {
   /**
    * Starting an actor again finds it started. With a definition, that is saved and becomes part of
    * the actor's version. In a caller's transaction, its programs start once that commits.
    */
-  readonly start: (
-    id: string,
-    input: unknown,
-    definition?: { readonly version: string; readonly content: Schema.Json },
-  ) => Effect.Effect<void>;
+  readonly start: (id: string, input: unknown, definition?: Definition) => Effect.Effect<void>;
   /**
    * Without an id, every call is a command of its own. Without a version, the caller works with the
    * actor's own definition; one that worked with an older version names all of it, build included.
@@ -87,6 +121,7 @@ export class Engine extends Context.Service<
     readonly register: <Chart extends Statechart>(
       hosting: ChartHosting<Chart>,
     ) => Effect.Effect<HostedChart<Chart>>;
+    readonly registerDrawings: (hosting: DrawnHosting) => Effect.Effect<HostedDrawings>;
     /**
      * Once every chart is registered, before requests are served. Nothing may start an actor
      * earlier: its program would be taken for one that died with the last server.
@@ -112,7 +147,8 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const sql = yield* SqlClient.SqlClient;
   const scope = yield* Effect.scope;
-  const hostings = new Map<string, ChartHosting<Statechart>>();
+  type Resolve = (version: string) => Effect.Effect<Statechart | undefined>;
+  const hostings = new Map<string, Hosting & { readonly resolve: Resolve }>();
 
   const hostingOf = ({ actor, chart }: Pick<StartedRun, "actor" | "chart">) => {
     const root = rootOf(actor);
@@ -123,16 +159,30 @@ const make = Effect.gen(function* () {
 
   const makePrograms = makeRelays({
     runner,
-    codeOf: (implementation) => bundles.get(implementation),
+    codeOf: (implementation) =>
+      isWrittenCode(implementation) ? implementation.bundle : bundles.get(implementation),
     settingsOf: (run) => Effect.flatMap(hostingOf(run), ({ settingsOf }) => settingsOf(run)),
-    onUpdate: (run, { update }: { readonly _tag: "Update"; readonly update: ExecutionUpdate }) =>
-      Effect.flatMap(hostingOf(run), ({ onUpdate }) => onUpdate?.(run, update) ?? Effect.void),
+    onUpdate: (run, { update }: { readonly _tag: "Update"; readonly update: RunUpdate }) =>
+      Effect.flatMap(hostingOf(run), ({ onUpdate, answerCall }) => {
+        if (update._tag !== "capabilityCall") return onUpdate?.(run, update) ?? Effect.void;
+        if (!answerCall) return Effect.die(new Error(`Nobody answers "${update.capability}".`));
+        return answerCall(run, update).pipe(
+          Effect.flatMap((answer) =>
+            runner.answerCall({ runId: run.id, callId: update.callId, answer }),
+          ),
+          Effect.orDie,
+        );
+      }),
   });
 
   const host = yield* makeHost({
     storage,
     resolve: (chart, version) =>
-      Effect.sync(() => (isOfCode(version, build) ? hostings.get(chart)?.chart : undefined)),
+      Effect.suspend(
+        () =>
+          (isOfCode(version, build) ? hostings.get(chart)?.resolve(version) : undefined) ??
+          Effect.undefined,
+      ),
     programs: (report) =>
       Effect.map(makePrograms(report), (relays) => ({
         ...relays,
@@ -147,7 +197,7 @@ const make = Effect.gen(function* () {
     Effect.sync((): HostedChart<Chart> => {
       const { definition } = hosting.chart;
       const { id: chart } = definition;
-      hostings.set(chart, hosting);
+      hostings.set(chart, { ...hosting, resolve: () => Effect.succeed(hosting.chart) });
       return {
         start: Effect.fnUntraced(
           function* (id, input, definition) {
@@ -181,8 +231,31 @@ const make = Effect.gen(function* () {
       };
     });
 
+  const registerDrawings = ({ name, compile, ...hosting }: DrawnHosting) =>
+    Effect.sync((): HostedDrawings => {
+      const resolve: Resolve = (version) => compile(definitionVersionOf(version)!);
+      hostings.set(name, { ...hosting, resolve });
+      return {
+        start: Effect.fnUntraced(
+          function* (id, { version, content }) {
+            yield* definitions.save(version, content);
+            yield* host.start({ id, chart: name, version: versionOf(build, version) });
+          },
+          sql.withTransaction,
+          Effect.orDie,
+        ),
+        send: Effect.fnUntraced(function* (actor, tag, payload, id) {
+          const { version = "" } = (yield* storage.get(actor)) ?? {};
+          const command = { actor, version, tag, payload, id: id ?? (yield* random.uuidV4()) };
+          return yield* host.sendToProgram(command);
+        }),
+        cancel: host.cancel,
+      };
+    });
+
   return Engine.of({
     register,
+    registerDrawings,
     resume: Effect.gen(function* () {
       yield* host.resume(build);
       for (const [chart, { onResumed }] of hostings)

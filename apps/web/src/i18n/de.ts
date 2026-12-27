@@ -396,6 +396,7 @@ export const de = {
   "Auto width": "Automatische Breite",
   Automation: "Automatisierung",
   "Automation ended": "Automatisierung beendet",
+  "Automation waits for you": "Automatisierung wartet auf dich",
   "Automation is incomplete": "Automatisierung ist unvollständig",
   Automations: "Automatisierungen",
   "Available in Chat": "Im Chat verfügbar",
@@ -1652,8 +1653,8 @@ export const de = {
     "Wähle, welche Art von Automatisierung du erstellen möchtest.",
   "An agent works on a prompt: by hand, by itself on a schedule, or on workflow steps.":
     "Ein Agent bearbeitet einen Prompt: von Hand gestartet, von selbst nach Zeitplan oder in Workflow-Schritten.",
-  "A process you draw step by step, with TypeScript code from programmers. It can't run yet.":
-    "Ein Prozess, den du Schritt für Schritt zeichnest, mit TypeScript-Code von Programmierern. Er kann noch nicht ausgeführt werden.",
+  "A process you draw step by step, with agents, people and code doing the work.":
+    "Ein Prozess, den du Schritt für Schritt zeichnest. Agenten, Menschen und Code erledigen die Arbeit.",
   "It starts with a small example drawing for you to change.":
     "Sie beginnt mit einer kleinen Beispielzeichnung, die du ändern kannst.",
   "e.g. Approve an invoice": "z. B. Rechnung freigeben",
@@ -1663,8 +1664,6 @@ export const de = {
   Drawing: "Zeichnung",
   Code: "Code",
   "Saving…": "Wird gespeichert…",
-  "T45 checks this automation's code, but can't run it yet.":
-    "T45 prüft den Code dieser Automatisierung, kann sie aber noch nicht ausführen.",
   "This automation is archived.": "Diese Automatisierung ist archiviert.",
   "Someone else saved this automation since you opened it, so your changes aren't saved. Reload it to go on from their version.":
     "Jemand anderes hat diese Automatisierung gespeichert, seit du sie geöffnet hast. Deine Änderungen sind daher nicht gespeichert. Lade sie neu, um mit der anderen Version weiterzuarbeiten.",
@@ -1677,6 +1676,7 @@ export const de = {
   "Its drawing and code can't be opened again.":
     "Zeichnung und Code lassen sich danach nicht mehr öffnen.",
   "Create starter files": "Startdateien erstellen",
+  "This drawing needs no code.": "Diese Zeichnung braucht keinen Code.",
   "The files are all there already": "Die Dateien sind schon alle da",
   "No TypeScript files added": "Keine TypeScript-Dateien hinzugefügt",
   "Left out, because of their names: {0}": "Wegen ihrer Namen ausgelassen: {0}",
@@ -1705,6 +1705,16 @@ export const de = {
   "A path such as programs/Upload.ts that no other file has, with letters, digits, - and _. chart.ts is made from the drawing.":
     "Ein Pfad wie programs/Upload.ts, den keine andere Datei hat, mit Buchstaben, Ziffern, - und _. chart.ts wird aus der Zeichnung erzeugt.",
   "Delete {0}": "{0} löschen",
+  "Waiting for someone": "Wartet auf jemanden",
+  "Needs help": "Braucht Hilfe",
+  "The statechart can't run yet: its drawing isn't finished, or its code hasn't passed its check.":
+    "Das Zustandsdiagramm kann noch nicht laufen: Die Zeichnung ist nicht fertig, oder der Code hat die Prüfung nicht bestanden.",
+  "The step has nothing yet for some of what the statechart starts with. Fill it in, then run it here.":
+    "Dem Schritt fehlt noch etwas, womit das Zustandsdiagramm beginnt. Ergänze es und starte es dann hier.",
+  Change: "Ändern",
+  "Run {0}": "{0} ausführen",
+  "The code has errors, so it can't run yet.":
+    "Der Code hat Fehler und kann daher noch nicht ausgeführt werden.",
 } as const;
 
 export type Message = keyof typeof de;

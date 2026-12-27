@@ -93,12 +93,12 @@ const make = Effect.gen(function* () {
     list: live,
     get,
     /** Includes archived automations so earlier activity can still name them. */
-    listByIds: (ids: ReadonlyArray<AutomationId>) =>
+    listByIds: (ids: ReadonlyArray<string>) =>
       ids.length === 0
         ? Effect.succeed([])
         : all.pipe(Effect.map((automations) => automations.filter((a) => ids.includes(a.id)))),
     /** The non-archived subset of `ids`. */
-    listLiveIds: (ids: ReadonlyArray<AutomationId>) =>
+    listLiveIds: (ids: ReadonlyArray<string>) =>
       ids.length === 0
         ? Effect.succeed([] as ReadonlyArray<AutomationId>)
         : live.pipe(

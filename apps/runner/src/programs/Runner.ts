@@ -1,5 +1,5 @@
 // @effect-diagnostics anyUnknownInErrorContext:off - A tool's own schema types what it fails with.
-import type { RunEvent, RunRequest } from "@t45/contracts/resources/Runner";
+import type { CapabilityAnswer, RunEvent, RunRequest } from "@t45/contracts/resources/Runner";
 import { needsOf, type Tool } from "@t45/execution-engine/core";
 import { errorText } from "@t45/execution-engine/guest";
 import { AlreadyStarted, LineIn, LineOut, NotRunning } from "@t45/execution-engine/protocol";
@@ -34,6 +34,8 @@ type Implemented = Effect.Success<ReturnType<Implementation["make"]>>;
 type Run = {
   readonly inbox: Queue.Queue<LineIn>;
   readonly received: Set<string>;
+  /** What the server was asked and hasn't answered, by the call's id. */
+  readonly asked: Map<string, Deferred.Deferred<CapabilityAnswer>>;
   readonly cancelled: Deferred.Deferred<Stop>;
   /** The place is gone. */
   readonly freed: Deferred.Deferred<void>;
@@ -58,7 +60,7 @@ export const makePrograms = ({
     /** Runs the code until it stopped or its place died. The caller's scope is the place's. */
     const work = Effect.fnUntraced(function* (
       { runId, code, input, capabilities }: RunRequest,
-      inbox: Run["inbox"],
+      { inbox, asked }: Run,
       publish: (event: RunEvent) => Effect.Effect<void>,
     ) {
       const listed = [];
@@ -77,10 +79,20 @@ export const makePrograms = ({
       const lose = (reason: string) =>
         Effect.andThen(Deferred.succeed(decided, { _tag: "Lost", reason }), Effect.never);
       const update: CapabilityRun["update"] = (update) => publish({ _tag: "Update", update });
+      let calledServer = 0;
+      const ask: CapabilityRun["ask"] = Effect.fnUntraced(function* (call) {
+        const callId = String(++calledServer);
+        const answer = yield* Deferred.make<CapabilityAnswer>();
+        asked.set(callId, answer);
+        yield* publish({ _tag: "Update", update: { _tag: "capabilityCall", callId, ...call } });
+        return yield* Deferred.await(answer).pipe(
+          Effect.ensuring(Effect.sync(() => asked.delete(callId))),
+        );
+      });
       const tools = new Map(
         yield* Effect.forEach(listed, ({ capability, settings, make }) =>
           Effect.map(
-            make({ settings, machine, update, lose }),
+            make({ settings, machine, update, ask, lose }),
             (implemented) => [capability.key, { schemas: capability.tools, implemented }] as const,
           ),
         ),
@@ -183,6 +195,7 @@ export const makePrograms = ({
             const run: Run = {
               inbox: yield* Queue.unbounded<LineIn>(),
               received: new Set(),
+              asked: new Map(),
               cancelled: yield* Deferred.make<Stop>(),
               freed: yield* Deferred.make<void>(),
             };
@@ -191,7 +204,7 @@ export const makePrograms = ({
               if (runs.has(request.runId)) return Effect.fail(new AlreadyStarted());
               runs.set(request.runId, run);
               return Effect.raceAllFirst([
-                work(request, run.inbox, publish).pipe(
+                work(request, run, publish).pipe(
                   Effect.scoped,
                   Effect.catchTags({
                     PlaceError: ({ reason }) => Effect.succeed(failed(reason)),
@@ -240,6 +253,20 @@ export const makePrograms = ({
             Queue.offerUnsafe(run.inbox, { type: "message", id: messageId, tag, payload });
           }
           return Effect.void;
+        }),
+      /** Of a call that is over or unknown, the answer is dropped. */
+      answerCall: ({
+        runId,
+        callId,
+        answer,
+      }: {
+        readonly runId: string;
+        readonly callId: string;
+        readonly answer: CapabilityAnswer;
+      }) =>
+        Effect.suspend(() => {
+          const call = runs.get(runId)?.asked.get(callId);
+          return call ? Effect.asVoid(Deferred.succeed(call, answer)) : Effect.void;
         }),
       /** Returns once the place is gone. */
       stopProgram: ({ runId }: { readonly runId: string }) =>

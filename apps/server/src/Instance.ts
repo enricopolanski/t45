@@ -11,6 +11,8 @@ import * as AuthHttp from "./auth/http.ts";
 import * as AutomationRepository from "./automations/AutomationRepository.ts";
 import * as DataTypeRepository from "./automations/DataTypeRepository.ts";
 import * as ChartAutomationRepository from "./automations/ChartAutomationRepository.ts";
+import * as ChartRunRepository from "./automations/ChartRunRepository.ts";
+import * as ChartRuns from "./automations/ChartRuns.ts";
 import * as AutomationsHttp from "./automations/http.ts";
 import * as Schedules from "./automations/Schedules.ts";
 import { BenchmarkRepository } from "./benchmarks/BenchmarkRepository.ts";
@@ -68,7 +70,7 @@ const storeWithChats = (executionModel?: ExecutionModel) =>
     Layer.provideMerge(RunnerService.layer),
     // Chats read their automation's run queue.
     Layer.provideMerge(AutomationRepository.layer),
-    Layer.provideMerge(ChartAutomationRepository.layer),
+    Layer.provideMerge(Layer.merge(ChartAutomationRepository.layer, ChartRunRepository.layer)),
     Layer.provideMerge(WorkflowRepositories),
     Layer.provideMerge(Store),
     Layer.provideMerge(OrganizationRepository.layer),
@@ -85,6 +87,7 @@ export const dependencies = (executionModel?: ExecutionModel) =>
     Layer.provideMerge(Layer.effect(UserService, UserService.make)),
     Layer.provide(Authentication.layer),
     Layer.provideMerge(WorkflowService.layer),
+    Layer.provideMerge(ChartRuns.layer),
     Layer.provideMerge(Collections),
     Layer.provideMerge(Schedules.layer),
     Layer.provideMerge(BenchmarkRepository.layer),

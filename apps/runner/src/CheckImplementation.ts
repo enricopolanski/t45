@@ -10,7 +10,7 @@ import {
   type Diagnostic,
   ENTRY_PATH,
 } from "@t45/contracts/models/ChartAutomation";
-import type { ImplementationRequest } from "@t45/contracts/resources/Runner";
+import type { CheckedImplementation, ImplementationRequest } from "@t45/contracts/resources/Runner";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { build, type BuildFailure } from "esbuild";
@@ -37,6 +37,12 @@ import { machine } from "./${ENTRY_PATH}";
 machine satisfies ReturnType<typeof chart.implement>;
 type IsAny<T> = 0 extends 1 & T ? true : false;
 false satisfies IsAny<typeof machine>;
+`;
+/** What a place runs of the code. In JavaScript, where a machine that only types declare is missing. */
+const BUNDLE_PATH = "implementation.bundle.js";
+const BUNDLE_ENTRY = `import { serveMachine } from "@t45/execution-engine/guest";
+import { machine } from "./${ENTRY_PATH}";
+export default serveMachine(machine);
 `;
 const MISSING_EXPORT = `${ENTRY_PATH} must export the implemented chart: export const machine = chart.implement({ ... }).`;
 
@@ -209,37 +215,38 @@ const typecheck = Effect.fnUntraced(function* (folder: string, paths: readonly s
   return diagnostics.map(({ message }) => atEntry(message));
 });
 
+const refuse = (diagnostics: readonly Diagnostic[]): CheckedImplementation => ({
+  diagnostics,
+  bundle: null,
+});
+
 const compile = (folder: string) =>
-  Effect.promise(async (): Promise<readonly Diagnostic[]> => {
+  Effect.promise(async (): Promise<CheckedImplementation> => {
     try {
-      const { metafile } = await build({
+      const { outputFiles } = await build({
         absWorkingDir: folder,
-        entryPoints: [ENTRY_PATH],
+        stdin: { contents: BUNDLE_ENTRY, resolveDir: folder, sourcefile: BUNDLE_PATH },
         bundle: true,
+        minify: true,
         write: false,
         format: "esm",
         platform: "neutral",
         mainFields: ["module", "main"],
         logLevel: "silent",
-        metafile: true,
       });
-      // Types alone can declare a machine that no code makes.
-      const isMade = Object.values(metafile.outputs).some(({ exports }) =>
-        exports.includes("machine"),
-      );
-      return isMade ? [] : [atEntry(MISSING_EXPORT)];
+      return { diagnostics: [], bundle: outputFiles[0]!.text };
     } catch (cause) {
       const { errors } = cause as BuildFailure;
       if (errors === undefined) throw cause;
-      return errors.map(({ text, location }) =>
-        location === null
-          ? atEntry(text)
-          : {
-              path: location.file,
-              line: location.line,
-              column: location.column + 1,
-              message: text,
-            },
+      return refuse(
+        errors.map(({ text, location }) => {
+          if (location === null) return atEntry(text);
+          const { file, line, column } = location;
+          // Types alone can declare a machine that no code makes.
+          return file === BUNDLE_PATH
+            ? atEntry(MISSING_EXPORT)
+            : { path: file, line, column: column + 1, message: text };
+        }),
       );
     }
   });
@@ -269,7 +276,7 @@ export const checkImplementation = ({ chart, files }: ImplementationRequest) =>
       NodeFSP.realpath(await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t45-check-"))),
     ),
     Effect.fnUntraced(function* (folder) {
-      if (files[ENTRY_PATH] === undefined) return [atEntry(`${ENTRY_PATH} is missing.`)];
+      if (files[ENTRY_PATH] === undefined) return refuse([atEntry(`${ENTRY_PATH} is missing.`)]);
       const paths = Object.keys(files);
       yield* Effect.promise(async () => {
         await writeFiles(folder, {
@@ -288,14 +295,18 @@ export const checkImplementation = ({ chart, files }: ImplementationRequest) =>
         await NodeFSP.symlink(NODE_MODULES, NodePath.join(folder, "node_modules"));
       });
       const refused = yield* findAllRefusals(folder, paths);
-      if (refused.length > 0) return refused;
+      if (refused.length > 0) return refuse(refused);
       const mistakes = yield* typecheck(folder, paths);
-      const diagnostics = mistakes.length > 0 ? mistakes : yield* compile(folder);
+      const { diagnostics, bundle } =
+        mistakes.length > 0 ? refuse(mistakes) : yield* compile(folder);
       const clean = yield* Effect.promise(() => makeCleaner(folder));
-      return diagnostics.map((diagnostic) => ({
-        ...diagnostic,
-        message: clean(diagnostic.message),
-      }));
+      return {
+        bundle,
+        diagnostics: diagnostics.map((diagnostic) => ({
+          ...diagnostic,
+          message: clean(diagnostic.message),
+        })),
+      };
     }),
     (folder) => Effect.promise(() => NodeFSP.rm(folder, { recursive: true })),
   ).pipe(

@@ -4,12 +4,13 @@ import type {
   BlueprintProgram,
   ProgramImplementation,
 } from "@t45/contracts/models/Blueprint";
-import { parseModelReference } from "@t45/contracts/models/Agent";
+import { canUse, parseModelReference } from "@t45/contracts/models/Agent";
 import { getProgramsOf } from "@t45/dynamic-renderer/model/blueprint";
 import { updateProgram } from "@t45/dynamic-renderer/model/editBlueprint";
 import {
   drawProgram,
   findContractGaps,
+  findRestarts,
   followContract,
   getContract,
   getProgramPath,
@@ -36,6 +37,7 @@ import {
 } from "../../state/agents";
 import { appAtomRegistry } from "../../state/atomRegistry";
 import { useApiQuery } from "../../state/rpc";
+import { useSession } from "../../state/session";
 import type { Draft } from "./chartAutomations.logic";
 import type { Place } from "./programPlaces";
 import { useHighlighted } from "./SourceEditor";
@@ -110,7 +112,11 @@ export function ProgramPreview({
           ? { title, onBack: () => onLook(look.slice(0, -1)) }
           : undefined
       }
-      gaps={actual && !isOpen ? findContractGaps(contract, actual) : []}
+      gaps={
+        inner.data && actual && !isOpen
+          ? [...findContractGaps(contract, actual), ...findRestarts(inner.data.blueprint)]
+          : []
+      }
       onTakeOver={
         isOnPage && actual
           ? () => onEdit((blueprint) => followContract(blueprint, step, name, actual))
@@ -178,6 +184,7 @@ function Choices({
 }) {
   const statecharts = useApiQuery(chartAutomationList);
   const agents = useApiQuery(agentsList);
+  const userId = useSession()?.userId;
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string>();
   const draw = async () => {
@@ -199,8 +206,11 @@ function Choices({
     <>
       <ProgramChoices
         statecharts={(statecharts.data ?? []).filter((one) => one.id !== id)}
-        agents={(agents.data ?? []).flatMap(({ id, name, status }) =>
-          status === "active" ? [{ id, title: name }] : [],
+        // An admin also lists other people's private agents, to manage them and never to run them.
+        agents={(agents.data ?? []).flatMap((agent) =>
+          agent.status === "active" && userId !== undefined && canUse(agent, userId)
+            ? [{ id: agent.id, title: agent.name }]
+            : [],
         )}
         isBusy={isBusy}
         onDraw={() => void draw()}

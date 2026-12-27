@@ -397,6 +397,7 @@ export const it = {
   "Auto width": "Larghezza automatica",
   Automation: "Automazione",
   "Automation ended": "Automazione terminata",
+  "Automation waits for you": "L'automazione attende una tua risposta",
   "Automation is incomplete": "L’automazione è incompleta",
   Automations: "Automazioni",
   "Available in Chat": "Disponibile in chat",
@@ -1651,8 +1652,8 @@ export const it = {
   "Choose what kind of automation to make.": "Scegli che tipo di automazione creare.",
   "An agent works on a prompt: by hand, by itself on a schedule, or on workflow steps.":
     "Un agente lavora su un prompt: avviato a mano, da solo a orari stabiliti o nei passaggi di un workflow.",
-  "A process you draw step by step, with TypeScript code from programmers. It can't run yet.":
-    "Un processo che disegni passo per passo, con codice TypeScript scritto da programmatori. Non si può ancora eseguire.",
+  "A process you draw step by step, with agents, people and code doing the work.":
+    "Un processo che disegni passo per passo. Agenti, persone e codice svolgono il lavoro.",
   "It starts with a small example drawing for you to change.":
     "Inizia con un piccolo disegno di esempio da modificare.",
   "e.g. Approve an invoice": "es. Approvare una fattura",
@@ -1662,8 +1663,6 @@ export const it = {
   Drawing: "Disegno",
   Code: "Codice",
   "Saving…": "Salvataggio…",
-  "T45 checks this automation's code, but can't run it yet.":
-    "T45 controlla il codice di questa automazione, ma non può ancora eseguirla.",
   "This automation is archived.": "Questa automazione è archiviata.",
   "Someone else saved this automation since you opened it, so your changes aren't saved. Reload it to go on from their version.":
     "Qualcun altro ha salvato questa automazione da quando l'hai aperta, quindi le tue modifiche non sono salvate. Ricaricala per continuare dalla sua versione.",
@@ -1676,6 +1675,7 @@ export const it = {
   "Its drawing and code can't be opened again.":
     "Il disegno e il codice non si potranno più aprire.",
   "Create starter files": "Crea file iniziali",
+  "This drawing needs no code.": "Questo disegno non richiede codice.",
   "The files are all there already": "I file ci sono già tutti",
   "No TypeScript files added": "Nessun file TypeScript aggiunto",
   "Left out, because of their names: {0}": "Esclusi per via del nome: {0}",
@@ -1704,4 +1704,14 @@ export const it = {
   "A path such as programs/Upload.ts that no other file has, with letters, digits, - and _. chart.ts is made from the drawing.":
     "Un percorso come programs/Upload.ts che nessun altro file ha, con lettere, cifre, - e _. chart.ts viene generato dal disegno.",
   "Delete {0}": "Elimina {0}",
+  "Waiting for someone": "In attesa di qualcuno",
+  "Needs help": "Serve aiuto",
+  "The statechart can't run yet: its drawing isn't finished, or its code hasn't passed its check.":
+    "Il diagramma di stati non può ancora essere eseguito: il disegno non è finito, oppure il codice non ha superato il controllo.",
+  "The step has nothing yet for some of what the statechart starts with. Fill it in, then run it here.":
+    "Al passaggio manca ancora qualcosa con cui inizia il diagramma di stati. Completalo, poi avvia il diagramma da qui.",
+  Change: "Cambia",
+  "Run {0}": "Esegui {0}",
+  "The code has errors, so it can't run yet.":
+    "Il codice contiene errori, quindi non si può ancora eseguire.",
 } satisfies Record<Message, string>;

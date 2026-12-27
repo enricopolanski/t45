@@ -141,7 +141,7 @@ function stateSchema(root: State): Schema.Top {
 }
 
 /** JSON has no `undefined`, so a field of any type that was given nothing holds null. */
-function withNulls(value: unknown): unknown {
+export function withNulls(value: unknown): unknown {
   const state = stateConstructor(value) as State & { readonly fields: Schema.Struct.Fields };
   const { definition, fields } = state;
   const held = value as Readonly<Record<string, unknown>>;

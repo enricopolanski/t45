@@ -17,6 +17,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 const NOTIFICATION_LABELS: Record<NotificationKind, Message> = {
   to_do: "New step to do",
   automation_ended: "Automation ended",
+  automation_waiting: "Automation waits for you",
   names_deactivated: "Names someone who left",
 };
 

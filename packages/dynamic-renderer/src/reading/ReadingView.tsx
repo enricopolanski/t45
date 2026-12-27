@@ -73,18 +73,30 @@ function guidesOf(rows: readonly Row[], index: number) {
   });
 }
 
-/** Where a run stands, and the arrow it took last: every branch to where it went. */
+/** An arrow that a run took: every branch to where it went. */
+type Taken = { readonly transition: string; readonly branches: readonly number[] };
+/** Where a run stands, and the way it came. */
 export type Standing = {
   readonly active: ReadonlySet<string>;
-  readonly transition?: string;
-  readonly branches?: readonly number[];
+  /** The arrow it took last. */
+  readonly last?: Taken | undefined;
+  /** Every arrow it took. */
+  readonly taken?: readonly Taken[];
+  /** How often it came to each step. */
+  readonly visits?: ReadonlyMap<string, number>;
+  /** The active steps where somebody or something is at work, and those where work went wrong. */
+  readonly working?: ReadonlySet<string>;
+  readonly failed?: ReadonlySet<string>;
 };
 const live = "#e07b00";
+const wentWrong = "#b3432f";
+/** Where a run has been. */
+const past = "#dba45c";
 export const pointed = "#2458b8";
-/** The rows a run just went through. In a drawing with questions, that is each answer it gave. */
-function findTaken({ cards, links }: Picture, standing: Standing | undefined) {
-  if (standing?.transition === undefined) return new Set<string>();
-  const { transition, branches = [] } = standing;
+/** The rows a run went through. In a drawing with questions, that is each answer it gave. */
+function findTaken({ cards, links }: Picture, taken: Taken | undefined) {
+  if (taken === undefined) return new Set<string>();
+  const { transition, branches } = taken;
   const isTaken = (branch: number | undefined) => branch !== undefined && branches.includes(branch);
   return new Set([
     ...cards
@@ -106,7 +118,7 @@ function findTaken({ cards, links }: Picture, standing: Standing | undefined) {
 function CardView({
   card,
   box,
-  isActive,
+  standing,
   isPointed,
   taken,
   pointedRows,
@@ -114,10 +126,11 @@ function CardView({
   onPointTitle,
   onFollow,
   onShowProgram,
+  onShowStep,
 }: {
   readonly card: Card;
   readonly box: Box;
-  readonly isActive: boolean;
+  readonly standing: Standing | undefined;
   /** The row under the mouse leads here. */
   readonly isPointed: boolean;
   readonly taken: ReadonlySet<string>;
@@ -126,7 +139,15 @@ function CardView({
   readonly onPointTitle: (isPointed: boolean) => void;
   readonly onFollow: (to: string) => void;
   readonly onShowProgram: ((state: string) => void) | undefined;
+  readonly onShowStep: ((state: string) => void) | undefined;
 }) {
+  const visits = standing?.visits?.get(card.id) ?? 0;
+  const isWorking = standing?.working?.has(card.id) === true;
+  const ring = standing?.failed?.has(card.id)
+    ? wentWrong
+    : standing?.active.has(card.id)
+      ? live
+      : undefined;
   if (card.kind === "decision") {
     const { width, height } = box;
     return (
@@ -180,11 +201,13 @@ function CardView({
     <div
       data-card={card.id}
       className="absolute"
+      onClick={onShowStep && (() => onShowStep(card.id))}
       style={{
         left: box.x,
         top: box.y,
         width: box.width,
         height: box.height,
+        cursor: onShowStep && "pointer",
         color: ink,
         background: isDecision
           ? "#f8effb"
@@ -197,17 +220,31 @@ function CardView({
           ? "1.5px solid transparent"
           : card.kind === "group"
             ? "1.5px solid #d5dbe2"
-            : `1.5px ${isBox ? "dashed" : "solid"} ${card.isEnd ? "#7b8794" : "#9aa5b1"}`,
+            : `1.5px ${isBox ? "dashed" : "solid"} ${visits > 0 ? past : card.isEnd ? "#7b8794" : "#9aa5b1"}`,
         borderRadius: isDecision ? 16 : 10,
         boxShadow: isPointed
           ? `0 0 0 3px ${pointed}`
-          : isActive
-            ? `0 0 0 ${isBox ? 1.5 : 3}px ${live}`
+          : ring !== undefined
+            ? `0 0 0 ${isBox ? 1.5 : 3}px ${ring}`
             : isBox || isDecision
               ? "none"
               : "0 1px 2px rgb(0 0 0 / 12%)",
       }}
     >
+      {isWorking ? (
+        <span
+          className="pointer-events-none absolute -inset-1.5 rounded-[14px] motion-safe:animate-pulse"
+          style={{ boxShadow: `0 0 0 5px ${live}59` }}
+        />
+      ) : null}
+      {visits > 1 ? (
+        <span
+          className="absolute rounded-full px-1.5"
+          style={{ top: -10, right: 10, background: past, color: "#fff", fontSize: 11 }}
+        >
+          {visits}×
+        </span>
+      ) : null}
       <div
         style={{
           height: isDecision ? undefined : headOf(card, sizeOf(card).width),
@@ -250,7 +287,14 @@ function CardView({
               first
             </span>
           ) : null}
-          {card.title}
+          {onShowStep ? (
+            // A click on it is one on the card.
+            <button type="button" aria-label={`Show ${card.title}`}>
+              {card.title}
+            </button>
+          ) : (
+            card.title
+          )}
           {card.note ? (
             <span
               className={isBox ? undefined : "ml-auto"}
@@ -414,6 +458,7 @@ export function ReadingView({
   standing,
   onFollow,
   onShowProgram,
+  onShowStep,
   marked,
 }: {
   readonly blueprint: Blueprint;
@@ -423,6 +468,8 @@ export function ReadingView({
   readonly onFollow?: (to: string) => void;
   /** Someone clicked the work that this step does. */
   readonly onShowProgram?: ((state: string) => void) | undefined;
+  /** Someone clicked this step. */
+  readonly onShowStep?: (state: string) => void;
   /** The step that something else on screen belongs to. */
   readonly marked?: string | undefined;
 }) {
@@ -441,7 +488,10 @@ export function ReadingView({
   }, [picture]);
   if (done?.picture !== picture) return null;
   const { placed } = done;
-  const taken = findTaken(picture, standing);
+  const taken = findTaken(picture, standing?.last);
+  const passed = new Set(
+    (standing?.taken ?? []).flatMap((taken) => [...findTaken(picture, taken)]),
+  );
   const rows = picture.cards.flatMap((card) =>
     card.rows.map((row, index) => ({ card, row, index })),
   );
@@ -468,7 +518,8 @@ export function ReadingView({
     const path = `M${start.x} ${start.y}C${start.x + (isLeft ? -60 : 60)} ${start.y} ${end.x + (isRight ? -60 : 60)} ${end.y} ${end.x} ${end.y}`;
     return [{ id: row.id, path, color: isPointed ? pointed : live }];
   });
-  const weigh = (link: Link) => Number(taken.has(link.row)) + 2 * Number(pointedLinks.has(link));
+  const weigh = (link: Link) =>
+    pointedLinks.has(link) ? 3 : taken.has(link.row) ? 2 : Number(passed.has(link.row));
   const boxes = [
     ...placed.boxes.values(),
     ...[...placed.routes.values()].flatMap(({ label }) => label ?? []),
@@ -499,7 +550,7 @@ export function ReadingView({
             key={card.id}
             card={card}
             box={placed.boxes.get(card.id)!}
-            isActive={standing?.active.has(card.id) === true}
+            standing={standing}
             isPointed={targets.has(card.id) || card.id === marked}
             taken={taken}
             pointedRows={pointedRows}
@@ -507,6 +558,7 @@ export function ReadingView({
             onPointTitle={(isPointed) => setUnder(isPointed ? { card: card.id } : {})}
             onFollow={(to) => onFollow?.(to)}
             onShowProgram={onShowProgram}
+            onShowStep={onShowStep}
           />
         ))}
         <svg
@@ -516,7 +568,7 @@ export function ReadingView({
           height={1}
         >
           <defs>
-            {["#52606d", live, back, pointed].map((color) => (
+            {["#52606d", live, past, back, pointed].map((color) => (
               <marker
                 key={color}
                 id={`arrow${color.slice(1)}`}
@@ -538,14 +590,23 @@ export function ReadingView({
               if (!route) return null;
               const isLit = taken.has(link.row);
               const isPointed = pointedLinks.has(link);
-              const color = isPointed ? pointed : isLit ? live : link.isBack ? back : "#52606d";
+              const isPassed = passed.has(link.row);
+              const color = isPointed
+                ? pointed
+                : isLit
+                  ? live
+                  : isPassed
+                    ? past
+                    : link.isBack
+                      ? back
+                      : "#52606d";
               return (
                 <path
                   key={link.id}
                   d={toPath(route.points)}
                   fill="none"
                   stroke={color}
-                  strokeWidth={isLit || isPointed ? 3 : 1.6}
+                  strokeWidth={isLit || isPointed ? 3 : isPassed ? 2.4 : 1.6}
                   strokeDasharray={link.isBack ? "6 4" : undefined}
                   markerEnd={route.isShared ? undefined : `url(#arrow${color.slice(1)})`}
                 />

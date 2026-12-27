@@ -38,7 +38,7 @@ import {
 } from "../src/model/editBlueprint.ts";
 import { findGaps, findProblems } from "../src/model/findProblems.ts";
 import { readBlueprint } from "../src/model/readBlueprint.ts";
-import { writeChart, writeSource, writeStarterFiles } from "../src/model/writeSource.ts";
+import { needsCode, writeChart, writeSource, writeStarterFiles } from "../src/model/writeSource.ts";
 
 it.each([
   { chart: approval },
@@ -456,6 +456,40 @@ it("the code to start with is refused exactly where a decision or a program is t
     ]),
   );
   assert.deepEqual(findRefusedLines(written), []);
+});
+
+it("nobody writes code for what a statechart, an agent or a person does", () => {
+  const { idle, done, working, blueprint } = makeWorkingDraft();
+  const program = blueprint.programs[0]!.name;
+  const byCode = updateProgram(blueprint, program, { implementation: { type: "code" } });
+  const byPerson = updateProgram(blueprint, program, { implementation: { type: "user" } });
+  const [first] = byPerson.transitions;
+  const deciding = updateTransition(byPerson, first!.id, {
+    branches: [makeBranch(byPerson, idle, done), makeBranch(byPerson, idle, working)],
+  });
+  const calculating = updateTransition(byPerson, first!.id, {
+    branches: [{ ...first!.branches[0]!, values: { total: "payload.price * 2" } }],
+  });
+  assert.isFalse(needsCode(byPerson));
+  for (const drawing of [blueprint, byCode, deciding, calculating])
+    assert.isTrue(needsCode(drawing));
+
+  const writeFiles = (drawing: Blueprint) => ({
+    "chart.ts": writeChart(drawing),
+    ...writeStarterFiles(drawing),
+  });
+  const files = writeFiles(byPerson);
+  assert.deepEqual(Object.keys(files), ["chart.ts", "implementation.ts"]);
+  assert.deepEqual(findRefusedLines(files), []);
+
+  // Of two programs, only the one that is code is left to write.
+  const { blueprint: grown, id: next } = addState(byPerson, null);
+  const { blueprint: added, name } = addProgram(connect(grown, working, undefined, next).blueprint);
+  const started = setProgramOf(added, next, name);
+  const stopped = findTrigger(started, next, `${name}.Stopped`);
+  const mixed = writeFiles(connect(started, next, stopped, done).blueprint);
+  assert.deepEqual(Object.keys(mixed), ["chart.ts", "implementation.ts", `programs/${name}.ts`]);
+  assert.deepEqual(findRefusedLines(mixed), ["const work: Effect.Effect<void> = undefined;"]);
 });
 
 const supplier = {

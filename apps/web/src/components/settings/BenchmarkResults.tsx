@@ -30,7 +30,8 @@ import { ErrorText } from "../ui/error-text";
 import { toastManager } from "../ui/toast";
 import { FoldChevron } from "../work/CardFold";
 import { Fact } from "../work/RunPage";
-import { RUN_STATUSES, RunDetail, stepperStatus } from "../work/StepPage";
+import { RUN_STATUSES } from "../work/runStatuses";
+import { RunDetail, stepperStatus } from "../work/StepPage";
 import { BenchmarkChecks } from "./BenchmarkChecks";
 import {
   BenchmarkGrid,

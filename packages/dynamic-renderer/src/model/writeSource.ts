@@ -219,9 +219,20 @@ const getStarted = ({ programs, transitions }: Blueprint) =>
   programs.filter(({ name }) =>
     transitions.some(({ branches }) => branches.some(({ starts }) => starts === name)),
   );
+/** Whether a statechart, an agent or a person does the work, so nobody writes code for it. */
+const isDoneElsewhere = ({ implementation }: BlueprintProgram) =>
+  implementation !== undefined && implementation.type !== "code";
 
-/** The implementation of the chart, each program written by `writeProgram`. */
-function writeMachine(blueprint: Blueprint, writeProgram: (name: string) => string) {
+/** Whether people have to write code for the drawing to run: a decision, a value or a program. */
+export const needsCode = (blueprint: Blueprint) =>
+  blueprint.transitions.some(
+    ({ branches }) =>
+      new Set(branches.map(({ to }) => to)).size > 1 ||
+      branches.some(({ values }) => Object.keys(values).length > 0),
+  ) || getStarted(blueprint).some((program) => !isDoneElsewhere(program));
+
+/** The implementation of the chart. It has no `implementations` when it starts no programs. */
+function writeMachine(blueprint: Blueprint, implementations: string | undefined) {
   const { messages, programs, transitions } = blueprint;
   const writeEntry = (name: string, isSame: (on: Trigger) => boolean) => {
     const cases = transitions.filter(({ on }) => isSame(on));
@@ -238,26 +249,42 @@ function writeMachine(blueprint: Blueprint, writeProgram: (name: string) => stri
       return entries.length === 0 ? [] : [`${name}: ${object(entries)}`];
     }),
   ];
-  const started = getStarted(blueprint).map(({ name }) => writeProgram(name));
   const parts = [
     `reducers: ${block("{", reducers, "}")}`,
-    ...(started.length > 0 ? [`programs: ${block("{", started, "}")}`] : []),
+    ...(implementations === undefined ? [] : [`programs: ${implementations}`]),
   ];
   return `export const machine = chart.implement(${block("{", parts, "}")});`;
 }
 
 /** The TypeScript a developer would write for this chart, with its programs left to implement. */
-export const writeSource = (blueprint: Blueprint) =>
-  writeImports(
-    `${writeDefinition(blueprint)}\n\n${writeMachine(
-      blueprint,
-      (name) => `${name}: () => Effect.die("${name} isn't implemented yet.")`,
-    )}`,
+export function writeSource(blueprint: Blueprint) {
+  const programs = getStarted(blueprint).map(
+    ({ name }) => `${name}: () => Effect.die("${name} isn't implemented yet.")`,
   );
+  const machine = writeMachine(
+    blueprint,
+    programs.length > 0 ? block("{", programs, "}") : undefined,
+  );
+  return writeImports(`${writeDefinition(blueprint)}\n\n${machine}`);
+}
 
-/** chart.ts: the drawing as a module, for the code that implements it to import. */
-export const writeChart = (blueprint: Blueprint) =>
-  writeImports(writeDefinition(blueprint).replaceAll(/^(?=class |const )/gm, "export "));
+/**
+ * chart.ts: the drawing as a module, for the code that implements it to import. The engine wants an
+ * implementation of every program, so `doneElsewhere` stands in for those that aren't code.
+ */
+export function writeChart(blueprint: Blueprint) {
+  const elsewhere = getStarted(blueprint)
+    .filter(isDoneElsewhere)
+    .map(
+      ({ name }) =>
+        `${name}: ${name}.implement({ run: () => Effect.die("${name} isn't done by code.") })`,
+    );
+  const sections = [
+    writeDefinition(blueprint),
+    ...(elsewhere.length > 0 ? [`const doneElsewhere = ${block("{", elsewhere, "}")};`] : []),
+  ];
+  return writeImports(sections.join("\n\n").replaceAll(/^(?=class |const )/gm, "export "));
+}
 
 /**
  * The files to start implementing a drawing with, by path. They typecheck except where a person
@@ -265,17 +292,27 @@ export const writeChart = (blueprint: Blueprint) =>
  */
 export function writeStarterFiles(blueprint: Blueprint): Readonly<Record<string, string>> {
   const started = getStarted(blueprint);
-  const machine = writeMachine(blueprint, (name) => name);
+  const coded = started.filter((program) => !isDoneElsewhere(program));
+  const elsewhere = coded.length < started.length ? ["doneElsewhere"] : [];
+  const programs =
+    coded.length > 0
+      ? block(
+          "{",
+          [...elsewhere.map((name) => `...${name}`), ...coded.map(({ name }) => name)],
+          "}",
+        )
+      : elsewhere[0];
+  const machine = writeMachine(blueprint, programs);
   const words = new Set(machine.split(/[^\w$]+/));
   const states = blueprint.states.map(({ name }) => name).filter((name) => words.has(name));
   const imports = [
-    `import ${wrap("{", ["chart", ...states], "}")} from "./${CHART_PATH}";`,
-    ...started.map(({ name }) => `import { program as ${name} } from "./${getProgramPath(name)}";`),
+    `import ${wrap("{", ["chart", ...elsewhere, ...states], "}")} from "./${CHART_PATH}";`,
+    ...coded.map(({ name }) => `import { program as ${name} } from "./${getProgramPath(name)}";`),
   ];
   return {
     [ENTRY_PATH]: `${imports.join("\n")}\n\n${machine}\n`,
     ...Object.fromEntries(
-      started.map((program) => [getProgramPath(program.name), writeProgramStarter(program)]),
+      coded.map((program) => [getProgramPath(program.name), writeProgramStarter(program)]),
     ),
   };
 }

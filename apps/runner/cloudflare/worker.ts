@@ -77,6 +77,7 @@ const handlers = RunnerRpcs.toLayer(
         Effect.promise(() => runOf(message.runId).send(message)).pipe(
           Effect.flatMap((isTaken) => (isTaken ? Effect.void : Effect.fail(new NotRunning()))),
         ),
+      answerCall: (call) => Effect.promise(() => runOf(call.runId).answer(call)),
       stopProgram: (run) => Effect.promise(() => runOf(run.runId).stop(run)),
     }),
   ),

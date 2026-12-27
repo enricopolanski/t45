@@ -5,6 +5,8 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import { AutomationId } from "../models/Automation.ts";
+import { ChartAutomationId } from "../models/ChartAutomation.ts";
+import { ChartRun, Refused as ChartRunRefused } from "../models/ChartRun.ts";
 import { ChatId, Report } from "../models/Chat.ts";
 import { PhaseNumber, RunStatus } from "../models/ChatOrigin.ts";
 import { Attachment, AttachmentId } from "../models/Attachment.ts";
@@ -35,6 +37,7 @@ import {
   Refused as WorkflowRefused,
   Slug,
   Step,
+  StepAutomationId,
   StepDefinition,
   Ticket,
   Project,
@@ -321,6 +324,52 @@ const RecordReviewEntries = Schema.Array(
   }),
 );
 
+const automationActions = {
+  runLabel: Schema.NullOr(Schema.Literals(["Run", "Run again"])),
+  canStop: Schema.Boolean,
+};
+
+/** An automation of a step, with its runs there, newest first. */
+const StepAutomationView = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("agent"),
+    id: AutomationId,
+    /** Who started each, when, and how it stands. */
+    runs: Schema.Array(
+      Schema.Struct({
+        /** The chat it runs in. */
+        chatId: ChatId,
+        ranBy: StringId,
+        /** Whether entering the step started it, rather than a member. */
+        isAutomatic: Schema.Boolean,
+        /** Which of the automation's phases it ran, from 1. */
+        phase: PhaseNumber,
+        startedAt: Schema.DateTimeUtcFromString,
+        /** Null while it runs. */
+        endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+        status: RunStatus,
+        latestReport: Schema.NullOr(Report),
+        /** The Markdown recap it wrote of what it did and found, if it wrote one. */
+        report: Schema.NullOr(
+          Schema.Struct(Struct.pick(Report.fields, ["message", "translations"])),
+        ),
+        /** What it used so far. */
+        ...Struct.pick(Session.Info.fields, ["cost", "tokens"]),
+      }),
+    ),
+    ...automationActions,
+    /** Whether a comment that mentions it, as `@` and its title, starts it now. */
+    isMentionable: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("statechart"),
+    id: ChartAutomationId,
+    runs: Schema.Array(ChartRun),
+    ...automationActions,
+  }),
+]);
+export type StepAutomationView = typeof StepAutomationView.Type;
+
 /**
  * One step as someone who may see it does, with the names of the steps it sits in and of its
  * sub-steps. Of the ticket's other steps it holds nothing, not even their names, but the fields
@@ -409,7 +458,9 @@ export const StepView = Schema.Struct({
       fieldKey: Schema.NullOr(TrimmedNonEmptyString),
       /** Whether entering the step ran it. */
       isAutomatic: Schema.Boolean,
-      automation: Schema.NullOr(Schema.Struct({ id: AutomationId, title: TrimmedNonEmptyString })),
+      automation: Schema.NullOr(
+        Schema.Struct({ id: StepAutomationId, title: TrimmedNonEmptyString }),
+      ),
       createdAt: Schema.DateTimeUtcFromString,
     }),
   ),
@@ -438,39 +489,8 @@ export const StepView = Schema.Struct({
     Schema.Struct({ ...Proposal.fields, record: Schema.NullOr(CollectionRecordView) }),
   ),
   files: Schema.Array(StepFileView),
-  /** The automations the step's definition attaches, each with its latest run on this step. */
-  automations: Schema.Array(
-    Schema.Struct({
-      id: AutomationId,
-      /** Its runs on this step, newest first: who started each, when, and how it stands. */
-      runs: Schema.Array(
-        Schema.Struct({
-          /** The chat it runs in. */
-          chatId: ChatId,
-          ranBy: StringId,
-          /** Whether entering the step started it, rather than a member. */
-          isAutomatic: Schema.Boolean,
-          /** Which of the automation's phases it ran, from 1. */
-          phase: PhaseNumber,
-          startedAt: Schema.DateTimeUtcFromString,
-          /** Null while it runs. */
-          endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
-          status: RunStatus,
-          latestReport: Schema.NullOr(Report),
-          /** The Markdown recap it wrote of what it did and found, if it wrote one. */
-          report: Schema.NullOr(
-            Schema.Struct(Struct.pick(Report.fields, ["message", "translations"])),
-          ),
-          /** What it used so far. */
-          ...Struct.pick(Session.Info.fields, ["cost", "tokens"]),
-        }),
-      ),
-      runLabel: Schema.NullOr(Schema.Literals(["Run", "Run again"])),
-      canStop: Schema.Boolean,
-      /** Whether a comment that mentions it, as `@` and its title, starts it now. */
-      isMentionable: Schema.Boolean,
-    }),
-  ),
+  /** The automations the step's definition attaches, each with its runs on this step. */
+  automations: Schema.Array(StepAutomationView),
 });
 export type StepView = typeof StepView.Type;
 
@@ -907,11 +927,11 @@ export const Workflows = RpcGroup.make(
     error: WorkflowErrors,
   }),
   Rpc.make("runStepAutomation", {
-    payload: { ...step, automationId: AutomationId },
-    error: Schema.Union([WorkflowErrors, ChatRefused]),
+    payload: { ...step, automationId: StepAutomationId },
+    error: Schema.Union([WorkflowErrors, ChatRefused, ChartRunRefused]),
   }),
   Rpc.make("stopStepAutomation", {
-    payload: { ...step, automationId: AutomationId },
+    payload: { ...step, automationId: StepAutomationId },
     error: WorkflowErrors,
   }),
   /**

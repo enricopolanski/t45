@@ -1,10 +1,10 @@
 /**
- * What the turns of members' conversations and of automations' runs share: the request that their
- * agent gets, and what T45 keeps of what it streams.
+ * What the turns of members' conversations, of automations' runs and of statecharts' steps share:
+ * the request that their agent gets, and what T45 keeps of what it streams.
  */
 import type { Agent } from "@t45/contracts/models/Agent";
 import type { AttachmentId } from "@t45/contracts/models/Attachment";
-import { type Chat, type ChatId, type Input, titleOf } from "@t45/contracts/models/Chat";
+import { type Chat, type ChatId, type Input, InputId, titleOf } from "@t45/contracts/models/Chat";
 import type { ChatOrigin } from "@t45/contracts/models/ChatOrigin";
 import { isKeyRefusal, runModel } from "@t45/contracts/models/Provider";
 import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
@@ -19,8 +19,9 @@ import {
   type ExecutionUpdate,
 } from "@t45/contracts/resources/Runner";
 import { RUNNER_LOST } from "@t45/charts/automation-run";
-import type { AutomationDefinition } from "@t45/charts/definition";
+import type { AgentSetup } from "@t45/charts/definition";
 import type { SessionMessage } from "@opencode/schema/session-message";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpBody from "effect/http/HttpBody";
@@ -88,9 +89,24 @@ const conversationOf = (
 
 /** The report of a turn the runner dropped, being unreachable or stopping: no fault of its agent. */
 export const RUNNER_LOST_REPORT = `Failed: ${RUNNER_LOST}`;
+/** Why a run failed that a new build stopped. */
+export const UPDATED = "T45 was updated during the run. Run it again.";
 
-/** An agent with the skills and capabilities it works with. */
-type AgentSetup = Pick<AutomationDefinition["phases"][number], "agent" | "skills" | "capabilities">;
+const RESULT_REMINDER_ID = InputId.make("result-reminder");
+const RESULT_REMINDER =
+  "You ended your run without calling run_return_result. Call it now, once, with your result as your input asked, then end.";
+
+/** The step of a ticket that the chat's agent has tools for. */
+const stepIdOf = (origin: ChatOrigin) => {
+  switch (origin.kind) {
+    case "conversation":
+      return origin.stepId;
+    case "automation":
+      return origin.trigger.type === "step" ? origin.trigger.stepId : null;
+    case "program":
+      return origin.step?.stepId ?? null;
+  }
+};
 
 type Turn = {
   readonly chatId: ChatId;
@@ -100,6 +116,7 @@ type Turn = {
 
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
   const serverUrl = yield* ServerConfig.serverUrl;
   const isServerUrlReachable = yield* ServerConfig.isServerUrlReachable;
   const toolInstance = yield* ServerConfig.toolInstance;
@@ -116,8 +133,11 @@ export const make = Effect.gen(function* () {
   const tickets = yield* TicketRepository;
   const workflows = yield* WorkflowRepository;
 
+  const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
   const publish = (chatId: ChatId, kind: "chat" | "sessions" | "inputs" | "questions") =>
     changes.publish({ kind, chatId });
+  const publishLater = (chatId: ChatId, kind: "chat" | "inputs" | "posted") =>
+    sql.afterCommit(changes.publish({ kind, chatId }));
 
   const filesOf = (ids: ReadonlyArray<AttachmentId>) =>
     Effect.forEach(ids, (id) =>
@@ -146,6 +166,66 @@ export const make = Effect.gen(function* () {
         ),
       );
     });
+
+  /** The chat in which an agent does the work of `actor`, with the input it starts on. */
+  const createChat = Effect.fnUntraced(function* (
+    origin: Exclude<ChatOrigin, { kind: "conversation" }>,
+    chat: {
+      readonly actor: string;
+      readonly agentId: Agent["id"];
+      readonly title: string;
+      readonly input: Input["payload"];
+    },
+  ) {
+    const { chatId } = origin;
+    const { actor, agentId, title, input } = chat;
+    const at = yield* nowIso;
+    yield* repository.insert({ id: chatId, agentId, title, at, automationRunId: actor });
+    yield* repository.origins.insert(origin);
+    const inputId = InputId.make(yield* random.uuidV4());
+    yield* repository.addInput(chatId, { inputId, payload: input, at });
+    yield* repository.markRunning(chatId, at);
+    yield* publishLater(chatId, "posted");
+  });
+
+  const remindOfResult = Effect.fnUntraced(function* (chatId: ChatId) {
+    yield* repository.addInput(chatId, {
+      inputId: RESULT_REMINDER_ID,
+      payload: { text: RESULT_REMINDER, attachments: [] },
+      at: yield* nowIso,
+    });
+    yield* publishLater(chatId, "inputs");
+  });
+
+  const report = Effect.fnUntraced(function* (chatId: ChatId, message: string) {
+    yield* repository.appendReport(chatId, { message, at: yield* DateTime.now });
+    yield* publishLater(chatId, "chat");
+  });
+
+  const settle = Effect.fnUntraced(function* (
+    chatId: ChatId,
+    status: "failed" | "interrupted" | null,
+  ) {
+    yield* settleMessages(chatId);
+    yield* repository.setStatus(chatId, status, yield* nowIso);
+    yield* publishLater(chatId, "chat");
+  });
+
+  /** Without a reason, the agent's own messages say it. */
+  const settleFailed = Effect.fnUntraced(function* (chatId: ChatId, reason: string | null) {
+    // It can quote what a program printed, and reports are JSONB, which refuses a \u0000.
+    if (reason !== null) yield* report(chatId, `Failed: ${reason.replaceAll("\u0000", "")}`.trim());
+    yield* settle(chatId, "failed");
+  });
+
+  /** Keeps what a finished turn wrote, and the disk that the next one goes on from. */
+  const saveTurn = (chatId: ChatId, disk: Uint8Array) =>
+    Effect.gen(function* () {
+      yield* settleMessages(chatId);
+      // SQL rollback cannot undo this replacement; a failed commit can leave the disk ahead of the rows.
+      yield* disks.save(chatId, disk);
+      yield* repository.commit(chatId);
+    }).pipe(sql.withTransaction, Effect.catchTags({ SqlError: Effect.die }));
 
   /** The agent as it is set up now, if there is one. */
   const setupOf = Effect.fnUntraced(function* (agentId: Agent["id"]) {
@@ -234,13 +314,9 @@ export const make = Effect.gen(function* () {
     const context: Record<string, string> = {
       serverUrl,
       instanceId: toolInstance,
-      stepId:
-        origin?.kind === "automation" && origin.trigger.type === "step"
-          ? origin.trigger.stepId
-          : origin?.kind === "conversation"
-            ? (origin.stepId ?? "")
-            : "",
+      stepId: (origin && stepIdOf(origin)) ?? "",
       projectId: origin?.kind === "conversation" ? (origin.projectId ?? "") : "",
+      program: origin?.kind === "program" ? origin.program : "",
       chartAutomationId: origin?.kind === "conversation" ? (origin.chartAutomationId ?? "") : "",
     };
     return {
@@ -248,7 +324,11 @@ export const make = Effect.gen(function* () {
         ...Struct.pick(agent, ["instructions", "permissions", "files", "isContainerless"]),
         model,
         capabilities: capabilities
-          .filter((capability) => (capability.requiredContext ?? []).every((key) => context[key]))
+          .filter(
+            ({ requiredContext = [], isForPrograms }) =>
+              requiredContext.every((key) => context[key]) ||
+              (isForPrograms && origin?.kind === "program"),
+          )
           .map((capability) =>
             Struct.pick(capability, [
               "files",
@@ -406,6 +486,19 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  return { filesOf, settleMessages, setupOf, chooseKey, requestOf, keepUpdate };
+  return {
+    filesOf,
+    settleMessages,
+    createChat,
+    remindOfResult,
+    report,
+    settle,
+    settleFailed,
+    saveTurn,
+    setupOf,
+    chooseKey,
+    requestOf,
+    keepUpdate,
+  };
 });
 export type AgentTurns = Effect.Success<typeof make>;

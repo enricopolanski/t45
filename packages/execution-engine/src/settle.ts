@@ -2,11 +2,13 @@
  * Handles one command, and everything it causes in the charts under the actor and above it, as a
  * plain function: the host saves what it returns, then does the work.
  */
+import type * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import {
   Accepted,
+  Cancelled,
   Ended,
   Failed,
   isAtEnd,
@@ -43,6 +45,18 @@ import {
   stopOf,
 } from "./step.ts";
 
+/**
+ * Thrown by a reducer whose code runs elsewhere, as long as its answer isn't here. Nothing is kept of
+ * the command, which is handled again once `decide` is done.
+ */
+export class Undecided extends Error {
+  readonly decide: Effect.Effect<void>;
+  constructor(decide: Effect.Effect<void>) {
+    super("The next state isn't decided yet.");
+    this.decide = decide;
+  }
+}
+
 /** An accepted command, or one the chart crashed on, as `save` sees it. */
 export type SavedChange = {
   readonly actor: string;
@@ -54,6 +68,8 @@ export type SavedChange = {
   readonly payload: unknown;
   /** The chart threw this. The actor has failed, and `after` is `before`. */
   readonly crash?: string;
+  /** No command: the chart that started this one left it, or it was stopped. `after` is `before`. */
+  readonly isCancelled?: true;
 };
 
 export type Work =
@@ -185,12 +201,10 @@ function open(
   return { type: "chart", run, child, input };
 }
 
-export function settle(actors: Map<string, LiveActor>, first: Pending, now: number) {
-  const queue: Pending[] = [first];
-  const commands: SavedCommand[] = [];
+/** The actors of a tree as they change, with what that leaves to do. */
+function trackChanges(actors: Map<string, LiveActor>) {
   const changes: SavedChange[] = [];
   const work: Work[] = [];
-  const seen: Seen[] = [];
   const changed = new Set<string>();
   const put = (actor: LiveActor) => {
     actors.set(actor.id, actor);
@@ -203,9 +217,38 @@ export function settle(actors: Map<string, LiveActor>, first: Pending, now: numb
     const child = actors.get(id);
     if (!child) return void work.push({ type: "stop", run: id });
     if (child.stop) return;
-    for (const run of child.snapshot.runs) stopRun(run, { _tag: "Cancelled" });
-    put({ ...child, stop, snapshot: { ...child.snapshot, runs: [], timers: [] } });
+    const { name, version, snapshot } = child;
+    for (const run of snapshot.runs) stopRun(run, { _tag: "Cancelled" });
+    put({ ...child, stop, snapshot: { ...snapshot, runs: [], timers: [] } });
+    if (stop._tag !== "Cancelled") return;
+    changes.push({
+      actor: id,
+      chart: name,
+      version,
+      before: snapshot.state,
+      after: snapshot.state,
+      tag: stopTag(name, Cancelled),
+      payload: undefined,
+      isCancelled: true,
+    });
   };
+
+  const encodeChanged = () => [...changed].map((id) => encodeActor(actors.get(id)!));
+  return { changes, work, put, stopRun, encodeChanged };
+}
+
+/** Stops an actor from outside, with all that works for it. */
+export function cancel(actors: Map<string, LiveActor>, id: string) {
+  const { changes, work, stopRun, encodeChanged } = trackChanges(actors);
+  stopRun({ id }, { _tag: "Cancelled" });
+  return { actors: encodeChanged(), changes, work };
+}
+
+export function settle(actors: Map<string, LiveActor>, first: Pending, now: number) {
+  const { changes, work, put, stopRun, encodeChanged } = trackChanges(actors);
+  const queue: Pending[] = [first];
+  const commands: SavedCommand[] = [];
+  const seen: Seen[] = [];
 
   const tellStopped = (
     actor: string,
@@ -298,7 +341,10 @@ export function settle(actors: Map<string, LiveActor>, first: Pending, now: numb
           started: next.started.map((run) => open(actor, next, run, now)),
         };
       },
-      catch: errorText,
+      catch: (error) => {
+        if (error instanceof Undecided) throw error;
+        return errorText(error);
+      },
     });
     const change = { actor: actor.id, chart: name, version, before: snapshot.state, tag, payload };
     if (Result.isFailure(decided)) {
@@ -425,7 +471,7 @@ export function settle(actors: Map<string, LiveActor>, first: Pending, now: numb
   const result = handle(queue.shift()!);
   for (let next = queue.shift(); next; next = queue.shift()) handle(next);
   return {
-    actors: [...changed].map((id) => encodeActor(actors.get(id)!)),
+    actors: encodeChanged(),
     commands,
     changes,
     work,

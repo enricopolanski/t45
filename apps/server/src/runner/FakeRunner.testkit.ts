@@ -233,7 +233,7 @@ const make = () => {
 
   const handlers = RunnerRpcs.of({
     runScriptForFile: () => Effect.succeed(new Uint8Array([1])),
-    checkImplementation: () => Effect.succeed([]),
+    checkImplementation: () => Effect.succeed({ diagnostics: [], bundle: "" }),
     respond: () => Effect.void,
     execute,
     send: (payload) =>
@@ -249,6 +249,7 @@ const make = () => {
     cancel: (payload) => Effect.sync(() => void fake.cancels.push(payload)),
     runProgram,
     sendToProgram: () => Effect.fail(new NotRunning()),
+    answerCall: () => Effect.void,
     // Its stream closes too, which ends it.
     stopProgram: () => Effect.void,
   });

@@ -173,6 +173,14 @@ export class QuestionGone extends Schema.TaggedError<QuestionGone>()("QuestionGo
 
 export class AnswerInvalid extends Schema.TaggedError<AnswerInvalid>()("AnswerInvalid", {}) {}
 
+/** What checking a chart automation's code finds: mistakes, or the code as one module. */
+export const CheckedImplementation = Schema.Struct({
+  diagnostics: Schema.Array(Diagnostic),
+  /** Null with mistakes. `@t45/execution-engine/guest` says what it can be asked to run. */
+  bundle: Schema.NullOr(Schema.String),
+});
+export type CheckedImplementation = typeof CheckedImplementation.Type;
+
 /** What only the runner's half of a capability sees: never in a program, a state or the history. */
 export const CapabilitySettings = Schema.Union([
   Schema.TaggedStruct("Scripts", { request: ScriptRequest }),
@@ -190,10 +198,30 @@ export const RunRequest = Schema.Struct({
 });
 export type RunRequest = typeof RunRequest.Type;
 
-/** `Update` is what a capability tells T45 beside the program's messages, such as an agent's transcript. */
+/** Work that a capability has the T45 server do, such as reading a collection. */
+export const CapabilityCall = Schema.TaggedStruct("capabilityCall", {
+  /** Unique within the run. */
+  callId: Schema.String,
+  capability: Schema.String,
+  tool: Schema.String,
+  input: Schema.Json,
+});
+export type CapabilityCall = typeof CapabilityCall.Type;
+
+/** What the tool's `output` or `error` schema encodes to. */
+export const CapabilityAnswer = Schema.Union([
+  Schema.TaggedStruct("Done", { output: Schema.Json }),
+  Schema.TaggedStruct("Refused", { error: Schema.Json }),
+]);
+export type CapabilityAnswer = typeof CapabilityAnswer.Type;
+
+/** What a capability tells T45 beside the program's messages, such as an agent's transcript. */
+export const RunUpdate = Schema.Union([ExecutionUpdate, CapabilityCall]);
+export type RunUpdate = typeof RunUpdate.Type;
+
 export const RunEvent = Schema.Union([
   ...RunEvents,
-  Schema.TaggedStruct("Update", { update: ExecutionUpdate }),
+  Schema.TaggedStruct("Update", { update: RunUpdate }),
 ]);
 export type RunEvent = typeof RunEvent.Type;
 
@@ -209,10 +237,10 @@ export const RunnerRpcs = RpcGroup.make(
     success: ScriptFileBytes,
     error: ExecutionFailed,
   }),
-  /** Typechecks and compiles a chart automation's code, without running it. No diagnostics means it passes. */
+  /** Typechecks and compiles a chart automation's code, without running it. */
   Rpc.make("checkImplementation", {
     payload: ImplementationRequest,
-    success: Schema.Array(Diagnostic),
+    success: CheckedImplementation,
     error: CheckFailed,
   }),
   Rpc.make("execute", {
@@ -251,6 +279,10 @@ export const RunnerRpcs = RpcGroup.make(
       payload: Schema.Json,
     },
     error: NotRunning,
+  }),
+  /** Answers a `capabilityCall` of the run. A call that is over or unknown is ignored. */
+  Rpc.make("answerCall", {
+    payload: { runId: Schema.String, callId: Schema.String, answer: CapabilityAnswer },
   }),
   /** Returns once the place is gone. */
   Rpc.make("stopProgram", { payload: { runId: Schema.String } }),

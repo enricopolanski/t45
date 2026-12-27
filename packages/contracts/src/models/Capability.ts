@@ -16,6 +16,8 @@ export const Capability = Schema.Struct({
    * one of `secrets`; the VM gets placeholders for the token and the secrets.
    */
   requiredContext: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  /** Whether an agent that does the work of a statechart's step has it without that context too. */
+  isForPrograms: Schema.optionalKey(Schema.Boolean),
   files: Schema.optionalKey(FilesByPath([])),
   /** Instructions for using the capability's programs, installed with the capability. */
   skill: Schema.optionalKey(SkillSetup),

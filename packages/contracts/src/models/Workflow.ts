@@ -7,6 +7,7 @@ import * as Struct from "effect/Struct";
 import { type Agent, canUse } from "./Agent.ts";
 import type { Capability } from "./Capability.ts";
 import { AutomationId } from "./Automation.ts";
+import { ChartAutomationId } from "./ChartAutomation.ts";
 import {
   Field,
   FieldPathSegment,
@@ -47,6 +48,10 @@ export const ProvidedInput = Schema.Struct({
   isRequired: Schema.Boolean,
 });
 export type ProvidedInput = typeof ProvidedInput.Type;
+
+/** An automation of a step: one whose prompt an agent gets, or a statechart. */
+export const StepAutomationId = Schema.Union([AutomationId, ChartAutomationId]);
+export type StepAutomationId = typeof StepAutomationId.Type;
 
 /** A step as it is stored and sent, where a step may leave out its inputs and automations. */
 export interface StepDefinitionEncoded {
@@ -92,7 +97,7 @@ export class StepDefinition extends Schema.Class<StepDefinition>("StepDefinition
   /** On the first step, an example of a ticket's title, shown where people type it. */
   titlePlaceholder: Schema.optionalKey(Schema.String),
   /** The automations people run on this step, the same in every project; none when left out. */
-  automationIds: Schema.UniqueArray(AutomationId).pipe(
+  automationIds: Schema.UniqueArray(StepAutomationId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
   calculator: Schema.optionalKey(StepCalculator),
@@ -293,7 +298,7 @@ export const mentions = (body: string, title: string) =>
 /** What starts one automation attached to a step of the workflow, by the step's definition id. */
 export const StepAutomationTrigger = Schema.Struct({
   stepId: StringId,
-  automationId: AutomationId,
+  automationId: StepAutomationId,
   trigger: AutomationTrigger,
 });
 
@@ -303,6 +308,8 @@ export const AutomationSkipReason = Schema.Literals([
   "automation_unavailable",
   "step_too_large",
   "file_unavailable",
+  "statechart_not_ready",
+  "wrong_input",
 ]);
 export type AutomationSkipReason = typeof AutomationSkipReason.Type;
 
@@ -434,7 +441,7 @@ export class Step extends Schema.Opaque<Step>()(
     skippedAutomations: Schema.optionalKey(
       Schema.Array(
         Schema.Struct({
-          automationId: AutomationId,
+          automationId: StepAutomationId,
           // Existing skips stored their display message before reason codes were introduced.
           reason: TrimmedNonEmptyString,
           at: Schema.DateTimeUtcFromString,
@@ -1381,7 +1388,7 @@ export const WorkflowEdit = Schema.Union([
   Schema.Struct({
     type: Schema.Literals(["attach_automation", "detach_automation"]),
     ...stepRef,
-    automationId: AutomationId,
+    automationId: StepAutomationId,
   }),
   Schema.Struct({
     type: Schema.Literals(["bind_input", "unbind_input"]),

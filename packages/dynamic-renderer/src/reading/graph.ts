@@ -27,6 +27,8 @@ export type Style = {
   readonly names?: boolean;
   /** Draw one wire to each state and leave the others to the names, so the drawing is a tree. */
   readonly isTree?: boolean;
+  /** Leaves out what nobody has decided or described yet. */
+  readonly isSettled?: boolean;
 };
 /** One line into each step, where a reader first meets it. Every other way there is named. */
 export const drawing = { loops: "wire", names: true, isTree: true } as const;
@@ -553,22 +555,24 @@ export function makePicture(blueprint: Blueprint, style: Style): Picture {
     const programs = getProgramsOf(blueprint, state.id);
     const isLacking = ({ name }: Field) =>
       gaps.some((gap) => gap.state === state.id && gap.name === name);
-    const lacks = state.fields.filter(isLacking);
+    const lacks = style.isSettled ? [] : state.fields.filter(isLacking);
     const isOf = (transition: BlueprintTransition, program: (typeof programs)[number]) =>
       transition.on.type === "stop"
         ? transition.on.program === program.name
         : program.emits.includes(transition.on.message);
     const free = own.filter((transition) => !programs.some((program) => isOf(transition, program)));
     // Work without answers that is done has nothing left to decide.
-    const isFailureOpen = programs.some((program) =>
-      own.some(
-        (one) =>
-          one.on.type === "stop" &&
-          isOf(one, program) &&
-          isIdle(one) &&
-          (one.on.stop !== "Ended" || program.emits.length > 0),
-      ),
-    );
+    const isFailureOpen =
+      !style.isSettled &&
+      programs.some((program) =>
+        own.some(
+          (one) =>
+            one.on.type === "stop" &&
+            isOf(one, program) &&
+            isIdle(one) &&
+            (one.on.stop !== "Ended" || program.emits.length > 0),
+        ),
+      );
     // With arrows a box shows only the name of its state.
     const isBare = style.messages === "arrows";
     return {

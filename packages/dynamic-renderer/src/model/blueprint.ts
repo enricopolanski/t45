@@ -12,6 +12,7 @@ import {
   type Trigger,
 } from "@t45/contracts/models/Blueprint";
 import type { Path } from "@t45/execution-engine/core";
+import type * as Schema from "effect/Schema";
 
 // `readBlueprint` makes a blueprint from an engine definition and `compileBlueprint` goes back.
 export { stops };
@@ -275,31 +276,35 @@ function getPayload({ messages }: Blueprint, on: Trigger): Payload {
   return on.stop === "Failed" ? [{ name: "error", type: "string" }] : [];
 }
 
-/** What a stop says about itself, for a field that has no better value. */
-const stopTexts: Partial<Record<Stop, string>> = {
-  Failed: "payload.error",
-  Stopped: 'payload._tag === "Failed" ? payload.error : payload._tag',
-};
+/** Stops that say something about themselves, for a field that has no better value. */
+const speakingStops = ["Failed", "Stopped"] as const;
 
 const emptyValues = {
-  string: '""',
-  number: "0",
-  boolean: "false",
-  date: '""',
-  file: '""',
-  url: '""',
-  unknown: "null",
-} satisfies Record<SimpleType, string>;
+  string: "",
+  number: 0,
+  boolean: false,
+  date: "",
+  file: "",
+  url: "",
+  unknown: null,
+} satisfies Record<SimpleType, Schema.Json>;
 
-function writeEmptyValue(type: FieldType): string {
+function makeEmptyValue(type: FieldType): Schema.Json {
   if (typeof type === "string") return emptyValues[type];
-  if (type.type === "list") return "[]";
+  if (type.type === "list") return [];
+  if (type.type === "link") return "";
   // Nothing isn't among the options, so it starts with the first, as a number starts with 0.
-  if (type.type === "link") return '""';
-  if (type.type === "choice") return JSON.stringify(type.options[0] ?? "");
-  const fields = type.fields.map(({ name, type }) => `${name}: ${writeEmptyValue(type)}`);
-  return fields.length === 0 ? "{}" : `{ ${fields.join(", ")} }`;
+  if (type.type === "choice") return type.options[0] ?? "";
+  return Object.fromEntries(type.fields.map(({ name, type }) => [name, makeEmptyValue(type)]));
 }
+
+/** Where a target field gets its value from when the author wrote nothing. */
+type ValueSource =
+  | { readonly from: "payload"; readonly field?: string }
+  /** `index` is the state's place in the list that several states to come from make. */
+  | { readonly from: "state"; readonly field: string; readonly index?: number }
+  | { readonly from: "stop"; readonly stop: (typeof speakingStops)[number] }
+  | { readonly from: "nothing"; readonly value: Schema.Json };
 
 /** The data that a branch can pass on. A state that stays only takes in what is new: it has the rest. */
 export function getPassable(
@@ -316,32 +321,81 @@ export function getPassable(
 }
 
 /** What a target field is set to when the author wrote nothing: what is passed, or the closest value in reach. */
-export function inferValue(
+function findValueSource(
   blueprint: Blueprint,
   transition: BlueprintTransition,
   { to, passes }: Branch,
   field: Field,
-) {
+): ValueSource {
   const { from, all, on } = transition;
-  if (passes && !passes.includes(field.name))
-    return to === from ? `state.${field.name}` : writeEmptyValue(field.type);
+  const { name, type } = field;
+  const nothing = { from: "nothing", value: makeEmptyValue(type) } as const;
+  if (passes && !passes.includes(name))
+    return to === from ? { from: "state", field: name } : nothing;
   const state = findState(blueprint, from).fields;
   const payload = getPayload(blueprint, on);
   const has = (fields: readonly Field[]) =>
-    fields.some(
-      ({ name, type }) =>
-        name === field.name && (field.type === "unknown" || isSameType(type, field.type)),
-    );
+    fields.some((one) => one.name === name && (type === "unknown" || isSameType(one.type, type)));
   const isPayload = (type: FieldType) => !hasNamedFields(payload) && isSameType(payload, type);
-  if (hasNamedFields(payload) && has(payload)) return `payload.${field.name}`;
+  if (hasNamedFields(payload) && has(payload)) return { from: "payload", field: name };
   // A state that sends itself one value does so to change the field that can hold it.
   const isOnlyFit = state.filter(({ type }) => isPayload(type)).length === 1;
-  if (to === from && isOnlyFit && isPayload(field.type)) return "payload";
-  if (has(state)) return `state.${field.name}`;
-  // With several states to come from, `state` is a list of them.
-  const holder = all?.findIndex((id) => has(findState(blueprint, id).fields)) ?? -1;
-  if (holder >= 0) return `state[${holder}].${field.name}`;
-  if (isPayload(field.type)) return "payload";
-  const text = on.type === "stop" && field.type === "string" ? stopTexts[on.stop] : undefined;
-  return text ?? writeEmptyValue(field.type);
+  if (to === from && isOnlyFit && isPayload(type)) return { from: "payload" };
+  if (has(state)) return { from: "state", field: name };
+  const index = all?.findIndex((id) => has(findState(blueprint, id).fields)) ?? -1;
+  if (index >= 0) return { from: "state", field: name, index };
+  if (isPayload(type)) return { from: "payload" };
+  const stop = on.type === "stop" ? speakingStops.find((stop) => stop === on.stop) : undefined;
+  return stop !== undefined && type === "string" ? { from: "stop", stop } : nothing;
+}
+
+const writeLiteral = (value: Schema.Json): string => {
+  if (typeof value !== "object" || value === null) return JSON.stringify(value);
+  const entries = Object.entries(value).map(([name, inner]) => `${name}: ${writeLiteral(inner)}`);
+  if (entries.length > 0) return `{ ${entries.join(", ")} }`;
+  return Array.isArray(value) ? "[]" : "{}";
+};
+
+/** The value of a target field as code. */
+export function inferValue(...field: Parameters<typeof findValueSource>): string {
+  const source = findValueSource(...field);
+  switch (source.from) {
+    case "payload":
+      return source.field === undefined ? "payload" : `payload.${source.field}`;
+    case "state":
+      return `state${source.index === undefined ? "" : `[${source.index}]`}.${source.field}`;
+    case "stop":
+      return source.stop === "Failed"
+        ? "payload.error"
+        : 'payload._tag === "Failed" ? payload.error : payload._tag';
+    case "nothing":
+      return writeLiteral(source.value);
+  }
+}
+
+/** What a reducer works with. With several states to come from, `state` is a list of them. */
+export type Scope = { readonly state: unknown; readonly payload: unknown };
+
+const read = (value: unknown, name: string) => (value as Readonly<Record<string, unknown>>)[name];
+
+/** The same value, without code to run. */
+export function makeValueReader(
+  ...field: Parameters<typeof findValueSource>
+): (scope: Scope) => unknown {
+  const source = findValueSource(...field);
+  return ({ state, payload }) => {
+    switch (source.from) {
+      case "payload":
+        return source.field === undefined ? payload : read(payload, source.field);
+      case "state":
+        return read(
+          source.index === undefined ? state : (state as readonly unknown[])[source.index],
+          source.field,
+        );
+      case "stop":
+        return read(payload, "_tag") === "Failed" ? read(payload, "error") : read(payload, "_tag");
+      case "nothing":
+        return source.value;
+    }
+  };
 }

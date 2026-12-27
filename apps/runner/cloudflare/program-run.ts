@@ -75,6 +75,10 @@ export class ProgramRun extends DurableObject<Env> {
     return Exit.isSuccess(await Effect.runPromiseExit(this.#programs.sendToProgram(message)));
   }
 
+  async answer(call: Parameters<Programs["answerCall"]>[0]) {
+    if (this.#programs !== undefined) await Effect.runPromise(this.#programs.answerCall(call));
+  }
+
   /** Returns once the run's isolate and container are gone. */
   async stop(run: Parameters<Programs["stopProgram"]>[0]) {
     await this.#claim();

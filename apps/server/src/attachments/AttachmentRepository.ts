@@ -7,6 +7,7 @@ import {
   AttachmentId,
   type ChatAttachment,
 } from "@t45/contracts/models/Attachment";
+import { Refused as RunRefused, type ChartRunId } from "@t45/contracts/models/ChartRun";
 import { type AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
 import { type ChatId, Refused } from "@t45/contracts/models/Chat";
 import * as Clock from "effect/Clock";
@@ -95,6 +96,18 @@ export class AttachmentRepository extends Context.Service<
       from: string | null,
     ) => Effect.Effect<void, Refused>;
     readonly chatsHolding: (id: AttachmentId) => Effect.Effect<ReadonlyArray<ChatId>>;
+    /**
+     * Keeps files that the data of a statechart's run names, as long as the run is kept: those that
+     * a step holds without `from`, else those that `from` uploaded and nothing else holds.
+     */
+    readonly holdForRun: (
+      runId: ChartRunId,
+      ids: ReadonlyArray<string>,
+      from: string | null,
+    ) => Effect.Effect<void, RunRefused>;
+    /** The files that the run holds, oldest first. */
+    readonly forRun: (runId: ChartRunId) => Effect.Effect<ReadonlyArray<Attachment>>;
+    readonly runsHolding: (id: AttachmentId) => Effect.Effect<ReadonlyArray<ChartRunId>>;
     readonly claimForStep: (input: {
       readonly id: AttachmentId;
       readonly actor: string;
@@ -150,7 +163,10 @@ const make = Effect.gen(function* () {
   const unheld = sql`step_id IS NULL AND collection_id IS NULL
     AND NOT EXISTS (SELECT 1 FROM chat_attachments c WHERE c.attachment_id = attachments.id)
     AND NOT EXISTS (SELECT 1 FROM completed_step_files c WHERE c.attachment_id = attachments.id)
+    AND NOT EXISTS (SELECT 1 FROM chart_run_files r WHERE r.attachment_id = attachments.id)
     AND ${notHeldByWorkflow}`;
+  const heldByRun = (runId: ChartRunId) =>
+    sql`id IN (SELECT attachment_id FROM chart_run_files WHERE run_id = ${runId})`;
 
   const columns = sql.literal(COLUMNS);
   const select = (where: Statement.Fragment) =>
@@ -271,6 +287,29 @@ const make = Effect.gen(function* () {
       sql<{ readonly chatId: ChatId }>`SELECT chat_id AS "chatId" FROM chat_attachments
         WHERE attachment_id = ${id} ORDER BY chat_id`.pipe(
         Effect.map((rows) => rows.map((row) => row.chatId)),
+        Effect.orDie,
+      ),
+
+    holdForRun: Effect.fnUntraced(function* (runId, ids, from) {
+      const wanted = [...new Set(ids)];
+      const usable =
+        from === null ? sql`step_id IS NOT NULL` : sql`uploader_id = ${from} AND ${unheld}`;
+      const files = yield* select(
+        sql`${inJsonList(sql, "id", wanted)} AND (${heldByRun(runId)} OR (${usable}))`,
+      );
+      if (files.length < wanted.length)
+        return yield* new RunRefused({ reason: "file_unavailable" });
+      yield* sql`INSERT INTO chart_run_files (run_id, attachment_id)
+        SELECT ${runId}, value FROM jsonb_array_elements_text(${jsonList(wanted)}::jsonb) AS value
+        ON CONFLICT DO NOTHING`.pipe(Effect.orDie);
+    }),
+
+    forRun: (runId) => select(sql`${heldByRun(runId)} ORDER BY created_at, id`),
+
+    runsHolding: (id) =>
+      sql<{ readonly runId: ChartRunId }>`SELECT run_id AS "runId" FROM chart_run_files
+        WHERE attachment_id = ${id} ORDER BY run_id`.pipe(
+        Effect.map((rows) => rows.map((row) => row.runId)),
         Effect.orDie,
       ),
 

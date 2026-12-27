@@ -1,7 +1,7 @@
 /**
  * A `ChartAutomation` is an automation drawn as a statechart, together with the TypeScript that
  * programmers provide for it: the reducers that make each next state, and the programs that do the
- * work. T45 checks that the code fits the drawing; it can't run one yet.
+ * work. T45 checks that the code fits the drawing before a run of it can start.
  */
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";

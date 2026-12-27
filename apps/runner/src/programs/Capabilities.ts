@@ -1,13 +1,17 @@
 import type { SessionMessage } from "@opencode/schema/session-message";
+import { Collections } from "@t45/charts/capabilities/Collections";
 import { OpenCode } from "@t45/charts/capabilities/OpenCode";
 import { Scripts } from "@t45/charts/capabilities/Scripts";
 import { isKeyRefusal } from "@t45/contracts/models/Provider";
 import type {
+  CapabilityAnswer,
+  CapabilityCall,
   CapabilitySettings,
   ExecutionFailed,
   ExecutionUpdate,
 } from "@t45/contracts/resources/Runner";
 import type { Need, Tools, ToolsOf } from "@t45/execution-engine/core";
+import { makeTools } from "@t45/execution-engine/guest";
 import * as Effect from "effect/Effect";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -19,6 +23,10 @@ export type CapabilityRun = {
   readonly settings: CapabilitySettings | null;
   readonly machine: Machine | undefined;
   readonly update: (update: ExecutionUpdate) => Effect.Effect<void>;
+  /** Has the T45 server do the work of a tool. */
+  readonly ask: (
+    call: Pick<CapabilityCall, "capability" | "tool" | "input">,
+  ) => Effect.Effect<CapabilityAnswer>;
   /** The machine died, and why: the run is Lost. */
   readonly lose: (reason: string) => Effect.Effect<never>;
 };
@@ -100,4 +108,15 @@ const openCode = implementationOf(OpenCode, ({ settings, machine, update, lose }
   })),
 );
 
-export const implementations: readonly Implementation[] = [scripts, openCode];
+/** The records are the server's, and so is who may see and change them. */
+const collections: Implementation = {
+  capability: Collections,
+  make: ({ ask }) =>
+    Effect.succeed(
+      makeTools(Collections.tools, (tool, input) =>
+        ask({ capability: Collections.key, tool, input }),
+      ),
+    ),
+};
+
+export const implementations: readonly Implementation[] = [scripts, openCode, collections];

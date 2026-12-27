@@ -11,6 +11,7 @@ import * as Core from "../src/core.ts";
 import type { SavedChange } from "../src/host.ts";
 import { makeMemoryStorage } from "../src/memory.ts";
 import type { ActorStorage } from "../src/saved.ts";
+import { Undecided } from "../src/settle.ts";
 import {
   Checked,
   Checking,
@@ -487,7 +488,11 @@ it.effect(
       assert.deepEqual(work[3], { type: "stop", run: work[2]!.run });
       assert.deepEqual(
         changes.map(({ actor, tag, before, after, crash }) => [actor, tag, before, after, crash]),
-        [["d", "GO", new On(), new On(), "already on"]],
+        [
+          ["d", "GO", new On(), new On(), "already on"],
+          // The chart that worked for it stopped with it.
+          ["d/1.0", "Motor.Cancelled", new On(), new On(), undefined],
+        ],
       );
       assert.deepEqual(
         (yield* host.history("d")).map(({ tag, refusal }) => [tag, refusal]),
@@ -517,5 +522,91 @@ it.effect("a server that sleeps is asked to wake up for its next timer", () =>
     // It woke up for something else, and forgot what it had asked for.
     yield* host.runDue;
     assert.deepEqual(wakeUps, [hour, hour]);
+  }),
+);
+
+it.effect("a reducer whose code runs elsewhere is waited for, and nothing is saved before", () =>
+  Effect.gen(function* () {
+    let answer: string | undefined;
+    const reduce = document.reduce;
+    const { host, work } = yield* startServer({
+      storage: makeMemoryStorage(),
+      resolve: only(
+        {
+          ...document,
+          reduce: (...args) => {
+            if (args[1] !== "CHECK" || answer === "check") return reduce(...args);
+            throw new Undecided(
+              Effect.gen(function* () {
+                assert.deepEqual(yield* host.history("d"), []);
+                // It isn't alone with the actor while it waits.
+                assert.equal((yield* host.send(command("2", "GIVE_UP")))._tag, "Refused");
+                answer = "check";
+              }),
+            );
+          },
+        },
+        "A",
+      ),
+    });
+    yield* host.start(start);
+    const reply = yield* host.send(command("1", "CHECK"));
+    assert.deepEqual(reply, new Core.Accepted({ state: new Checking({ dead: [] }) }));
+    assert.deepEqual(
+      (yield* host.history("d")).map(({ id }) => id),
+      ["2", "1"],
+    );
+    assert.lengthOf(work, 1);
+  }),
+);
+
+it.effect(
+  "an actor that is stopped takes along all that works for it, and says so when saved",
+  () =>
+    Effect.gen(function* () {
+      const changes: SavedChange[] = [];
+      const { host, work } = yield* startServer({
+        storage: makeMemoryStorage(),
+        resolve: only(documentWithChart, "A"),
+        save: (change) => Effect.sync(() => void changes.push(change)),
+      });
+      yield* host.start(start);
+      yield* host.send(command("1", "CHECK"));
+      const [child] = (yield* host.saved("d"))!.runs;
+      changes.length = 0;
+      assert.isTrue(yield* host.cancel("d"));
+      assert.isFalse(yield* host.cancel("d"));
+      assert.deepEqual(work.at(-1), { type: "stop", run: work[0]!.run });
+      for (const id of [child!.id, "d"])
+        assert.deepEqual((yield* host.saved(id))?.stop, { _tag: "Cancelled" });
+      assert.deepEqual(
+        changes.map(({ actor, isCancelled }) => [actor, isCancelled]),
+        [
+          [child!.id, true],
+          ["d", true],
+        ],
+      );
+    }),
+);
+
+it.effect("whoever does the work of a chart that another one started can answer it", () =>
+  Effect.gen(function* () {
+    const { host } = yield* startServer({
+      storage: makeMemoryStorage(),
+      resolve: only(documentWithChart, "A"),
+    });
+    yield* host.start(start);
+    yield* host.send(command("1", "CHECK"));
+    const child = (yield* host.saved("d"))!.runs[0]!.id;
+    const answer = { ...command("2", "BEGIN"), actor: child };
+    assert.deepEqual(
+      yield* host.send(answer),
+      new Core.Refused({ reason: `The id of a command or an actor can't contain "/".` }),
+    );
+    // It reaches the chart, which only takes what it declares.
+    assert.deepEqual(
+      yield* host.sendToProgram(answer),
+      new Core.Refused({ reason: `"CheckLinks" doesn't take "BEGIN" from outside.` }),
+    );
   }),
 );
