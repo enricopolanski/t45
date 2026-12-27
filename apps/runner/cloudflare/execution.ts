@@ -2,7 +2,8 @@
 import { Files } from "@cloudflare/sandbox";
 import {
   ExecutionFailed,
-  ExecutionRequest,
+  type ExecutionRequest,
+  ExecutionRequestJson,
   ExecutionUpdate,
   type RunnerRpcs,
 } from "@t45/contracts/resources/Runner";
@@ -130,7 +131,6 @@ const attempt = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => new SandboxError({ operation, cause }) });
 
 /** Crosses into the Durable Object as JSON, which a binding call can always carry. */
-export const ExecutionRequestJson = Schema.fromJsonString(Schema.toCodecJson(ExecutionRequest));
 const decodeRequest = Schema.decodeSync(ExecutionRequestJson);
 const encodeRequest = Schema.encodeSync(ExecutionRequestJson);
 /** One line per update, and the failure that ends an execution as its last line. */
@@ -220,7 +220,8 @@ export class Execution extends DurableObject<Env> {
             }),
         );
         const refusal = yield* Effect.acquireRelease(
-          attempt("start", () => host.start(encodeRequest(request))),
+          // Its files go with its messages instead.
+          attempt("start", () => host.start(encodeRequest({ ...request, files: {} }))),
           () => Effect.promise(() => host.stop()),
         );
         if (refusal !== null) return yield* new ExecutionFailed({ reason: refusal });
@@ -229,21 +230,16 @@ export class Execution extends DurableObject<Env> {
           kind: "opencode-host",
           startedAt: toIsoTime(Date.now()),
         });
-        return {
+        const sandbox: Sandbox = {
           // Its tools are OpenCode plugin tools, not MCP servers to wait for.
           opencode: yield* connectOverHttp("http://opencode", Redacted.make("none"), {
             ...agent,
             mcpServers: {},
           }),
-          write: () =>
-            Effect.fail(
-              new SandboxError({
-                operation: "write",
-                cause: "A run without a container has no files.",
-              }),
-            ),
+          write: null,
           save: Effect.succeed(new Uint8Array()),
-        } satisfies Sandbox;
+        };
+        return sandbox;
       });
     }
     return Effect.gen(function* () {
@@ -333,12 +329,13 @@ export class Execution extends DurableObject<Env> {
           },
         ),
       );
-      return {
+      const sandbox: Sandbox = {
         opencode: yield* connectOverHttp("http://opencode", Redacted.make(password), agent),
         write: (path: string, content: Uint8Array) =>
           attempt("write", () => writeFiles(files, [[`/work/${path}`, content]])),
         save: Effect.succeed(new Uint8Array()),
-      } satisfies Sandbox;
+      };
+      return sandbox;
     });
   }
 

@@ -29,6 +29,7 @@ import {
   TOOL_TOKEN_PLACEHOLDER,
 } from "./AgentSetup.ts";
 import { connectOverHttp, SandboxError, Sandboxes } from "./ExecutionOrchestrator.ts";
+import * as OpenCodeWorkerd from "./OpenCodeWorkerd.ts";
 import { type Script, ScriptSandbox } from "./Scripts.ts";
 
 type Agent = AgentSetup;
@@ -316,18 +317,26 @@ const start = Effect.fn("SandboxManager.start")(function* (
   };
 });
 
-/** Executions and scripts in microsandbox VMs on this machine. */
+/**
+ * Executions and scripts in microsandbox VMs on this machine, but for the executions of agents that
+ * run without a container.
+ */
 export const layer = Layer.mergeAll(
   Layer.effect(
     Sandboxes,
-    Effect.context<Exclude<Effect.Services<ReturnType<typeof start>>, Scope.Scope>>().pipe(
+    Effect.gen(function* () {
+      const context =
+        yield* Effect.context<Exclude<Effect.Services<ReturnType<typeof start>>, Scope.Scope>>();
+      const openCodeWorkerd = yield* OpenCodeWorkerd.make;
       // Not the layer's own scope: each VM and its disk go when their execution ends.
-      Effect.map(Context.omit(Scope.Scope)),
-      Effect.map((context) => ({
+      const services = Context.omit(Scope.Scope)(context);
+      return {
         start: (request: ExecutionRequest, agent: Agent) =>
-          start(request, agent).pipe(Effect.provideContext(context)),
-      })),
-    ),
+          request.agent.isContainerless
+            ? openCodeWorkerd.start(request, agent)
+            : start(request, agent).pipe(Effect.provideContext(services)),
+      };
+    }),
   ),
   Layer.succeed(ScriptSandbox, { run: runScript }),
 );

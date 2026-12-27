@@ -1,4 +1,8 @@
-import { ExecutionFailed, type ExecutionRequest } from "@t45/contracts/resources/Runner";
+import {
+  ExecutionFailed,
+  type ExecutionRequest,
+  ExecutionRequestJson,
+} from "@t45/contracts/resources/Runner";
 import { env } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -7,7 +11,7 @@ import * as Stream from "effect/Stream";
 import type { Machine } from "../src/programs/Place.ts";
 import { makeScripts, ScriptSandbox } from "../src/Scripts.ts";
 import type { ScriptResult } from "./calculation.ts";
-import { decodeLine, ExecutionRequestJson } from "./execution.ts";
+import { decodeLine } from "./execution.ts";
 import { runInIsolate, runsInIsolate } from "./isolate.ts";
 
 const encodeRequest = Schema.encodeSync(ExecutionRequestJson);

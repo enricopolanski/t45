@@ -71,6 +71,7 @@ export const ExecutionRequest = Schema.Struct({
   messages: Schema.Array(Message),
 });
 export type ExecutionRequest = typeof ExecutionRequest.Type;
+export const ExecutionRequestJson = Schema.fromJsonString(Schema.toCodecJson(ExecutionRequest));
 
 export const SCRIPT_INPUT_FILE = ".t45-input.json";
 export const SCRIPT_TEMPLATE_FILE = ".t45-template";

@@ -405,8 +405,8 @@ export const de = {
     "Ein zweiter Agent begleitet jeden Lauf und erklärt in einfachen Worten, was dieser Agent gerade tut, sodass dieser Agent seinen Fortschritt nicht selbst meldet.",
   "Summarize runs": "Läufe zusammenfassen",
   Container: "Container",
-  "Runs start faster without a container, for agents that only use T45's tools: no files, skills, shell, browser or web.":
-    "Ohne Container starten Läufe schneller, für Agenten, die nur T45s Werkzeuge nutzen: keine Dateien, Skills, Shell, Browser oder Web.",
+  "Runs start faster without a container, for agents that only use T45's tools: no files of their own, skills, shell, browser or web. The model reads attached PDFs, images and text files itself.":
+    "Ohne Container starten Läufe schneller, für Agenten, die nur T45s Werkzeuge nutzen: keine eigenen Dateien, Skills, Shell, Browser oder Web. Angehängte PDFs, Bilder und Textdateien liest das Modell selbst.",
   "Run without a container": "Ohne Container ausführen",
   "Awaiting approval": "Wartet auf Genehmigung",
   Back: "Zurück",

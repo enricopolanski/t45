@@ -41,16 +41,17 @@
       "ignoreDependencies": ["@t45/web", "cloudflare"],
     },
     "apps/runner": {
-      // The OpenCode Worker's `main` is built by scripts/build-opencode-worker.ts.
+      // scripts/build-opencode-worker.ts builds the OpenCode Worker for Cloudflare and the local runner.
       // The tests bundle the programs, and start the other two as processes of their own.
       "entry": [
+        "cloudflare/opencode-local.ts",
         "cloudflare/opencode-worker.ts",
         "scripts/build-opencode-worker.ts",
         "tests/programs/*.ts",
         "tests/crowded-runner.ts",
         "tests/stranded-runner.ts",
       ],
-      // `cloudflare:workers` is a module of the Workers runtime, not a package. WorkerdPlace.ts
+      // `cloudflare:workers` is a module of the Workers runtime, not a package. serveWorkerd.ts
       // resolves workerd for the path of its binary.
       "ignoreDependencies": ["cloudflare", "workerd"],
     },

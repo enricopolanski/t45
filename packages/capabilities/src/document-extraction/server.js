@@ -214,14 +214,14 @@ export default {
       ].join("\n\n");
       prompt.files = [...material.map(({ file }) => file), ...references];
     });
-    if (isForProgram) return;
     // The agent's other capabilities' servers, whose tools OpenCode names `<server>_<tool>`.
     const { mcp } = JSON.parse(await NodeFSP.readFile("opencode.json", "utf8"));
     const otherServers = Object.keys(mcp?.servers ?? {}).filter((name) => name !== "extraction");
     const isOtherCapabilityTool = (name) =>
       otherServers.some((server) => name.startsWith(`${server}_`));
     // Reading has no tools. Extracting and saving lose OpenCode's own tools and this server's
-    // extra ones, and its saving tools once saved, but keep the other capabilities' tools.
+    // extra ones, and its saving tools once saved, but keep the other capabilities' tools, as does
+    // reading for a statechart's step, which ends with one.
     await ctx.session.hook("context", async ({ tools }) => {
       const isSaved = await NodeFSP.access(".t45-document-pages/saved").then(
         () => true,
@@ -229,7 +229,7 @@ export default {
       );
       for (const name of Object.keys(tools)) {
         const isKept =
-          !isReading &&
+          (!isReading || isForProgram) &&
           (EXTRACTION_TOOLS.has(name)
             ? !isSaved
             : isOtherCapabilityTool(name) || (hasBrowser && name === "shell"));

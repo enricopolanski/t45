@@ -369,7 +369,7 @@ function AgentForm({
         <Section
           title={t("Container")}
           description={t(
-            "Runs start faster without a container, for agents that only use T45's tools: no files, skills, shell, browser or web.",
+            "Runs start faster without a container, for agents that only use T45's tools: no files of their own, skills, shell, browser or web. The model reads attached PDFs, images and text files itself.",
           )}
           card
         >

@@ -3,7 +3,7 @@
  * the request that their agent gets, and what T45 keeps of what it streams.
  */
 import type { Agent } from "@t45/contracts/models/Agent";
-import type { AttachmentId } from "@t45/contracts/models/Attachment";
+import { attachmentFile, type AttachmentId } from "@t45/contracts/models/Attachment";
 import { type Chat, type ChatId, type Input, InputId, titleOf } from "@t45/contracts/models/Chat";
 import type { ChatOrigin } from "@t45/contracts/models/ChatOrigin";
 import { isKeyRefusal, runModel } from "@t45/contracts/models/Provider";
@@ -144,10 +144,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const stored = yield* attachments.read(id);
         if (stored === null) return yield* Effect.die(new Error(`Attachment ${id} has no bytes.`));
-        return [
-          PromptService.attachmentFile(id),
-          yield* Stream.mkUint8Array(stored.stream),
-        ] as const;
+        return [attachmentFile(id), yield* Stream.mkUint8Array(stored.stream)] as const;
       }),
     ).pipe(Effect.map(Object.fromEntries));
 
@@ -324,10 +321,11 @@ export const make = Effect.gen(function* () {
         ...Struct.pick(agent, ["instructions", "permissions", "files", "isContainerless"]),
         model,
         capabilities: capabilities
-          .filter(
-            ({ requiredContext = [], isForPrograms }) =>
-              requiredContext.every((key) => context[key]) ||
-              (isForPrograms && origin?.kind === "program"),
+          .filter(({ requiredContext = [], isForPrograms }) =>
+            // Without a container, the documents reach the model with the message.
+            isForPrograms && origin?.kind === "program"
+              ? !agent.isContainerless
+              : requiredContext.every((key) => context[key]),
           )
           .map((capability) =>
             Struct.pick(capability, [

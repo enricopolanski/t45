@@ -406,8 +406,8 @@ export const it = {
     "Un secondo agente segue ogni esecuzione e spiega a parole semplici cosa sta facendo questo agente, così questo agente non deve comunicare da sé i propri progressi.",
   "Summarize runs": "Riassumi le esecuzioni",
   Container: "Container",
-  "Runs start faster without a container, for agents that only use T45's tools: no files, skills, shell, browser or web.":
-    "Senza container le esecuzioni partono prima, per gli agenti che usano solo gli strumenti di T45: niente file, skill, shell, browser o web.",
+  "Runs start faster without a container, for agents that only use T45's tools: no files of their own, skills, shell, browser or web. The model reads attached PDFs, images and text files itself.":
+    "Senza container le esecuzioni partono prima, per gli agenti che usano solo gli strumenti di T45: niente file propri, skill, shell, browser o web. PDF, immagini e file di testo allegati li legge direttamente il modello.",
   "Run without a container": "Esegui senza container",
   "Awaiting approval": "In attesa di approvazione",
   Back: "Indietro",

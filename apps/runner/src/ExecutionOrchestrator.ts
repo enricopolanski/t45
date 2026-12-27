@@ -7,18 +7,22 @@ import {
   SessionMessage,
 } from "@opencode/client/effect";
 import type { OpenCodeEvent } from "@opencode/protocol/groups/event";
+import { attachmentFile, isAttachmentImageMimeType } from "@t45/contracts/models/Attachment";
+import { InputMetadata } from "@t45/contracts/resources/Chats";
 import {
   AnswerInvalid,
   ExecutionFailed,
   type ExecutionRequest,
   type ExecutionUpdate,
   isSettled,
+  type Message,
   QuestionGone,
   RunnerRpcs,
 } from "@t45/contracts/resources/Runner";
 import type * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -368,7 +372,8 @@ export class SandboxError extends Schema.TaggedError<SandboxError>()("SandboxErr
 /** A started sandbox: its OpenCode, and how to add files and save its disk. */
 export interface Sandbox {
   readonly opencode: OpencodeClient;
-  readonly write: (path: string, content: Uint8Array) => Effect.Effect<void, SandboxError>;
+  /** Null without a container: there the files of a message go to the model with it. */
+  readonly write: ((path: string, content: Uint8Array) => Effect.Effect<void, SandboxError>) | null;
   readonly save: Effect.Effect<Uint8Array, SandboxError>;
 }
 
@@ -392,6 +397,32 @@ export class Sandboxes extends Context.Service<
   }
 >()("@t45/runner/ExecutionOrchestrator/Sandboxes") {}
 
+const decodeMetadata = Schema.decodeUnknownOption(InputMetadata);
+
+/** What a model reads as it is. OpenCode drops any other file without a word. */
+const isReadable = (mimeType: string) =>
+  mimeType === "application/pdf" ||
+  mimeType.startsWith("text/") ||
+  isAttachmentImageMimeType(mimeType);
+
+/** The files of a message as OpenCode passes them to the model, along with its text. */
+const attach = ({ metadata }: Message, files: ExecutionRequest["files"]) =>
+  Effect.forEach(
+    Option.match(decodeMetadata(metadata), {
+      onNone: () => [],
+      onSome: ({ t45 }) => t45.attachments,
+    }),
+    ({ id, name, mimeType }) =>
+      isReadable(mimeType)
+        ? Effect.succeed({
+            uri: `data:${mimeType};base64,${Base64.encode(files[attachmentFile(id)]!)}`,
+            name,
+          })
+        : new ExecutionFailed({
+            reason: `Without a container, an agent reads only PDFs, images and text files, not "${name}".`,
+          }),
+  );
+
 /** The runner calls that drive OpenCode in the sandbox of each execution. */
 export const makeExecutions = Effect.gen(function* () {
   const { start } = yield* Sandboxes;
@@ -399,7 +430,14 @@ export const makeExecutions = Effect.gen(function* () {
     string,
     {
       readonly opencodeClient: OpencodeClient;
-      readonly writeFiles: (files: ExecutionRequest["files"]) => Effect.Effect<void, SandboxError>;
+      readonly submit: (
+        message: Message,
+        files: ExecutionRequest["files"],
+      ) => Effect.Effect<void, ExecutionFailed | OpenCodeOperationFailed>;
+      /** Null without a container. */
+      readonly writeFiles:
+        | ((files: ExecutionRequest["files"]) => Effect.Effect<void, SandboxError>)
+        | null;
     }
   >();
 
@@ -442,13 +480,32 @@ export const makeExecutions = Effect.gen(function* () {
     );
     let pendingReads = new PendingReads(true, true);
 
-    const writeFiles = (files: ExecutionRequest["files"]) =>
-      Effect.gen(function* () {
-        for (const [path, content] of Object.entries(files)) yield* sandbox.write(path, content);
-      });
+    const { write } = sandbox;
+    const writeFiles =
+      write === null
+        ? null
+        : (files: ExecutionRequest["files"]) =>
+            Effect.gen(function* () {
+              for (const [path, content] of Object.entries(files)) yield* write(path, content);
+            });
+    const submit = Effect.fnUntraced(function* (
+      message: Message,
+      files: ExecutionRequest["files"],
+    ) {
+      const attached = writeFiles === null && { files: yield* attach(message, files) };
+      yield* runOpenCodeOperation(
+        "submit the input",
+        opencodeClient.session.prompt({
+          ...message,
+          ...attached,
+          sessionID: rootId,
+          delivery: "queue",
+        }),
+      );
+    });
     /** Until OpenCode is done with every message; returns the rootId's outcome. */
     const startAndTrackSession = Effect.gen(function* () {
-      yield* writeFiles(request.files);
+      if (writeFiles !== null) yield* writeFiles(request.files);
       yield* runOpenCodeOperation(
         "create the agent session",
         opencodeClient.session.create({
@@ -469,15 +526,10 @@ export const makeExecutions = Effect.gen(function* () {
         "switch the session to the requested model",
         opencodeClient.session.switchModel({ sessionID: rootId, model }),
       );
-      for (const message of request.messages) {
-        yield* runOpenCodeOperation(
-          "submit the input",
-          opencodeClient.session.prompt({ ...message, sessionID: rootId, delivery: "queue" }),
-        );
-      }
+      for (const message of request.messages) yield* submit(message, request.files);
       // It stops with this scope, before the disk is saved.
       if (summarizer !== null) yield* Effect.forkScoped(summarizer.run);
-      const execution = { opencodeClient, writeFiles };
+      const execution = { opencodeClient, submit, writeFiles };
       activeExecutions.set(rootId, execution);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -581,12 +633,8 @@ export const makeExecutions = Effect.gen(function* () {
       Effect.gen(function* () {
         const execution = activeExecutions.get(rootId);
         if (execution === undefined) return;
-        yield* execution.writeFiles(files);
-        yield* execution.opencodeClient.session.prompt({
-          ...message,
-          sessionID: rootId,
-          delivery: "queue",
-        });
+        if (execution.writeFiles !== null) yield* execution.writeFiles(files);
+        yield* execution.submit(message, files);
       }).pipe(Effect.orDie),
     cancel: ({ rootId, messageId }) =>
       Effect.suspend(() => {
@@ -600,7 +648,9 @@ export const makeExecutions = Effect.gen(function* () {
       Effect.gen(function* () {
         const execution = activeExecutions.get(rootId);
         if (execution === undefined) return yield* new QuestionGone();
-        yield* execution.writeFiles(files).pipe(Effect.orDie);
+        if (execution.writeFiles !== null) yield* execution.writeFiles(files).pipe(Effect.orDie);
+        // An answer can only name its files, which no model reads without a container.
+        else if (Object.keys(files).length > 0) return yield* new AnswerInvalid();
         yield* execution.opencodeClient.session.form
           .reply({ sessionID: sessionId, formID: formId, answer })
           .pipe(

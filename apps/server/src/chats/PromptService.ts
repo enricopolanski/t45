@@ -1,9 +1,9 @@
 import type { Form } from "@opencode/schema/form";
-import type {
-  AttachmentId,
-  ChatAttachment,
-  ChatContextId,
-  ChatContextKind,
+import {
+  attachmentFile,
+  type ChatAttachment,
+  type ChatContextId,
+  type ChatContextKind,
 } from "@t45/contracts/models/Attachment";
 import type { InputPayload } from "@t45/contracts/models/Chat";
 import {
@@ -11,9 +11,6 @@ import {
   replaceComposerContextReferences,
 } from "@t45/core/composerContextReferences";
 import * as Schema from "effect/Schema";
-
-/** Where a file sent to a chat is, relative to the agent's working folder. */
-export const attachmentFile = (id: AttachmentId) => `attachments/${id}`;
 
 const CONTEXT_ENVELOPE_TAG = "t45_context";
 const CONTEXT_ENTRY_TAG = "context";
