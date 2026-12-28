@@ -85,6 +85,7 @@ You only draw. Programmers write the code for questions and programs on the Code
     name: "Web researcher",
     instructions: `Find what the member asks for on websites, using the web browser. Read the pages that answer it and reply with what you found, citing each page's URL. Say when a page doesn't show something rather than guessing it. Don't sign in, buy or submit forms unless the member asks for it in this conversation.`,
     capabilities: [webBrowser.id],
+    permissions: { network: "open" },
   },
   {
     ...workflowDesigner,

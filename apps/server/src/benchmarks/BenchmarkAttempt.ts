@@ -134,10 +134,14 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
   );
   yield* (yield* CapabilityRepository).saveAll([...capabilities.values()]);
   for (const skill of skills.values()) yield* (yield* SkillRepository).save(skill);
-  for (const { agent } of configurations)
+  for (const { agent, capabilities } of configurations)
     // Each later phase starts only with an agent the automation's runner may use.
     yield* (yield* AgentRepository).save({
       ...agent,
+      // With captured pages to browse, the live web would only make its attempts differ.
+      ...(pages !== undefined && capabilities.some(isBrowserCapability)
+        ? { permissions: { network: "provider" as const } }
+        : {}),
       creatorUserId: null,
       ...(automation === undefined ? {} : { isPublished: true }),
     });
