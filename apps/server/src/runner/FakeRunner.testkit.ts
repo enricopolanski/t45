@@ -252,6 +252,9 @@ const make = () => {
     answerCall: () => Effect.void,
     // Its stream closes too, which ends it.
     stopProgram: () => Effect.void,
+    runBrowserCommand: () => Effect.succeed(""),
+    tryBrowserStep: ({ step }) => Effect.succeed({ answer: step.pages[0]!.answer, data: null }),
+    closeBrowser: () => Effect.succeed([]),
   });
 
   return { fake, handlers };

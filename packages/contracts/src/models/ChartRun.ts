@@ -18,6 +18,7 @@ export type ChartRunId = typeof ChartRunId.Type;
 type Program<AutomationId> =
   | { readonly type: "code" }
   | { readonly type: "user" }
+  | { readonly type: "browser" }
   | { readonly type: "agent"; readonly id: string; readonly name: string }
   | { readonly type: "statechart"; readonly drawing: Drawing<AutomationId> };
 type Drawing<AutomationId> = {
@@ -34,6 +35,7 @@ export type RunDrawing = Drawing<ChartAutomationId>;
 const RunProgram = Schema.Union([
   Schema.Struct({ type: Schema.Literal("code") }),
   Schema.Struct({ type: Schema.Literal("user") }),
+  Schema.Struct({ type: Schema.Literal("browser") }),
   Schema.Struct({ type: Schema.Literal("agent"), id: Schema.String, name: Schema.String }),
   Schema.Struct({
     type: Schema.Literal("statechart"),
@@ -129,6 +131,11 @@ const REFUSALS = {
   not_waiting: "The run isn't waiting for this anymore.",
   file_unavailable: "One of the files isn't available.",
 };
+
+/** What the browser of a run couldn't do, in words. */
+export class BrowserFailed extends Schema.TaggedError<BrowserFailed>()("BrowserFailed", {
+  message: Schema.String,
+}) {}
 
 /** `detail` says in words what is wrong, when more is known. */
 export class Refused extends Schema.TaggedError<Refused>()("ChartRunRefused", {

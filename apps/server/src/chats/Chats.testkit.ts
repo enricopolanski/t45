@@ -13,6 +13,7 @@ import type { Session } from "@opencode/schema/session";
 import { agents as presets } from "@t45/capabilities/agents";
 import { stepOperations } from "@t45/capabilities/steps";
 import { stepScripts } from "@t45/capabilities/step-scripts";
+import { makePlaywrightCli } from "@t45/capabilities/playwright-cli";
 import { statechartDrawing } from "@t45/capabilities/statechart-drawing";
 import { projectOperations } from "@t45/capabilities/projects";
 import { workflowDrafting } from "@t45/capabilities/workflows";
@@ -68,6 +69,7 @@ const seedPresets = Effect.gen(function* () {
     stepOperations,
     stepScripts,
     statechartDrawing,
+    makePlaywrightCli("Its skill"),
     projectOperations,
     workflowDrafting,
     webBrowser,

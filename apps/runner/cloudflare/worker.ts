@@ -1,5 +1,10 @@
 import { CheckFailed } from "@t45/contracts/models/ChartAutomation";
-import { AnswerInvalid, QuestionGone, RunnerRpcs } from "@t45/contracts/resources/Runner";
+import {
+  AnswerInvalid,
+  ExecutionFailed,
+  QuestionGone,
+  RunnerRpcs,
+} from "@t45/contracts/resources/Runner";
 import { AlreadyStarted, NotRunning } from "@t45/execution-engine/protocol";
 import { env } from "cloudflare:workers";
 import * as Effect from "effect/Effect";
@@ -32,6 +37,9 @@ const eventsOf = (body: ReadableStream<Uint8Array>) =>
     Stream.mapEffect((line) => Effect.orDie(decodeEvent(line))),
     Stream.catch(() => Stream.succeed({ _tag: "Lost" as const })),
   );
+
+const noBrowser = () =>
+  Effect.fail(new ExecutionFailed({ reason: "This runner has no browsers yet." }));
 
 const handlers = RunnerRpcs.toLayer(
   Effect.map(scripts, ({ runScriptForFile }) =>
@@ -79,6 +87,9 @@ const handlers = RunnerRpcs.toLayer(
         ),
       answerCall: (call) => Effect.promise(() => runOf(call.runId).answer(call)),
       stopProgram: (run) => Effect.promise(() => runOf(run.runId).stop(run)),
+      runBrowserCommand: noBrowser,
+      tryBrowserStep: noBrowser,
+      closeBrowser: () => Effect.succeed([]),
     }),
   ),
 );

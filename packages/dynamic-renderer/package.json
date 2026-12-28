@@ -8,6 +8,10 @@
       "types": "./src/reading/Designer.tsx",
       "import": "./src/reading/Designer.tsx"
     },
+    "./BrowserSteps": {
+      "types": "./src/reading/BrowserSteps.tsx",
+      "import": "./src/reading/BrowserSteps.tsx"
+    },
     "./DataEditor": {
       "types": "./src/reading/DataEditor.tsx",
       "import": "./src/reading/DataEditor.tsx"

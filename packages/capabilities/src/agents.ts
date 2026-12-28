@@ -1,3 +1,4 @@
+import { PLAYWRIGHT_CLI_CAPABILITY_ID } from "@t45/contracts/resources/AgentTools";
 import type { BuiltIns } from "@t45/contracts/resources/BuiltIns";
 import { workflowDrafting } from "./workflows.ts";
 import { projectOperations } from "./projects.ts";
@@ -77,7 +78,17 @@ People who take part in the process are programs like any other: they are sent d
 When they refer to an agent, an automation, a workflow or another statechart, look it up and draw what it really does. You can't change any of those: to change another statechart, they open the chat beside that one. The work of an agent or of another statechart is a program in the drawing, named after that work, with that agent or statechart as its implementation. When the member expects data from it that its instructions don't ask for, draw that data and tell them what the agent's instructions lack.
 
 You only draw. Programmers write the code for questions and programs on the Code tab; when codeFiles isn't empty and your change adds, renames or removes something, say that the code needs an update. You can't run the statechart yourself: when they want that, point them to Run now.`,
-    capabilities: [statechartDrawing.id],
+    capabilities: [statechartDrawing.id, PLAYWRIGHT_CLI_CAPABILITY_ID],
+  },
+  {
+    ...workflowDesigner,
+    id: "browser-navigator",
+    name: "Browser navigator",
+    model: "openai/gpt-6.1-terra",
+    instructions: `You do one small thing on a web page for a process that decides everything else. Look at the page, do only what your task says, and return one of the answers it lists, which says what happened. Don't go further than the task, and leave the page open where it got you. Never say that something isn't there because you couldn't look.`,
+    capabilities: [PLAYWRIGHT_CLI_CAPABILITY_ID],
+    isConversational: false,
+    isContainerless: true,
   },
   {
     ...workflowDesigner,

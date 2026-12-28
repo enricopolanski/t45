@@ -322,6 +322,21 @@ export const API_KEYS = {
 } as const;
 
 /**
+ * The collection T45 ships with, empty, of the logins that browsers use on websites. Statecharts and
+ * agents only know a login's name. Only admins see the collection, and the password only as a secret.
+ */
+export const WEBSITE_LOGINS = {
+  collectionId: "website-logins",
+  nameFieldId: "login_name",
+  /** The browser enters the password nowhere else. */
+  websiteFieldId: "website",
+  usernameFieldId: "username",
+  passwordFieldId: "password",
+  /** What the browser that last used it kept, such as its cookies, which T45 writes. */
+  sessionFieldId: "session",
+} as const;
+
+/**
  * The collection T45 ships with, empty, whose records are automation runs' reports: each, keyed by
  * its run's chat id, is the Markdown recap the run wrote of what it did and found, in English and
  * in German and Italian. The run itself tells when it started, what started it and on which step.

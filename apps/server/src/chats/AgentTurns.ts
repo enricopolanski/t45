@@ -108,6 +108,12 @@ const stepIdOf = (origin: ChatOrigin) => {
   }
 };
 
+/** The browser that an agent may work in: its run's, or in a chat about a drawing one of its own. */
+export const browserIdOf = (origin: ChatOrigin) => {
+  if (origin.kind === "program") return origin.runId;
+  return origin.kind === "conversation" && origin.chartAutomationId !== null ? origin.chatId : null;
+};
+
 type Turn = {
   readonly chatId: ChatId;
   /** The key's name in the API keys collection; null for a key that isn't from there. */
@@ -315,6 +321,7 @@ export const make = Effect.gen(function* () {
       projectId: origin?.kind === "conversation" ? (origin.projectId ?? "") : "",
       program: origin?.kind === "program" ? origin.program : "",
       chartAutomationId: origin?.kind === "conversation" ? (origin.chartAutomationId ?? "") : "",
+      browserId: (origin && browserIdOf(origin)) ?? "",
     };
     return {
       agent: {

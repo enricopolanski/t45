@@ -43,7 +43,9 @@
     "apps/runner": {
       // scripts/build-opencode-worker.ts builds the OpenCode Worker for Cloudflare and the local runner.
       // The tests bundle the programs, and start the other two as processes of their own.
+      // Browsers.ts bundles page.ts for Playwright CLI, which loads its default export.
       "entry": [
+        "src/browser/page.ts",
         "cloudflare/opencode-local.ts",
         "cloudflare/opencode-worker.ts",
         "scripts/build-opencode-worker.ts",

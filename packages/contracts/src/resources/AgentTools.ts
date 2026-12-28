@@ -21,6 +21,9 @@ export const DOCUMENT_EXTRACTION_CAPABILITY_ID = "document-extraction";
 /** Lets an automation finish the workflow step it is running on. */
 export const STEP_COMPLETION_CAPABILITY_ID = "step-completion";
 
+/** Has an agent work in a browser: in a statechart's step, on the page that the run has open. */
+export const PLAYWRIGHT_CLI_CAPABILITY_ID = "playwright-cli";
+
 export const WorkflowDraft = Schema.Struct({
   name: Workflow.fields.name,
   steps: WorkflowVersion.fields.steps,

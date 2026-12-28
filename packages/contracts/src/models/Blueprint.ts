@@ -4,6 +4,8 @@
  */
 import * as Schema from "effect/Schema";
 
+import { BrowserStep } from "./BrowserStep.ts";
+
 /** Words a class can't be called, then the names the code made from a drawing takes for itself. */
 const reservedNames = new Set(
   (
@@ -114,13 +116,41 @@ const BlueprintMessage = Schema.Struct({ name: Identifier, payload: Payload });
 export type BlueprintMessage = typeof BlueprintMessage.Type;
 
 /**
+ * Has a statechart do its work for one entry of a list after the other, until it ends in a way that
+ * is an answer of the program too.
+ */
+export const Each = Schema.Struct({
+  /** The list, among what the program gets. */
+  of: Schema.String,
+  /** What the statechart calls an entry, among what it gets. The rest it gets by the same names. */
+  as: Schema.String,
+  /** How many entries it tries. */
+  atMost: Schema.Int.check(Schema.isGreaterThan(0)),
+  /** Its ends that are the answer. */
+  until: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+  /** Its ends that leave open whether the entry fits, such as a page that didn't open. Going wrong does too. */
+  unsure: Schema.Array(Schema.String),
+  /** The program's answer when no entry fits. */
+  none: Schema.String,
+  /** Its answer when no entry fits, but one of them was left open. */
+  someUnsure: Schema.String,
+});
+export type Each = typeof Each.Type;
+
+/**
  * How a program does its work. The chart that starts it sees none of this, only what it gets and
  * answers with, so any chart can use the same statechart or agent.
  */
 const ProgramImplementation = Schema.Union([
   /** Another statechart: what sets it off is what the program gets, and its ends are the answers. */
-  Schema.Struct({ type: Schema.Literal("statechart"), id: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("statechart"),
+    id: Schema.String,
+    each: Schema.optionalKey(Each),
+  }),
   Schema.Struct({ type: Schema.Literal("agent"), id: Schema.String }),
+  /** Commands to the browser of the run. The pages that the step knows are the answers. */
+  Schema.Struct({ type: Schema.Literal("browser"), step: BrowserStep }),
   /** TypeScript that belongs to the drawing it is in. */
   Schema.Struct({ type: Schema.Literal("code") }),
   /** A person, who is sent what the program gets and whose reply is its answer. */

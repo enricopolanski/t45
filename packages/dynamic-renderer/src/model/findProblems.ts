@@ -12,6 +12,7 @@ import {
   hasNamedFields,
   isSameType,
 } from "./blueprint.ts";
+import { findBrowserStepProblems } from "./browserSteps.ts";
 import { compileBlueprint } from "./compileBlueprint.ts";
 import { resolveEntry } from "./editBlueprint.ts";
 import { findFieldProblems, findTypeProblems } from "./findFieldProblems.ts";
@@ -90,7 +91,24 @@ export function findProblems(blueprint: Blueprint): readonly Problem[] {
   for (const { name, payload } of messages)
     if (hasNamedFields(payload)) checkFields(payload, name);
     else for (const message of findTypeProblems(payload, name)) problems.push({ message });
-  for (const { name, input } of programs) checkFields(input, name);
+  for (const program of programs) {
+    const { name, input, emits, implementation } = program;
+    checkFields(input, name);
+    if (implementation?.type === "browser")
+      for (const message of findBrowserStepProblems(program, implementation.step, messages))
+        problems.push({ message });
+    if (implementation?.type === "statechart" && implementation.each) {
+      const { of, until, none, someUnsure } = implementation.each;
+      const list = input.find((field) => field.name === of);
+      if (typeof list?.type !== "object" || list.type.type !== "list")
+        problems.push({
+          message: `${name} goes through "${of}", which isn't a list that it gets.`,
+        });
+      for (const answer of new Set([...until, none, someUnsure]))
+        if (!emits.includes(answer))
+          problems.push({ message: `${name} doesn't have "${answer}" among its answers.` });
+    }
+  }
 
   for (const { id, name, parent, fields } of states) {
     checkFields(fields, name, id);

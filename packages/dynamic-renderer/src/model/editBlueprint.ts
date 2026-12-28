@@ -1,3 +1,4 @@
+import type { BrowserStep } from "@t45/contracts/models/BrowserStep";
 import { generateId } from "@t45/contracts/models/primitives";
 import type { Step } from "@t45/execution-engine/core";
 
@@ -225,6 +226,51 @@ export function setPassed(
   });
 }
 
+type Renames = {
+  readonly answer?: (name: string) => string;
+  /** A field of what the program gets. */
+  readonly input?: (name: string) => string;
+  /** A field of what the answer brings. */
+  readonly brought?: (name: string, answer: string) => string;
+};
+const keep = (name: string) => name;
+
+/** A program whose answers or data are called something else, also in how it does its work. */
+function renameInProgram(
+  program: BlueprintProgram,
+  { answer = keep, input = keep, brought = keep }: Renames,
+): BlueprintProgram {
+  const { implementation: work } = program;
+  const renamed = {
+    ...program,
+    input: program.input.map((field) => ({ ...field, name: input(field.name) })),
+    emits: [...new Set(program.emits.map(answer))],
+  };
+  if (work?.type === "statechart" && work.each) {
+    const { of, none, someUnsure } = work.each;
+    // Its other names are of the statechart that does the work.
+    const each = { of: input(of), none: answer(none), someUnsure: answer(someUnsure) };
+    return { ...renamed, implementation: { ...work, each: { ...work.each, ...each } } };
+  }
+  if (work?.type !== "browser") return renamed;
+  const step = JSON.parse(
+    JSON.stringify(work.step).replace(
+      /\{\{(\w+)(?=[.}])/gu,
+      (_match, name: string) => `{{${input(name)}`,
+    ),
+  ) as BrowserStep;
+  const pages = step.pages.map((page) => ({
+    ...page,
+    answer: answer(page.answer),
+    ...(page.reads && {
+      reads: Object.fromEntries(
+        Object.entries(page.reads).map(([name, reading]) => [brought(name, page.answer), reading]),
+      ),
+    }),
+  }));
+  return { ...renamed, implementation: { ...work, step: { ...step, pages } } };
+}
+
 /** Gives data that is passed around a new name wherever it is, before and after `start`. */
 function renameData(
   blueprint: Blueprint,
@@ -264,6 +310,7 @@ function renameData(
       for (const id of source.states) states.add(id);
     }
   }
+  const renameOne = (name: string) => (name === before ? after : name);
   const rename = <Named extends { readonly name: string }>(fields: readonly Named[]) =>
     fields.map((field) => (field.name === before ? { ...field, name: after } : field));
   const running = new Set(
@@ -286,7 +333,10 @@ function renameData(
         : message,
     ),
     programs: blueprint.programs.map((program) =>
-      running.has(program.name) ? { ...program, input: rename(program.input) } : program,
+      renameInProgram(program, {
+        ...(running.has(program.name) && { input: renameOne }),
+        brought: (name, answer) => (messages.has(answer) ? renameOne(name) : name),
+      }),
     ),
     transitions: blueprint.transitions.map((transition) => ({
       ...transition,
@@ -638,9 +688,8 @@ export function updateMessage(
           message.name === name ? { ...message, ...patch } : message,
         ),
     programs: followed.programs.map((program) => ({
-      ...program,
+      ...renameInProgram(program, { answer: rename }),
       accepts: [...new Set(program.accepts.map(rename))],
-      emits: [...new Set(program.emits.map(rename))],
     })),
     transitions: followed.transitions.map((transition) =>
       transition.on.type === "message" && transition.on.message === name
@@ -665,14 +714,10 @@ export function setMessageOf(blueprint: Blueprint, id: string, name: string): Bl
   const transitions = blueprint.transitions.map((other) =>
     other === transition ? { ...transition, on: { ...on, message: name } } : other,
   );
+  const rename = (answer: string) => (answer === old.name ? name : answer);
   const speaker = getProgramsOf(blueprint, from).find(({ emits }) => emits.includes(old.name));
   const programs = blueprint.programs.map((program) =>
-    program === speaker
-      ? {
-          ...program,
-          emits: [...new Set(program.emits.map((one) => (one === old.name ? name : one)))],
-        }
-      : program,
+    program === speaker ? renameInProgram(program, { answer: rename }) : program,
   );
   const isUsed =
     transitions.some(({ on }) => on.type === "message" && on.message === old.name) ||

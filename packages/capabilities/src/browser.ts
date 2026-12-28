@@ -1,7 +1,15 @@
 import { CAPABILITIES_DIR, Capability } from "@t45/contracts/models/Capability";
 
-/** Browserless's Amsterdam fleet, the closest to Germany. */
-const BROWSER_HOST = "production-ams.browserless.io";
+/**
+ * Browserless's Amsterdam fleet, the closest to Germany: with a German residential IP, and it solves
+ * CAPTCHAs and Cloudflare's checks by itself.
+ */
+export const BROWSERLESS = {
+  host: "production-ams.browserless.io",
+  endpoint:
+    "wss://production-ams.browserless.io/stealth?proxy=residential&proxyCountry=de&proxyLocaleMatch=1&solveCaptchas=true",
+  secret: "BROWSERLESS_TOKEN",
+} as const;
 
 /**
  * The VM's own Chromium, and for sites that turn it away a Browserless Cloud browser with a German
@@ -13,11 +21,11 @@ export const webBrowser = Capability.make({
   name: "Web browser",
   description:
     "Visits websites in the agent's own browser, or in a cloud browser with a German residential IP when a site blocks it.",
-  hosts: [BROWSER_HOST],
-  secrets: ["BROWSERLESS_TOKEN"],
+  hosts: [BROWSERLESS.host],
+  secrets: [BROWSERLESS.secret],
   environment: {
-    PLAYWRIGHT_MCP_CDP_ENDPOINT: `wss://${BROWSER_HOST}/stealth?proxy=residential&proxyCountry=de&proxyLocaleMatch=1&solveCaptchas=true`,
-    PLAYWRIGHT_MCP_CDP_HEADERS: "Authorization: Bearer {{BROWSERLESS_TOKEN}}",
+    PLAYWRIGHT_MCP_CDP_ENDPOINT: BROWSERLESS.endpoint,
+    PLAYWRIGHT_MCP_CDP_HEADERS: `Authorization: Bearer {{${BROWSERLESS.secret}}}`,
   },
   note: `# Web browser
 

@@ -4,13 +4,15 @@ import type * as Schema from "effect/Schema";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
+import { getContract } from "../model/programs.ts";
 import { type BlueprintMessage, findState, getFields, getProgramsOf } from "../model/blueprint.ts";
 import { type ActiveState, type ChartProgress, listAwaited, type Move } from "../model/readRun.ts";
+import { BrowserSteps } from "./BrowserSteps.tsx";
 import { EntryForm } from "./EntryForm.tsx";
 import { diamonds } from "./graph.ts";
 import { getProgramLook } from "./programLooks.ts";
 import { ReadingView, type Standing } from "./ReadingView.tsx";
-import { listNow, type Now, readPayload, tellMove, tellNow } from "./runWords.ts";
+import { listNow, nameEntry, type Now, readPayload, tellMove, tellNow } from "./runWords.ts";
 import { Sheet, useShowStep } from "./Sheet.tsx";
 import { Values } from "./Values.tsx";
 import { toTitle } from "./words.ts";
@@ -200,7 +202,7 @@ function WhatIsHappening({
   return (
     <section aria-label="What is happening" className="grid gap-4">
       {listNow(progress, charts).map((now) => {
-        const { actor, drawing } = now.progress;
+        const { actor, drawing, place } = now.progress;
         return (
           <div key={`${actor.id} ${now.step.state}`} className="grid gap-2">
             {now.progress === progress ? null : (
@@ -211,6 +213,7 @@ function WhatIsHappening({
                 onClick={() => actions.onShowChart(actor.id)}
               >
                 {drawing.title}
+                {place ? `, ${place.nth} of ${place.most}` : ""}
                 <ChevronRight aria-hidden size={15} />
               </button>
             )}
@@ -480,6 +483,41 @@ function Step({
       ) : null}
       {update && work?.type !== "user" ? (
         <StepData progress={progress} state={state} data={now?.data ?? update.data} />
+      ) : null}
+      {entry?.tries && entry.tries.length > 0 ? (
+        <Part title="One after the other">
+          <ol className="grid">
+            {entry.tries.map(({ actor, entry, answer }, index) => (
+              <li key={actor.id}>
+                <button
+                  type="button"
+                  className="grid w-full grid-cols-[1.5rem_1fr] rounded py-1 text-left hover:bg-[#eef2f6]"
+                  onClick={() => actions.onShowChart(actor.id)}
+                >
+                  <span style={grey}>{index + 1}.</span>
+                  <span className="min-w-0">
+                    <span className="block truncate">{nameEntry(entry)}</span>
+                    <span style={answer === null ? wrong : grey}>
+                      {answer === undefined
+                        ? "At work"
+                        : answer === null
+                          ? "Went wrong"
+                          : toTitle(answer)}
+                    </span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </Part>
+      ) : null}
+      {program?.implementation?.type === "browser" ? (
+        <Part title="In the browser">
+          <BrowserSteps
+            step={program.implementation.step}
+            contract={getContract(blueprint, program)}
+          />
+        </Part>
       ) : null}
       {work?.type === "agent" && entry?.started ? (
         <Part title="What the agent did">{renderAgent(entry.started)}</Part>

@@ -71,6 +71,8 @@ const STATECHART_OPERATIONS = new Set([
   "agents.list",
   "agents.get",
   "automations.list",
+  "chartRuns.tryBrowserStep",
+  "chartRuns.listLogins",
 ]);
 
 /** What an execution token reaches; each operation checks what the agent may do with it. */
@@ -83,6 +85,7 @@ const isAgentOperation = (tag: string) =>
   tag === "automations.runForAgent" ||
   tag === "automations.waitForRun" ||
   tag === "automations.waitForReference" ||
+  tag === "chartRuns.runBrowserCommand" ||
   CollectionOperations.requests.has(tag);
 
 const denied = new AccessDenied({ message: "Only active members can use this server." });

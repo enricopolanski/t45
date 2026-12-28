@@ -2,9 +2,12 @@ import { ReactFlowProvider } from "@xyflow/react";
 import { ChevronLeft, type LucideIcon, Maximize2, X } from "lucide-react";
 import type { ReactNode } from "react";
 
+import type { Each } from "@t45/contracts/models/Blueprint";
+
 import type { Blueprint, BlueprintProgram, ProgramImplementation } from "../model/blueprint.ts";
 import { getFields } from "../model/blueprint.ts";
 import type { Contract } from "../model/programs.ts";
+import { tellEach } from "./browserWords.ts";
 import { diamonds } from "./graph.ts";
 import { getProgramLook } from "./programLooks.ts";
 import { ReadingView } from "./ReadingView.tsx";
@@ -157,17 +160,29 @@ function HeaderButton({
 /** Another statechart that does the work, whose own programs can be looked into in turn. */
 export function ProgramDrawing({
   blueprint,
+  each,
+  contract,
   onShowProgram,
 }: {
   readonly blueprint: Blueprint;
+  /** It does its work for one entry of a list after the other. */
+  readonly each?: Each | undefined;
+  readonly contract: Contract;
   readonly onShowProgram: (step: string) => void;
 }) {
   return (
-    <ReactFlowProvider>
-      <Sheet>
-        <ReadingView blueprint={blueprint} style={diamonds} onShowProgram={onShowProgram} />
-      </Sheet>
-    </ReactFlowProvider>
+    <>
+      {each ? (
+        <p className="border-b px-4 py-2.5" style={line}>
+          {tellEach(each, contract)}
+        </p>
+      ) : null}
+      <ReactFlowProvider>
+        <Sheet>
+          <ReadingView blueprint={blueprint} style={diamonds} onShowProgram={onShowProgram} />
+        </Sheet>
+      </ReactFlowProvider>
+    </>
   );
 }
 

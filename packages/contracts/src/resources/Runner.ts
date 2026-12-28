@@ -10,6 +10,7 @@ import * as Struct from "effect/Struct";
 
 import { Agent, AGENT_SETUP_PATHS } from "../models/Agent.ts";
 import { ATTACHMENT_MAX_FILE_BYTES } from "../models/Attachment.ts";
+import { BrowserStep, RecognisedPage } from "../models/BrowserStep.ts";
 import { Capability } from "../models/Capability.ts";
 import { CheckFailed, Diagnostic, SourceFiles } from "../models/ChartAutomation.ts";
 import { FilesByPath, Translations, TrimmedNonEmptyString } from "../models/primitives.ts";
@@ -182,10 +183,32 @@ export const CheckedImplementation = Schema.Struct({
 });
 export type CheckedImplementation = typeof CheckedImplementation.Type;
 
+/** A saved login of a website, which a browser signs in with or goes on with. */
+export const BrowserLogin = Schema.Struct({
+  name: Schema.String,
+  /** An address on the website, the only one where the browser enters the password. */
+  website: Schema.String,
+  username: Schema.String,
+  password: Schema.Redacted(Schema.String),
+  /** What the browser that last used it kept, such as its cookies. */
+  session: Schema.NullOr(Schema.Redacted(Schema.String)),
+});
+export type BrowserLogin = typeof BrowserLogin.Type;
+
+/** A step in the browser of whoever has the id: a run, or a chat in which statecharts are drawn. */
+const BrowserWork = Schema.Struct({
+  browserId: Schema.String,
+  step: BrowserStep,
+  /** The login that the step names, if there is one by that name. */
+  login: Schema.NullOr(BrowserLogin),
+});
+export type BrowserWork = typeof BrowserWork.Type;
+
 /** What only the runner's half of a capability sees: never in a program, a state or the history. */
 export const CapabilitySettings = Schema.Union([
   Schema.TaggedStruct("Scripts", { request: ScriptRequest }),
   Schema.TaggedStruct("OpenCode", { request: ExecutionRequest, canChangeKey: Schema.Boolean }),
+  Schema.TaggedStruct("Browser", { work: BrowserWork }),
 ]);
 export type CapabilitySettings = typeof CapabilitySettings.Type;
 
@@ -287,4 +310,23 @@ export const RunnerRpcs = RpcGroup.make(
   }),
   /** Returns once the place is gone. */
   Rpc.make("stopProgram", { payload: { runId: Schema.String } }),
+  /** A command of Playwright CLI from an agent; answers as that does. */
+  Rpc.make("runBrowserCommand", {
+    payload: { browserId: Schema.String, command: Schema.String },
+    success: Schema.String,
+    error: ExecutionFailed,
+  }),
+  /** Does a step as a run would. */
+  Rpc.make("tryBrowserStep", {
+    payload: { ...BrowserWork.fields, data: Schema.Json },
+    success: RecognisedPage,
+    error: ExecutionFailed,
+  }),
+  /** Answers with what the browser kept of each login, for the next browser that uses it. */
+  Rpc.make("closeBrowser", {
+    payload: { browserId: Schema.String },
+    success: Schema.Array(
+      Schema.Struct({ login: Schema.String, session: Schema.Redacted(Schema.String) }),
+    ),
+  }),
 );

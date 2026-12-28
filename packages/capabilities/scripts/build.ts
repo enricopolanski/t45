@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Build-time packaging reads and writes generated assets.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 import { CAPABILITIES_DIR, Capability } from "@t45/contracts/models/Capability";
 import { Name as SkillName } from "@t45/contracts/models/Skill";
 import { BuiltIns } from "@t45/contracts/resources/BuiltIns";
@@ -15,6 +16,7 @@ import { statechartDrawing } from "../src/statechart-drawing.ts";
 import { projectOperations } from "../src/projects.ts";
 import { agents } from "../src/agents.ts";
 import { webBrowser } from "../src/browser.ts";
+import { makePlaywrightCli } from "../src/playwright-cli.ts";
 import { progressReporting, runReporting } from "../src/reporting.ts";
 import { collections } from "../src/collections.ts";
 import { benchmarking } from "../src/benchmarking.ts";
@@ -24,6 +26,13 @@ import {
   documentReading,
   extractionSaving,
 } from "../src/document-extraction.ts";
+
+const require = NodeModule.createRequire(import.meta.url);
+/** Playwright ships it with its commands, but doesn't export it. */
+const playwrightSkill = NodePath.join(
+  NodePath.dirname(require.resolve("playwright-core/package.json")),
+  "lib/tools/skills/playwright-cli/SKILL.md",
+);
 
 const programs = [
   { name: "report-tools", definition: progressReporting },
@@ -54,6 +63,10 @@ const programs = [
   { name: "benchmark-tools", definition: benchmarking },
   { name: "automation-tools", definition: automationRunning },
   { name: "browser-open", definition: webBrowser },
+  {
+    name: "playwright-cli-tools",
+    definition: makePlaywrightCli(await NodeFSP.readFile(playwrightSkill, "utf8")),
+  },
 ];
 const encodeCapabilities = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Capability)));
 const encodeBuiltIns = Schema.encodeSync(Schema.fromJsonString(BuiltIns));
@@ -92,7 +105,6 @@ const capabilities = await Promise.all(
 );
 const excelDescription =
   "Fills cells in an Excel template using a JSON map of values and formulas.";
-const require = NodeModule.createRequire(import.meta.url);
 capabilities.push(
   Capability.make({
     id: "excel-workbook",

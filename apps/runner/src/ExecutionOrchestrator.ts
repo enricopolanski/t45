@@ -358,6 +358,9 @@ const ExecutionRpcs = RunnerRpcs.omit(
   "sendToProgram",
   "answerCall",
   "stopProgram",
+  "runBrowserCommand",
+  "tryBrowserStep",
+  "closeBrowser",
 );
 
 export class SandboxError extends Schema.TaggedError<SandboxError>()("SandboxError", {

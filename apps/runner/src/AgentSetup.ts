@@ -116,6 +116,8 @@ Recording what you read into what your task asks for is your task. Any other cha
 export const networkNote = (agent: AgentSetup) => {
   if (agent.permissions.network === "open")
     return `# Internet access\n\nThis computer reaches the internet. Fetch simple pages with webfetch. Don't install a browser: when a page needs one and your capabilities give you none, say so.\n\n${WEB_CONTENT_NOTE}`;
+  // Its browser is elsewhere, and its note says how to use it.
+  if (Object.hasOwn(agent.mcpServers, "playwright")) return WEB_CONTENT_NOTE;
   // A benchmark's replay browser reaches no host, yet browses as the live one does.
   if (agent.hosts.length === 0 && agent.environment[BROWSER_REPLAY_ENV] === undefined)
     return NO_INTERNET_NOTE;

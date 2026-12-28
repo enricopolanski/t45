@@ -1,4 +1,5 @@
 /** Reads what the actors of a run did as what happened in its drawing. */
+import type { Each } from "@t45/contracts/models/Blueprint";
 import {
   type ChartRunStatus,
   getTryAgainTag,
@@ -35,6 +36,15 @@ export type ActiveState = {
   readonly failure?: { readonly program: string; readonly error: string };
 };
 
+/** One entry of a list that a statechart does its work for. */
+export type Try = {
+  readonly entry: Schema.Json;
+  /** Who does the work for it. */
+  readonly actor: RunActor;
+  /** How that ended: one of its answers, or null when it went wrong. Undefined as long as it's at work. */
+  readonly answer: string | null | undefined;
+};
+
 /** Something that happened, and the arrow it took the run along. */
 export type Move = {
   readonly seq: number;
@@ -53,6 +63,8 @@ export type Move = {
   readonly data: JsonObject;
   /** The actor that does the work it started there, if a statechart, an agent or a person does. */
   readonly started: RunActor | null;
+  /** The entries that it went through there one by one, if it does. `started` works for the last. */
+  readonly tries?: readonly Try[];
 };
 
 /** What happened in one drawing: the run's own, or one that a step starts. */
@@ -63,6 +75,8 @@ export type ChartProgress = {
   readonly moves: readonly Move[];
   /** How often it came to each step that it has been on. */
   readonly visits: ReadonlyMap<string, number>;
+  /** It works for the `nth` of so many entries of a list. */
+  readonly place?: { readonly nth: number; readonly most: number };
 };
 
 const isObject = (value: unknown): value is JsonObject =>
@@ -133,6 +147,28 @@ const readError = (tag: string, payload: Schema.Json) => {
   return tag.endsWith(".Ended") ? "it ended without an answer." : "it was stopped.";
 };
 
+const getEach = ({ programs }: Blueprint, program: string | undefined) => {
+  const work = programs.find(({ name }) => name === program)?.implementation;
+  return work?.type === "statechart" ? work.each : undefined;
+};
+const getStarter = ({ id }: RunActor) => id.slice(0, Math.max(0, id.lastIndexOf("/")));
+
+/** What `actor` went through, an entry after the other. */
+function listTries(actor: RunActor, { as }: Each, actors: readonly RunActor[]): readonly Try[] {
+  const accepted = actor.log.filter(({ refusal }) => refusal === null);
+  return actors
+    .filter((one) => getStarter(one) === actor.id)
+    .map((one) => {
+      const start = accepted.find(({ seq }) => one.id.startsWith(`${actor.id}/${seq}.`));
+      const end = accepted.find(({ sender }) => sender === one.id);
+      return {
+        actor: one,
+        entry: isObject(start?.state) ? (start.state[as] ?? null) : null,
+        answer: end && (end.tag.includes(".") ? null : end.tag),
+      };
+    });
+}
+
 function readProgress(
   drawing: RunDrawing,
   actor: RunActor,
@@ -159,9 +195,15 @@ function readProgress(
     const { seq, at, tag, payload } = command;
     const after = readActive(blueprint, command.state);
     const move = { seq, at, tag, payload };
-    const findStarted = (program: string | undefined) =>
-      actors.find((one) => one.program === program && one.id.startsWith(`${actor.id}/${seq}.`)) ??
-      null;
+    const findStarted = (program: string | undefined): Pick<Move, "started" | "tries"> => {
+      const started =
+        actors.find((one) => one.program === program && one.id.startsWith(`${actor.id}/${seq}.`)) ??
+        null;
+      const each = started && getEach(blueprint, program);
+      if (!each) return { started };
+      const tries = listTries(started, each, actors);
+      return { started: tries.at(-1)?.actor ?? null, tries };
+    };
     const again = blueprint.programs.find(({ name }) => getTryAgainTag(name) === tag)?.name;
     if (again !== undefined) {
       for (const [state, data] of after) {
@@ -174,7 +216,7 @@ function readProgress(
           branches: [],
           isUpdate: false,
           data,
-          started: findStarted(again),
+          ...findStarted(again),
         });
         failures.delete(state);
         entered.set(state, at);
@@ -195,7 +237,7 @@ function readProgress(
         branches: possible,
         isUpdate,
         data: after.get(to)!,
-        started: findStarted(first.starts),
+        ...findStarted(first.starts),
       });
       if (on.type === "stop" && isUpdate && !isDone(blueprint, on.program, tag))
         failures.set(to, { program: on.program, error: readError(tag, payload) });
@@ -212,11 +254,14 @@ function readProgress(
   const active = [...readActive(blueprint, actor.state)].map(([state, data]): ActiveState => {
     const run = actor.runs.find(({ program }) => runsProgram(state, program));
     const failure = failures.get(state);
+    const entries = getEach(blueprint, run?.program)
+      ? actors.filter((one) => getStarter(one) === run?.id)
+      : [];
     return {
       state,
       data,
       enteredAt: entered.get(state) ?? actor.startedAt,
-      ...(run && { working: { program: run.program, run: run.id } }),
+      ...(run && { working: { program: run.program, run: entries.at(-1)?.id ?? run.id } }),
       ...(failure && !run && { failure }),
     };
   });
@@ -233,13 +278,32 @@ const isDone = ({ programs }: Blueprint, program: string, tag: string) =>
  */
 export function readRun(drawing: RunDrawing, actors: readonly RunActor[]) {
   const charts = new Map<string, ChartProgress>();
+  /** The actors that go through a list, which have no drawing: those that work for an entry do. */
+  const lists = new Map<string, { readonly drawing: RunDrawing; readonly count: number }>();
   for (const actor of actors) {
-    const parent = charts.get(actor.id.slice(0, Math.max(0, actor.id.lastIndexOf("/"))));
-    const program = actor.program === null ? undefined : parent?.drawing.programs[actor.program];
-    const own = actor.program === null ? drawing : getDrawing(program);
-    if (own) charts.set(actor.id, readProgress(own, actor, actors));
+    const starter = getStarter(actor);
+    const parent = charts.get(starter);
+    const list = lists.get(starter);
+    if (list) {
+      const nth = actors.filter((one) => getStarter(one) === starter).indexOf(actor) + 1;
+      const place = { nth, most: list.count };
+      charts.set(actor.id, { ...readProgress(list.drawing, actor, actors), place });
+      continue;
+    }
+    const name = actor.program ?? undefined;
+    const own = name === undefined ? drawing : getDrawing(parent?.drawing.programs[name]);
+    if (!own) continue;
+    const each = parent && getEach(parent.drawing.blueprint, name);
+    if (each) lists.set(actor.id, { drawing: own, count: countEntries(actor, each) });
+    else charts.set(actor.id, readProgress(own, actor, actors));
   }
   return charts;
+}
+/** How many entries it goes through at most, by what it was started with. */
+function countEntries({ log }: RunActor, { of, atMost }: Each) {
+  const input = log[0]?.payload;
+  const entries = isObject(input) ? input[of] : undefined;
+  return Math.min(atMost, Array.isArray(entries) ? entries.length : 0);
 }
 const getDrawing = (program: RunProgram | undefined) =>
   program?.type === "statechart" ? program.drawing : undefined;
@@ -291,7 +355,7 @@ export function getRunStatus(charts: ReadonlyMap<string, ChartProgress>): ChartR
     types.some(
       (type) => type === (step.working && progress.drawing.programs[step.working.program]?.type),
     );
-  if (steps.some((one) => isAt(one, "code", "agent"))) return "running";
+  if (steps.some((one) => isAt(one, "code", "agent", "browser"))) return "running";
   // Where only time has to pass, nobody is asked for anything.
   return steps.some(
     (one) => isAt(one, "user") || listAwaited(one.progress, one.step.state).length > 0,

@@ -1,3 +1,4 @@
+import type { Each } from "@t45/contracts/models/Blueprint";
 import { generateId } from "@t45/contracts/models/primitives";
 
 import { toLabel, toMessageName, toName, toWords } from "../reading/words.ts";
@@ -55,6 +56,42 @@ export function readContract(blueprint: Blueprint): Contract {
         payload: [...needs, ...findLacking(needs, fields)],
       })),
   };
+}
+
+/** What a program gets and answers with that has the statechart work for one entry after the other. */
+export function applyEach({ input, answers }: Contract, each: Each | undefined): Contract {
+  if (each === undefined) return { input, answers };
+  const { of, as, until, none, someUnsure } = each;
+  return {
+    input: input.map((field) =>
+      field.name === as ? { name: of, type: { type: "list", of: field.type } } : field,
+    ),
+    answers: [
+      ...answers.filter(({ name }) => until.includes(name)),
+      ...[...new Set([none, someUnsure])].map((name) => ({ name, payload: [] })),
+    ],
+  };
+}
+
+/** Where what does the work of a program differs from what the chart that starts it counts on. */
+export function findStatechartGaps(
+  blueprint: Blueprint,
+  program: BlueprintProgram,
+  inner: Blueprint,
+): readonly string[] {
+  const actual = readContract(inner);
+  const { implementation } = program;
+  const each = implementation?.type === "statechart" ? implementation.each : undefined;
+  return [
+    ...(each && !actual.input.some(({ name }) => name === each.as)
+      ? [`It doesn't take an entry as "${toWords(each.as)}".`]
+      : []),
+    ...(each?.unsure ?? []).flatMap((name) =>
+      findAnswer(actual, name) ? [] : [`It never ends with "${toWords(name)}".`],
+    ),
+    ...findContractGaps(getContract(blueprint, program), applyEach(actual, each)),
+    ...findRestarts(inner),
+  ];
 }
 
 /** What sets a statechart off: the message that leads out of the step it starts in. */

@@ -12,6 +12,8 @@ import {
   listAwaited,
   type Move,
 } from "../model/readRun.ts";
+import type * as Schema from "effect/Schema";
+
 import { toDuration, toTitle, toWords } from "./words.ts";
 
 /** Where something goes on now, in the drawing it belongs to. */
@@ -49,11 +51,20 @@ export function tellNow({ progress, step: { state, working } }: Now) {
       ? program.name
       : program?.type === "statechart"
         ? program.drawing.title
-        : "T45";
+        : program?.type === "browser"
+          ? "The browser"
+          : "T45";
   const { name } = findState(blueprint, state);
   const doing = toWords(name);
   // Most steps are called by what is done there: "reading documents".
   return /^\w+ing\b/.test(doing) ? `${who} is ${doing}` : `${who} is at work: ${toTitle(name)}`;
+}
+
+/** An entry of a list by what tells it from the others: its own text, or the first that it has. */
+export function nameEntry(entry: Schema.Json): string {
+  if (typeof entry !== "object" || entry === null) return String(entry);
+  const text = Object.values(entry).find((value) => typeof value === "string" && value !== "");
+  return typeof text === "string" ? text : JSON.stringify(entry);
 }
 
 /** What happened, in words, and the data that came with it. */

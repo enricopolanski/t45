@@ -4,6 +4,7 @@ import { Agents } from "@t45/contracts/resources/Agents";
 import { Automations } from "@t45/contracts/resources/Automations";
 import { Benchmarks } from "@t45/contracts/resources/Benchmarks";
 import { ChartAutomations } from "@t45/contracts/resources/ChartAutomations";
+import { ChartRuns } from "@t45/contracts/resources/ChartRuns";
 import { DataTypes } from "@t45/contracts/resources/DataTypes";
 import { ReportProgress, ReturnRunResult, WriteRunReport } from "@t45/contracts/resources/Chats";
 import { CollectionOperations } from "@t45/contracts/resources/Collections";
@@ -72,6 +73,14 @@ const operations = Workflows.omit("workflows.watchStep")
       "chartAutomations.create",
       "chartAutomations.check",
       "chartAutomations.listUses",
+    ),
+    ChartRuns.omit(
+      "chartRuns.start",
+      "chartRuns.list",
+      "chartRuns.getDrawing",
+      "chartRuns.watch",
+      "chartRuns.send",
+      "chartRuns.stop",
     ),
     DataTypes.omit("dataTypes.remove"),
   )

@@ -5,7 +5,15 @@ import * as Struct from "effect/Struct";
 
 import { Attachment } from "../models/Attachment.ts";
 import { ChartAutomationId } from "../models/ChartAutomation.ts";
-import { ChartRun, ChartRunId, Refused, RunActor, RunDrawing } from "../models/ChartRun.ts";
+import { BrowserStep, RecognisedPage } from "../models/BrowserStep.ts";
+import {
+  BrowserFailed,
+  ChartRun,
+  ChartRunId,
+  Refused,
+  RunActor,
+  RunDrawing,
+} from "../models/ChartRun.ts";
 import { Refused as StepRefused } from "../models/Workflow.ts";
 import { NotFound } from "./errors.ts";
 
@@ -64,4 +72,21 @@ export const ChartRuns = RpcGroup.make(
     payload: { runId: ChartRunId },
     error: Schema.Union([StepRefused, NotFound]),
   }),
+  /**
+   * For an agent that works in a browser: runs a command of Playwright CLI there, and answers with
+   * what that prints and the page.
+   */
+  Rpc.make("runBrowserCommand", {
+    payload: { command: Schema.String },
+    success: Schema.String,
+    error: Schema.Union([BrowserFailed, NotFound]),
+  }),
+  /** For an agent that draws a statechart: does a step in its own browser, as a run would. */
+  Rpc.make("tryBrowserStep", {
+    payload: { step: BrowserStep, data: Schema.Json },
+    success: RecognisedPage,
+    error: Schema.Union([BrowserFailed, NotFound]),
+  }),
+  /** For admins: the names of the saved logins of websites. */
+  Rpc.make("listLogins", { success: Schema.Array(Schema.String), error: NotFound }),
 ).prefix("chartRuns.");

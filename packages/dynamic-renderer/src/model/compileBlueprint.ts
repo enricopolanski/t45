@@ -24,7 +24,7 @@ import {
   stops,
   toAnswers,
 } from "./blueprint.ts";
-import { findStartMessage, getAnswerName } from "./programs.ts";
+import { type Contract, findStartMessage, getAnswerName } from "./programs.ts";
 
 const makeClass = (name: string, fields: readonly Field[], options: object) =>
   Core.State()(name, makeFields(fields), options as never) as Core.State;
@@ -35,6 +35,14 @@ function makeMessage(name: string, payload: Payload) {
     ? Core.Message.make(name)
     : Core.Message.make(name, { payload: makeFields(payload) });
 }
+
+/** What a program gets and answers with, as the engine takes it. */
+export const compileContract = ({ input, answers }: Contract) => ({
+  ...(input.length > 0 && { input: Schema.Struct(makeFields(input)) }),
+  outgoing: Core.MessageGroup.make(
+    ...answers.map(({ name, payload }) => makeMessage(name, payload)),
+  ),
+});
 
 function makeClasses(blueprint: Blueprint) {
   const classes = new Map<string, Core.State>();

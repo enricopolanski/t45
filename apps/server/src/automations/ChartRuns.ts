@@ -3,12 +3,15 @@
  * started. The engine moves it on; here is who does the work of its steps, who may see it, and what
  * T45 keeps beside it: how it stands, the files that its data names, and the end that others wait for.
  */
+import { Browser } from "@t45/charts/capabilities/Browser";
 import { hashContent } from "@t45/charts/definition";
 import { ASK } from "@t45/charts/user-program";
 import type { CurrentActor } from "@t45/contracts/auth/Authorization";
 import { canUse } from "@t45/contracts/models/Agent";
 import { ChartAutomationId } from "@t45/contracts/models/ChartAutomation";
+import type { BrowserStep, RecognisedPage } from "@t45/contracts/models/BrowserStep";
 import {
+  BrowserFailed,
   ChartRun,
   ChartRunId,
   isRunOver,
@@ -17,17 +20,17 @@ import {
   type RunDrawing,
   getTryAgainTag,
 } from "@t45/contracts/models/ChartRun";
+import { PLAYWRIGHT_CLI_CAPABILITY_ID } from "@t45/contracts/resources/AgentTools";
 import type { ChartRunView } from "@t45/contracts/resources/ChartRuns";
 import { NotFound } from "@t45/contracts/resources/errors";
+import type { CapabilitySettings, ExecutionFailed } from "@t45/contracts/resources/Runner";
 import { type Blueprint, getFields, getProgramsOf } from "@t45/dynamic-renderer/model/blueprint";
 import { findFiles } from "@t45/dynamic-renderer/model/files";
 import { findGaps, findProblems } from "@t45/dynamic-renderer/model/findProblems";
 import {
-  findContractGaps,
-  findRestarts,
   findStartMessage,
+  findStatechartGaps,
   getContract,
-  readContract,
 } from "@t45/dynamic-renderer/model/programs";
 import { getRunStatus, readRun } from "@t45/dynamic-renderer/model/readRun";
 import { needsCode } from "@t45/dynamic-renderer/model/writeSource";
@@ -45,15 +48,18 @@ import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import type { RpcClientError } from "effect/rpc/RpcClientError";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { makeActiveActor } from "../auth/Authentication.ts";
 import type { AgentWork } from "../chats/AgentPrograms.ts";
 import { ChatService } from "../chats/ChatService.ts";
+import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
 import { ActorRepository } from "../engine/ActorRepository.ts";
 import { DefinitionRepository, definitionVersionOf } from "../engine/DefinitionRepository.ts";
 import { Engine, type HostedDrawings } from "../engine/Engine.ts";
+import { RunnerService } from "../runner/RunnerService.ts";
 import { makeAccess } from "../workflows/ProjectAssistant.ts";
 import { TicketRepository } from "../workflows/TicketRepository.ts";
 import { ChartAutomationRepository } from "./ChartAutomationRepository.ts";
@@ -66,6 +72,7 @@ import {
 import { ChartRunRepository } from "./ChartRunRepository.ts";
 import { makeCollectionCalls } from "./CollectionCalls.ts";
 import { makeRemoteReducers } from "./RemoteReducers.ts";
+import { findLogin, listLoginNames, saveSession } from "./WebsiteLogins.ts";
 
 export type StepOfRun = NonNullable<ChartRun["step"]>;
 /** A person is asked, work went wrong, or the run ended without a person stopping it. */
@@ -86,6 +93,8 @@ type Followed = {
   readonly definition: ChartDefinition;
   readonly drawing: RunDrawing;
   readonly chart: Statechart;
+  /** The run has a browser, to close when it's over. */
+  readonly usesBrowser: boolean;
 };
 /** What an actor of a run does. `program` is null for the run's own actor. */
 type Place = {
@@ -108,6 +117,8 @@ const make = Effect.gen(function* () {
   const attachments = yield* AttachmentRepository;
   const repository = yield* ChartRunRepository;
   const tickets = yield* TicketRepository;
+  const runner = yield* RunnerService;
+  const collectionRecords = yield* CollectionRecordRepository;
   const { agentPrograms } = yield* ChatService;
   const { seesStep } = yield* makeAccess;
   const activeActor = yield* makeActiveActor;
@@ -121,7 +132,12 @@ const make = Effect.gen(function* () {
     const known = followed.get(version);
     if (known) return known;
     const chart = compileDefinition(definition, callReducerOf);
-    const made = { definition, drawing: getRunDrawing(definition), chart };
+    const made = {
+      definition,
+      drawing: getRunDrawing(definition),
+      chart,
+      usesBrowser: usesBrowser(definition),
+    };
     followed.set(version, made);
     return made;
   };
@@ -166,6 +182,7 @@ const make = Effect.gen(function* () {
       > {
         const { name, implementation: does } = program;
         if (does?.type === "user") return [name, { type: "user" }];
+        if (does?.type === "browser") return [name, does];
         if (does?.type === "agent") {
           const setup = yield* agentPrograms.setupOf(does.id);
           if (setup?.agent.status !== "active" || !canUse(setup.agent, userId))
@@ -174,12 +191,10 @@ const make = Effect.gen(function* () {
         }
         if (does?.type !== "statechart") return [name, { type: "code" }];
         const definition = yield* define(ChartAutomationId.make(does.id), userId, [...parents, id]);
-        const [gap] = [
-          ...findContractGaps(getContract(blueprint, program), readContract(definition.blueprint)),
-          ...findRestarts(definition.blueprint),
-        ];
+        const [gap] = findStatechartGaps(blueprint, program, definition.blueprint);
         if (gap !== undefined) return yield* unfinished(`${title}, ${toWords(name)}: ${gap}`);
-        return [name, { type: "statechart", definition }];
+        const { type, each } = does;
+        return [name, { type, definition, ...(each && { each }) }];
       }),
     );
     return {
@@ -205,6 +220,13 @@ const make = Effect.gen(function* () {
       path = `${path}/${part}`;
       const actor = yield* actors.get(path);
       const { chart, program } = place;
+      if (actor && program?.type === "statechart" && program.each) {
+        // It goes through the entries, and the one below it does the work for one of them.
+        const { type, definition } = program;
+        const entry = programOf(chart, actor.chart) as Statechart;
+        place = { ...place, chart: entry, program: { type, definition } };
+        continue;
+      }
       const inside = program?.type === "statechart" ? program.definition : place.definition;
       const does = actor && inside.programs[actor.chart];
       if (!does) return null;
@@ -252,16 +274,29 @@ const make = Effect.gen(function* () {
   const tell = (run: ChartRun, news: RunNews) =>
     Effect.forEach(newsHandlers, (handle) => handle(run, news), { discard: true });
 
+  /** Closes the run's browser, and keeps what it had of the logins for the next one. */
+  const closeBrowser = Effect.fnUntraced(
+    function* (id: ChartRunId) {
+      for (const { login, session } of yield* runner.closeBrowser({ browserId: id }))
+        yield* saveSession(collectionRecords, login, session);
+    },
+    Effect.catchCause((cause) => Effect.logWarning("Closing a run's browser failed.", cause)),
+  );
+  const loginOf = ({ login }: BrowserStep) =>
+    login === undefined ? Effect.succeed(null) : findLogin(collectionRecords, login.name);
+
   /** Keeps how the run stands after a change. */
   const updateStatus = Effect.fnUntraced(function* (id: ChartRunId) {
     yield* publishLater(id);
     const run = yield* repository.get(id);
     if (run === null || isRunOver(run)) return;
-    const { drawing } = yield* followedBy(id);
+    const { drawing, usesBrowser } = yield* followedBy(id);
     const status = getRunStatus(readRun(drawing, yield* readActors(id)));
     const endedAt = isRunOver({ status }) ? yield* DateTime.now : null;
     yield* repository.saveStatus(id, status, endedAt);
     if (status === run.status) return;
+    if (endedAt !== null && usesBrowser)
+      yield* sql.afterCommit(Effect.forkIn(closeBrowser(id), scope));
     // The step's page says how its runs stand.
     if (run.step) yield* tickets.publishChange(run.step.ticketId);
     const changed = ChartRun.make({ ...run, status, endedAt });
@@ -280,7 +315,11 @@ const make = Effect.gen(function* () {
     }),
     settingsOf: Effect.fnUntraced(function* (run) {
       const place = yield* locate(run.actor);
-      return place?.program?.type === "agent" ? yield* agentPrograms.settingsOf(run) : new Map();
+      if (place?.program?.type === "agent") return yield* agentPrograms.settingsOf(run);
+      if (place?.program?.type !== "browser") return new Map<string, CapabilitySettings>();
+      const { step } = place.program;
+      const work = { browserId: place.run.id, step, login: yield* loginOf(step) };
+      return new Map<string, CapabilitySettings>([[Browser.key, { _tag: "Browser", work }]]);
     }),
     // Only agents tell more than their program's messages.
     onUpdate: (run, update) => agentPrograms.onUpdate(run, update),
@@ -340,7 +379,7 @@ const make = Effect.gen(function* () {
         title: `${toWords(drawn.name)} – ${title}`.slice(0, 200).trim(),
         setup: program.setup,
         contract: getContract(blueprint, drawn),
-        brief: writeBrief(definition, drawn.name),
+        brief: writeBrief(definition, drawn.name, !isInBrowser(program.setup)),
       } satisfies AgentWork;
     }),
   });
@@ -435,8 +474,36 @@ const make = Effect.gen(function* () {
         }),
       ),
     onNews: (handler) => Effect.sync(() => void newsHandlers.push(handler)),
+    runBrowserCommand: (browserId, command) =>
+      runner.runBrowserCommand({ browserId, command }).pipe(tellBrowserFailure),
+    tryBrowserStep: Effect.fnUntraced(function* (browserId, step, data) {
+      const login = yield* loginOf(step);
+      return yield* runner
+        .tryBrowserStep({ browserId, step, login, data })
+        .pipe(tellBrowserFailure);
+    }),
+    listLogins: listLoginNames(collectionRecords),
   });
 });
+
+const isInBrowser = ({ capabilities }: AgentWork["setup"]) =>
+  capabilities.some(({ id }) => id === PLAYWRIGHT_CLI_CAPABILITY_ID);
+
+const usesBrowser = ({ programs }: ChartDefinition): boolean =>
+  Object.values(programs).some(
+    (program) =>
+      program.type === "browser" ||
+      (program.type === "agent" && isInBrowser(program.setup)) ||
+      (program.type === "statechart" && usesBrowser(program.definition)),
+  );
+
+const tellBrowserFailure = <A>(work: Effect.Effect<A, ExecutionFailed | RpcClientError>) =>
+  work.pipe(
+    Effect.catchTags({
+      ExecutionFailed: ({ reason }) => new BrowserFailed({ message: reason }),
+      RpcClientError: ({ message }) => new BrowserFailed({ message }),
+    }),
+  );
 
 /** The data of a message as the engine takes it: people always give it by the names of its fields. */
 const readPayload = (payload: Blueprint["messages"][number]["payload"], data: Schema.Json) =>
@@ -457,8 +524,8 @@ const checkPayload = Effect.fnUntraced(function* (
   if (!isFitting) return yield* new Refused({ reason: "wrong_input" });
 });
 
-/** What an agent is told of the step it works on and of the process around it. */
-function writeBrief({ title, blueprint }: ChartDefinition, program: string) {
+/** What an agent is told of the step it works on and, unless it only does its bit, of the process. */
+function writeBrief({ title, blueprint }: ChartDefinition, program: string, seesProcess: boolean) {
   const step = blueprint.states.find(({ id }) =>
     getProgramsOf(blueprint, id).some(({ name }) => name === program),
   );
@@ -468,7 +535,7 @@ function writeBrief({ title, blueprint }: ChartDefinition, program: string) {
   return [
     `You do the work of one step in the process "${title}": "${toWords(step?.name ?? program)}".`,
     ...(step?.description === undefined ? [] : [step.description]),
-    ...(described.length > 1
+    ...(seesProcess && described.length > 1
       ? [
           `The steps of the whole process, of which only yours is your task:\n${described.join("\n")}`,
         ]
@@ -509,6 +576,19 @@ export class ChartRuns extends Context.Service<
     readonly watch: (id: ChartRunId) => Stream.Stream<ChartRunView>;
     /** Called in the transaction that saves the change behind the news. */
     readonly onNews: (handler: NewsHandler) => Effect.Effect<void>;
+    /** Runs an agent's command in the browser of this id: a run's, or that of a chat about a drawing. */
+    readonly runBrowserCommand: (
+      browserId: string,
+      command: string,
+    ) => Effect.Effect<string, BrowserFailed>;
+    /** Does a step there as a run would. */
+    readonly tryBrowserStep: (
+      browserId: string,
+      step: BrowserStep,
+      data: Schema.Json,
+    ) => Effect.Effect<typeof RecognisedPage.Type, BrowserFailed>;
+    /** The names of the saved logins of websites. */
+    readonly listLogins: Effect.Effect<ReadonlyArray<string>>;
   }
 >()("t45/automations/ChartRuns") {}
 export const layer = Layer.effect(ChartRuns, make);

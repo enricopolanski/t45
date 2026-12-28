@@ -1,3 +1,4 @@
+import type { BrowserStep } from "@t45/contracts/models/BrowserStep";
 import { ChartAutomationId } from "@t45/contracts/models/ChartAutomation";
 import type {
   Blueprint,
@@ -8,14 +9,16 @@ import { canUse, parseModelReference } from "@t45/contracts/models/Agent";
 import { getProgramsOf } from "@t45/dynamic-renderer/model/blueprint";
 import { updateProgram } from "@t45/dynamic-renderer/model/editBlueprint";
 import {
+  applyEach,
   drawProgram,
-  findContractGaps,
-  findRestarts,
+  findStatechartGaps,
   followContract,
   getContract,
   getProgramPath,
+  type Contract,
   readContract,
 } from "@t45/dynamic-renderer/model/programs";
+import { BrowserStepForm, BrowserSteps } from "@t45/dynamic-renderer/BrowserSteps";
 import {
   ProgramAgent,
   ProgramChoices,
@@ -28,6 +31,8 @@ import { toTitle } from "@t45/dynamic-renderer/words";
 import { useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
+import { Button } from "../ui/button";
+import { websiteLogins } from "../runs/chartRunQueries";
 import { api } from "../../rpc/api";
 import {
   agentSetup,
@@ -95,7 +100,8 @@ export function ProgramPreview({
   }
 
   const contract = getContract(blueprint, program);
-  const actual = inner.data && readContract(inner.data.blueprint);
+  const each = implementation?.type === "statechart" ? implementation.each : undefined;
+  const actual = inner.data && applyEach(readContract(inner.data.blueprint), each);
   const error = inner.error ?? agent.error;
   const { name } = program;
   const isOpen = isChoosing || implementation === undefined;
@@ -114,7 +120,7 @@ export function ProgramPreview({
       }
       gaps={
         inner.data && actual && !isOpen
-          ? [...findContractGaps(contract, actual), ...findRestarts(inner.data.blueprint)]
+          ? findStatechartGaps(blueprint, program, inner.data.blueprint)
           : []
       }
       onTakeOver={
@@ -123,7 +129,10 @@ export function ProgramPreview({
           : undefined
       }
       onOpen={
-        isOpen || implementation.type === "user" || error !== null
+        isOpen ||
+        implementation.type === "user" ||
+        implementation.type === "browser" ||
+        error !== null
           ? undefined
           : () => onOpen(program)
       }
@@ -145,6 +154,8 @@ export function ProgramPreview({
           <ProgramDrawing
             key={inner.data.id}
             blueprint={inner.data.blueprint}
+            each={each}
+            contract={contract}
             onShowProgram={(step) => onLook([...look, { chart: implementation.id, step }])}
           />
         ) : (
@@ -162,12 +173,61 @@ export function ProgramPreview({
         )
       ) : implementation.type === "code" ? (
         <ProgramCode path={path!} source={source} colored={colored} />
+      ) : implementation.type === "browser" ? (
+        <BrowserPreview
+          key={name}
+          step={implementation.step}
+          contract={contract}
+          onChange={isOnPage ? (step) => choose({ type: "browser", step }) : undefined}
+        />
       ) : (
         <ProgramNote>
           T45 sends a user what this gets, and waits for one of the answers above.
         </ProgramNote>
       )}
     </ProgramPanel>
+  );
+}
+
+function BrowserPreview({
+  step,
+  contract,
+  onChange,
+}: {
+  readonly step: BrowserStep;
+  readonly contract: Contract;
+  readonly onChange: ((step: BrowserStep) => void) | undefined;
+}) {
+  const [isChanging, setIsChanging] = useState(false);
+  const logins = useApiQuery(isChanging ? websiteLogins : null);
+  return (
+    <div className="grid gap-3 px-4 py-3">
+      {isChanging && onChange ? (
+        <BrowserStepForm
+          step={step}
+          logins={logins.data ?? []}
+          onSave={(next) => {
+            onChange(next);
+            setIsChanging(false);
+          }}
+          onCancel={() => setIsChanging(false)}
+        />
+      ) : (
+        <>
+          <BrowserSteps step={step} contract={contract} />
+          {onChange ? (
+            <Button
+              className="justify-self-start"
+              size="xs"
+              variant="outline"
+              onClick={() => setIsChanging(true)}
+            >
+              Change what it does
+            </Button>
+          ) : null}
+        </>
+      )}
+    </div>
   );
 }
 

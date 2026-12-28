@@ -1,5 +1,6 @@
 import type { AutomationSummary } from "@t45/contracts/resources/Automations";
 import { ClassName, Field } from "@t45/contracts/models/Blueprint";
+import { BrowserStep } from "@t45/contracts/models/BrowserStep";
 import type { ChartAutomation } from "@t45/contracts/models/ChartAutomation";
 import type { DataType } from "@t45/contracts/models/DataType";
 import type { CollectionField } from "@t45/dynamic-renderer/model/collectionFields";
@@ -44,6 +45,14 @@ const DataTypeInput = Schema.Struct({
   }),
 });
 const decodeDataType = Schema.decodeUnknownResult(DataTypeInput, { onExcessProperty: "error" });
+
+const TryInput = Schema.Struct({
+  step: BrowserStep.annotate({ description: "As a program's implementation has it." }),
+  data: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)).annotate({
+    description: "What the program would get, by the names of its input.",
+  }),
+});
+const decodeTry = Schema.decodeUnknownResult(TryInput, { onExcessProperty: "error" });
 
 export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
   const { callOperation, readOperation, rpcTool } = makeOperations(environment);
@@ -108,6 +117,24 @@ export const statechartTools = (environment: ToolEnvironment): ToolProgram => {
           return show(saved.success as ChartAutomation);
         },
       },
+      {
+        name: "try_browser_step",
+        description:
+          "Do a browser step in your own browser as a run would, from the page that is open there. Answers with the page it recognised and what it read. A pause or a website's check can take a while.",
+        inputSchema: makeInputSchema(TryInput),
+        call: async (args) => {
+          const input = decodeTry(args);
+          if (Result.isFailure(input))
+            return refuse(`Nothing was tried. The arguments don't fit: ${input.failure.message}`);
+          const { step, data = {} } = input.success;
+          return JSON.stringify(await readOperation("chartRuns.tryBrowserStep", { step, data }));
+        },
+      },
+      rpcTool(
+        "list_logins",
+        "chartRuns.listLogins",
+        "List the names of the saved logins of websites, which browser steps can use.",
+      ),
       {
         name: "list_data_types",
         description:

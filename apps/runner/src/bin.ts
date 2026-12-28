@@ -21,6 +21,7 @@ import {
 } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 
+import { makeBrowsers } from "./browser/Browsers.ts";
 import { checkImplementation } from "./CheckImplementation.ts";
 import { makeExecutions } from "./ExecutionOrchestrator.ts";
 import { implementations } from "./programs/Capabilities.ts";
@@ -35,6 +36,7 @@ const handlers = RunnerRpcs.toLayer(
   Effect.gen(function* () {
     const scripts = yield* makeScripts;
     const executions = yield* makeExecutions;
+    const browsers = yield* makeBrowsers;
     const httpClient = yield* HttpClient.HttpClient;
     const dockerImage = yield* Config.schema(Schema.NonEmptyString, "T45_RUNNER_DOCKER_IMAGE").pipe(
       Config.option,
@@ -44,7 +46,7 @@ const handlers = RunnerRpcs.toLayer(
       checkImplementation,
       ...executions,
       ...(yield* makePrograms({
-        implementations,
+        implementations: [...implementations, browsers.implementation],
         places: [
           workerdPlace,
           ...(Option.isSome(dockerImage) ? [yield* makeDockerPlace(dockerImage.value)] : []),
@@ -61,6 +63,9 @@ const handlers = RunnerRpcs.toLayer(
           }),
         ],
       })),
+      runBrowserCommand: ({ browserId, command }) => browsers.runCommand(browserId, command),
+      tryBrowserStep: ({ data, ...work }) => browsers.runStep(work, data),
+      closeBrowser: ({ browserId }) => browsers.close(browserId),
       // Microsandbox VMs reach the server themselves, so this runner relays no requests.
       respond: () => Effect.void,
     });
