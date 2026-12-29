@@ -534,23 +534,34 @@ export const makeBrowsers = Effect.gen(function* () {
         const pages = step.pages.map((page) => fillPage(page, data));
         let browser = yield* settle(browserId, holder, step, login);
         for (let count = 1; ; count++) {
-          yield* doCommands(browser, step, data);
+          // Another browser elsewhere comes from another address, which the website may let through.
+          const hasOthers =
+            browser.kind === "browserless" && count < MAX_BROWSERS && opensWebsite(step);
           const checkMs = browser.kind === "browserless" ? CHECK_MS : 0;
-          const found: Recognised = yield* call(browser, "recognise", { pages, waitMs, checkMs });
+          const found: Recognised | null = yield* doCommands(browser, step, data).pipe(
+            Effect.andThen(call(browser, "recognise", { pages, waitMs, checkMs })),
+            // This one's own way out is broken, and stays so for every website.
+            Effect.catchIf(
+              ({ reason }) => hasOthers && reason.includes("ERR_TUNNEL_CONNECTION_FAILED"),
+              () => Effect.succeed(null),
+            ),
+          );
           const answerWith = (answer: string | undefined, orElse: string) =>
             answer === undefined ? fail(orElse) : Effect.succeed({ answer, data: null });
-          if ("page" in found) return { answer: step.pages[found.page]!.answer, data: found.data };
-          if ("address" in found)
-            return yield* answerWith(
-              step.pages.find(({ when }) => when === undefined)?.answer,
-              `None of what the step knows was there in time on ${found.address}.`,
-            );
-          // Another browser elsewhere comes from another address, which the website may let through.
-          if (browser.kind === "own" || count === MAX_BROWSERS || !opensWebsite(step))
-            return yield* answerWith(
-              step.pages.find(({ when }) => when?.isBlocked)?.answer,
-              "The website keeps the browser out.",
-            );
+          if (found !== null) {
+            if ("page" in found)
+              return { answer: step.pages[found.page]!.answer, data: found.data };
+            if ("address" in found)
+              return yield* answerWith(
+                step.pages.find(({ when }) => when === undefined)?.answer,
+                `None of what the step knows was there in time on ${found.address}.`,
+              );
+            if (!hasOthers)
+              return yield* answerWith(
+                step.pages.find(({ when }) => when?.isBlocked)?.answer,
+                "The website keeps the browser out.",
+              );
+          }
           browser = yield* change(browserId, holder, step, browser);
         }
       }),
