@@ -9,6 +9,7 @@ packages/*/dist
 .env*
 !.env.example
 !.envrc
+/passwords
 # direnv
 .direnv
 # Linked worktrees keep dev state here.

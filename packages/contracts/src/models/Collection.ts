@@ -332,6 +332,8 @@ export const WEBSITE_LOGINS = {
   websiteFieldId: "website",
   usernameFieldId: "username",
   passwordFieldId: "password",
+  customerNumberFieldId: "customer_number",
+  emailFieldId: "email_address",
   /** What the browser that last used it kept, such as its cookies, which T45 writes. */
   sessionFieldId: "session",
 } as const;

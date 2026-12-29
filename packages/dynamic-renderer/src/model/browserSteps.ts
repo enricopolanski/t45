@@ -13,6 +13,8 @@ import {
 const loginFields: readonly Field[] = [
   { name: "username", type: "string" },
   { name: "password", type: "string" },
+  { name: "customerNumber", type: "string" },
+  { name: "email", type: "string" },
 ];
 
 const findType = (type: FieldType, [name, ...rest]: readonly string[]): FieldType | undefined => {

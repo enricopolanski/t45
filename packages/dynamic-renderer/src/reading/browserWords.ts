@@ -46,7 +46,7 @@ function nameElement(target: string): string {
 /** Texts with the data that they name, called as people call it: `‹web address›` for `{{url}}`. */
 const nameData = (text: string, input: readonly Field[]) =>
   text.replace(/\{\{(.*?)\}\}/gu, (_match, path: string) => {
-    if (path.startsWith("login.")) return `‹the login's ${path.slice("login.".length)}›`;
+    if (path.startsWith("login.")) return `‹the login's ${toWords(path.slice("login.".length))}›`;
     const [first = "", ...rest] = path.split(".");
     const field = input.find(({ name }) => name === first);
     return `‹${[field ? toLabel(field) : toWords(first), ...rest.map(toWords)].join(" › ")}›`;

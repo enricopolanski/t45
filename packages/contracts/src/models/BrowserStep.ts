@@ -192,7 +192,8 @@ export const BrowserStep = Schema.Struct({
   browser: Schema.optionalKey(Schema.Literals(["own", "browserless"])),
   /**
    * A saved login, by its name: with the session it left when it last signed in, or to sign in anew,
-   * with `{{login.username}}` and `{{login.password}}` in the commands.
+   * with `{{login.username}}`, `{{login.password}}`, `{{login.customerNumber}}` and `{{login.email}}`
+   * in the commands.
    */
   login: Schema.optionalKey(
     Schema.Struct({

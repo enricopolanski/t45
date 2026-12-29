@@ -9,8 +9,7 @@ import type { CollectionRecordRepository } from "../collections/CollectionRecord
 
 type Records = CollectionRecordRepository["Service"];
 
-const { collectionId, websiteFieldId, usernameFieldId, passwordFieldId, sessionFieldId } =
-  WEBSITE_LOGINS;
+const { collectionId, passwordFieldId, sessionFieldId } = WEBSITE_LOGINS;
 
 export const listLoginNames = (records: Records) =>
   Effect.map(records.secretsOf(collectionId, passwordFieldId), (held) =>
@@ -25,11 +24,14 @@ export const findLogin = Effect.fnUntraced(function* (records: Records, name: st
   ]);
   const found = passwords.find(({ key }) => key === name);
   if (!found) return null;
+  const read = (fieldId: string) => String(found.values[fieldId] ?? "");
   return {
     name,
-    website: String(found.values[websiteFieldId] ?? ""),
-    username: String(found.values[usernameFieldId] ?? ""),
+    website: read(WEBSITE_LOGINS.websiteFieldId),
+    username: read(WEBSITE_LOGINS.usernameFieldId),
     password: found.secret,
+    customerNumber: read(WEBSITE_LOGINS.customerNumberFieldId),
+    email: read(WEBSITE_LOGINS.emailFieldId),
     session: sessions.find(({ key }) => key === name)?.secret ?? null,
   } satisfies BrowserLogin;
 });

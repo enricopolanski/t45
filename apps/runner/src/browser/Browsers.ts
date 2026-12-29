@@ -528,7 +528,14 @@ export const makeBrowsers = Effect.gen(function* () {
         if (step.pause !== undefined) yield* turns.setPause(browserId, step.pause);
         const data = {
           ...(input as object | null),
-          ...(login && { login: { username: login.username, password: PASSWORD } }),
+          ...(login && {
+            login: {
+              username: login.username,
+              password: PASSWORD,
+              customerNumber: login.customerNumber,
+              email: login.email,
+            },
+          }),
         };
         const waitMs = (step.waits ?? DEFAULT_WAIT_SECONDS) * 1000;
         const pages = step.pages.map((page) => fillPage(page, data));

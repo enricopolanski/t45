@@ -190,6 +190,9 @@ export const BrowserLogin = Schema.Struct({
   website: Schema.String,
   username: Schema.String,
   password: Schema.Redacted(Schema.String),
+  /** Empty when the website doesn't ask for it. */
+  customerNumber: Schema.String,
+  email: Schema.String,
   /** What the browser that last used it kept, such as its cookies. */
   session: Schema.NullOr(Schema.Redacted(Schema.String)),
 });

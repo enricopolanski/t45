@@ -113,9 +113,11 @@ it("a step in the browser only names data it gets, and answers with what the pro
 it("only a step that signs in with the saved data gets to name it", () => {
   const commands = [
     { run: "goto https://shop.example/login" },
+    { run: `fill "getByLabel('Customer number')" {{login.customerNumber}}` },
     { run: `fill "getByLabel('Password')" {{login.password}}` },
   ];
   assert.deepEqual(withStep({ commands }), [
+    "OpenArticle uses {{login.customerNumber}}, which it doesn't get.",
     "OpenArticle uses {{login.password}}, which it doesn't get.",
   ]);
   assert.deepEqual(withStep({ commands, login: { name: "Example shop", by: "password" } }), []);
