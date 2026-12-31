@@ -16,7 +16,7 @@ import { statechartDrawing } from "../src/statechart-drawing.ts";
 import { projectOperations } from "../src/projects.ts";
 import { agents } from "../src/agents.ts";
 import { webBrowser } from "../src/browser.ts";
-import { makePlaywrightCli } from "../src/playwright-cli.ts";
+import { describeBrowserTool, makePlaywrightCli } from "../src/playwright-cli.ts";
 import { progressReporting, runReporting } from "../src/reporting.ts";
 import { collections } from "../src/collections.ts";
 import { benchmarking } from "../src/benchmarking.ts";
@@ -29,9 +29,12 @@ import {
 
 const require = NodeModule.createRequire(import.meta.url);
 /** Playwright ships it with its commands, but doesn't export it. */
-const playwrightSkill = NodePath.join(
-  NodePath.dirname(require.resolve("playwright-core/package.json")),
-  "lib/tools/skills/playwright-cli/SKILL.md",
+const playwrightSkill = await NodeFSP.readFile(
+  NodePath.join(
+    NodePath.dirname(require.resolve("playwright-core/package.json")),
+    "lib/tools/skills/playwright-cli/SKILL.md",
+  ),
+  "utf8",
 );
 
 const programs = [
@@ -41,7 +44,14 @@ const programs = [
   { name: "step-tools", definition: stepOperations },
   { name: "step-completion-tools", definition: stepCompletion },
   { name: "step-script-tools", definition: stepScripts },
-  { name: "statechart-tools", definition: statechartDrawing },
+  {
+    name: "statechart-tools",
+    also: "playwright-cli-tools",
+    definition: {
+      ...statechartDrawing,
+      note: `${statechartDrawing.note}\n\n${describeBrowserTool(playwrightSkill)}`,
+    },
+  },
   {
     name: "extraction-tools",
     definition: documentExtraction,
@@ -63,15 +73,14 @@ const programs = [
   { name: "benchmark-tools", definition: benchmarking },
   { name: "automation-tools", definition: automationRunning },
   { name: "browser-open", definition: webBrowser },
-  {
-    name: "playwright-cli-tools",
-    definition: makePlaywrightCli(await NodeFSP.readFile(playwrightSkill, "utf8")),
-  },
 ];
 const encodeCapabilities = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Capability)));
 const encodeBuiltIns = Schema.encodeSync(Schema.fromJsonString(BuiltIns));
 
-for (const [index, name] of [...new Set(programs.map(({ name }) => name))].entries()) {
+const names = new Set(
+  programs.flatMap(({ name, also }) => (also === undefined ? name : [name, also])),
+);
+for (const [index, name] of [...names].entries()) {
   await build({
     config: false,
     entry: { [name]: `src/${name}.ts` },
@@ -88,11 +97,14 @@ for (const [index, name] of [...new Set(programs.map(({ name }) => name))].entri
 }
 
 const capabilities = await Promise.all(
-  programs.map(async ({ name, definition, plugin }) =>
+  programs.map(async ({ name, also, definition, plugin }) =>
     Capability.make({
       ...definition,
       files: {
         [`${name}.mjs`]: await NodeFSP.readFile(`dist/runtime/${name}.mjs`, "utf8"),
+        ...(also !== undefined && {
+          [`${also}.mjs`]: await NodeFSP.readFile(`dist/runtime/${also}.mjs`, "utf8"),
+        }),
         ...(plugin === undefined
           ? {}
           : {
@@ -106,6 +118,7 @@ const capabilities = await Promise.all(
 const excelDescription =
   "Fills cells in an Excel template using a JSON map of values and formulas.";
 capabilities.push(
+  makePlaywrightCli(playwrightSkill),
   Capability.make({
     id: "excel-workbook",
     name: "Excel",

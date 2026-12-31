@@ -15,6 +15,7 @@ import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 
+import { NO_BROWSER } from "./execution.ts";
 import { execute, executionOf, scripts } from "./machine.ts";
 import { decodeEvent, RunRequestJson } from "./program-run.ts";
 
@@ -38,8 +39,7 @@ const eventsOf = (body: ReadableStream<Uint8Array>) =>
     Stream.catch(() => Stream.succeed({ _tag: "Lost" as const })),
   );
 
-const noBrowser = () =>
-  Effect.fail(new ExecutionFailed({ reason: "This runner has no browsers yet." }));
+const noBrowser = () => Effect.fail(new ExecutionFailed({ reason: NO_BROWSER }));
 
 const handlers = RunnerRpcs.toLayer(
   Effect.map(scripts, ({ runScriptForFile }) =>

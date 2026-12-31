@@ -214,17 +214,17 @@ const inPage = {
     }
     return false;
   },
-
-  /** Returns once the page is there that was on its way. */
-  async arrive(page: Page) {
-    const clock = makeClock(page);
-    for (let left = 30_000; left > 0; left -= clock()) {
-      if (!isWaiting(page) && standings.get(page)!.going === null) return;
-      await sleep(POLL_MS);
-    }
-  },
 };
 export type InPage = typeof inPage;
+
+/** Returns once the page is there that was on its way. */
+async function arrive(page: Page) {
+  const clock = makeClock(page);
+  for (let left = 30_000; left > 0; left -= clock()) {
+    if (!isWaiting(page) && standings.get(page)!.going === null) return;
+    await sleep(POLL_MS);
+  }
+}
 
 /** Has every page wait for its turn before it opens a website. */
 async function waitForTurns(browser: Browser) {
@@ -322,6 +322,14 @@ export default async function start({ page }: { readonly page: Page }) {
   });
   page.on("close", () => standings.delete(page));
   Object.assign(page, { t45: inPage });
+  // What Playwright CLI does after a click that leads to another page. The old one has long loaded,
+  // so it would answer with that while the new one still waits for its turn.
+  const frame = page.mainFrame();
+  const waitForLoadState = frame.waitForLoadState.bind(frame);
+  frame.waitForLoadState = async (...args) => {
+    await arrive(page);
+    return waitForLoadState(...args);
+  };
   const cdp = await page.context().newCDPSession(page);
   standing.id = (await cdp.send("Target.getTargetInfo")).targetInfo.targetId;
   await cdp.detach();

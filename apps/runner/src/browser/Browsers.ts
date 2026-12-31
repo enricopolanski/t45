@@ -1,9 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
  * The browsers of statecharts: one for each run, in a VM of its own, which stays open on its page
- * between the run's steps. Steps and agents send it commands of Playwright CLI, which runs in that
- * VM too; what they are and answer goes through here, so neither gets the browser's address, the
- * login's password or a turn that isn't theirs.
+ * between the run's steps. Steps send it commands of Playwright CLI, which runs in that VM too. An
+ * agent that a step hands the page to works on the same VM, with the same Playwright CLI, but as
+ * another user: it can't look into the browser, which knows the login's password.
  */
 import * as NodePath from "node:path";
 
@@ -25,11 +25,17 @@ import {
   type BrowserLogin,
   type BrowserWork,
   ExecutionFailed,
+  type ExecutionRequest,
 } from "@t45/contracts/resources/Runner";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Fiber from "effect/Fiber";
+import type * as HttpClient from "effect/http/HttpClient";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
@@ -39,15 +45,29 @@ import * as Semaphore from "effect/Semaphore";
 import { build } from "esbuild";
 import { type NetworkBuilder, NetworkPolicy, Sandbox as Microvm } from "microsandbox";
 
+import {
+  agentSetupFiles,
+  applyCapabilities,
+  secretPlaceholder,
+  TOOL_TOKEN_ENV,
+  TOOL_TOKEN_PLACEHOLDER,
+} from "../AgentSetup.ts";
+import { connectOverHttp, type Sandbox, SandboxError } from "../ExecutionOrchestrator.ts";
+import { freePort } from "../freePort.ts";
 import { implementationOf } from "../programs/Capabilities.ts";
 import type { InPage, Recognised } from "./page.ts";
+import { makeRelay } from "./Relay.ts";
 import { makeTurns } from "./Turns.ts";
 import { TURNS_SOCKET } from "./turnsSocket.ts";
 
 /** Same image as the agents', which has Chromium and Playwright CLI. */
 const IMAGE = "t45-agent:dev";
-/** Where Playwright CLI keeps its files and the VM its own. */
-const FOLDER = "/work";
+/** Where Playwright CLI keeps its files, such as screenshots, for whoever works on the VM. */
+const FOLDER = "/tmp/browser";
+/** The agents' user, another than the browser's. */
+const AGENT = "node";
+const AGENT_HOME = `/home/${AGENT}`;
+const OPENCODE_PORT = 4096;
 const MINUTE = 60_000;
 /** A run that needs its browser no longer closes it. This is for one that waits, such as for a person. */
 const IDLE_TIME = "30 minutes";
@@ -65,8 +85,36 @@ const MAX_OUTPUT_LENGTH = 24_000;
  */
 const AWAIT_NETWORK = String.raw`while grep -qE ' [4-7c-f][0-9a-f] +eth0$' /proc/net/if_inet6; do sleep 0.05; done`;
 
+const CHROME_PORT = 9222;
+/**
+ * Chrome as people have it, on a screen that nobody sees. Playwright CLI only connects to it:
+ * opened by Playwright, it would tell websites that a program drives it.
+ */
+const OPEN_CHROME = `exec xvfb-run -s "-screen 0 1366x900x24" google-chrome-stable --user-data-dir=/home/agent/chrome --remote-debugging-port=${CHROME_PORT} --no-first-run --no-default-browser-check --no-sandbox --disable-dev-shm-usage --window-size=1366,900 about:blank >/tmp/chrome.log 2>&1`;
+const AWAIT_CHROME = `until (: </dev/tcp/127.0.0.1/${CHROME_PORT}) 2>/dev/null; do sleep 0.05; done`;
+
 /** What Playwright CLI is told to type for the password, and shows wherever a page shows that. */
 const PASSWORD = "LOGIN_PASSWORD";
+
+/** The agents' Playwright CLI, for the run's browser alone. The real one comes after it. */
+const AGENT_CLI = `#!/bin/sh
+case "$*" in *${PASSWORD}*) echo "You can't sign in: a step of the statechart does that." >&2; exit 1 ;; esac
+case "$1" in open | attach | detach | close | close-all | kill-all | delete-data)
+  echo "The browser is open, and stays so for the next step." >&2; exit 1 ;;
+esac
+exec /usr/local/bin/playwright-cli "$@"
+`;
+/** Leaves nothing of the agent before, and gives the next one Playwright CLI's way to the browser. */
+const MAKE_ROOM = `
+pkill -9 -u ${AGENT}
+find /tmp -user ${AGENT} -delete
+rm -rf ${FOLDER}/.playwright-cli
+find /work /opt/t45 ${AGENT_HOME} -mindepth 1 -delete
+chmod 777 /work /opt/t45
+mkdir -p ${AGENT_HOME}/.cache ${AGENT_HOME}/bin
+ln -s /home/agent/.cache/ms-playwright ${AGENT_HOME}/.cache/ms-playwright
+cat >${AGENT_HOME}/bin/playwright-cli && chmod 755 ${AGENT_HOME}/bin/playwright-cli && chown -R ${AGENT} ${AGENT_HOME}
+`;
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeTurn = Schema.decodeUnknownEffect(
@@ -96,14 +144,17 @@ type Browser = {
   /** A command of Playwright CLI, as a shell would pass it on. */
   readonly run: (...args: readonly string[]) => Effect.Effect<string, ExecutionFailed>;
   readonly read: (path: string) => Effect.Effect<string, ExecutionFailed>;
-  /** How many pages have waited for their turn so far. */
-  readonly countTurns: () => number;
   /** Runs something of Playwright CLI's own that opens pages only for itself. */
   readonly withoutTurns: <A>(
     work: Effect.Effect<A, ExecutionFailed>,
   ) => Effect.Effect<A, ExecutionFailed>;
+  /** Has an agent work beside the browser, until the scope closes. */
+  readonly hostAgent: (
+    request: ExecutionRequest,
+  ) => Effect.Effect<Sandbox, AgentError, HttpClient.HttpClient | Scope.Scope>;
   readonly close: Effect.Effect<void>;
 };
+type AgentError = ExecutionFailed | Effect.Error<ReturnType<typeof connectOverHttp>>;
 type Holder = {
   /** One thing at a time in a browser. */
   readonly one: Semaphore.Semaphore;
@@ -165,11 +216,12 @@ const fillPage = ({ when, reads, ...page }: KnownPage, data: unknown): KnownPage
   ...(reads && { reads: Record.map(reads, (reading) => fillReading(reading, data)) }),
 });
 
-export const makeBrowsers = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const token = yield* Config.schema(
     Schema.Redacted(Schema.NonEmptyString),
     `CAPABILITY_SECRET_${BROWSERLESS.secret}`,
   ).pipe(Config.option);
+  const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Effect.scope;
   const turns = yield* makeTurns;
   const holders = new Map<string, Holder>();
@@ -185,7 +237,7 @@ export const makeBrowsers = Effect.gen(function* () {
     ).pipe(Effect.map(({ outputFiles }) => outputFiles[0]!.text)),
   );
 
-  const createVm = (kind: Kind) =>
+  const createVm = (kind: Kind, agentPort: number, relayPort: number) =>
     sdk(() => {
       const vm = Microvm.builder(`browser-${generateId()}`)
         .image(IMAGE)
@@ -193,28 +245,35 @@ export const makeBrowsers = Effect.gen(function* () {
         .user("agent")
         .security("restricted")
         .ephemeral(true);
-      const policy = NetworkPolicy.builder().defaultEgress("deny").defaultIngress("deny");
+      // Only this machine reaches the agent's OpenCode, whose port is bound to its loopback.
+      const policy = NetworkPolicy.builder()
+        .defaultEgress("deny")
+        .defaultIngress("allow")
+        .egress((rule) => rule.tcp().port(relayPort).allowHost());
       if (kind === "own")
         return vm
           .cpus(2)
-          .memory(1536)
+          .memory(3072)
           .network((settings: NetworkSettings) =>
-            settings.policyFromBuilder(
-              policy
-                .egress((rule) => rule.udp().tcp().port(53).allowHost())
-                .egress((rule) => rule.allowPublic()),
-            ),
+            settings
+              .policyFromBuilder(
+                policy
+                  .egress((rule) => rule.udp().tcp().port(53).allowHost())
+                  .egress((rule) => rule.allowPublic()),
+              )
+              .portBind("127.0.0.1", agentPort, OPENCODE_PORT),
           )
           .create();
-      // The browser is elsewhere, so only Playwright CLI runs here. The token is put in on the way out.
+      // The browser is elsewhere: Playwright CLI and agents run here. The token is put in on the way out.
       return vm
-        .cpus(1)
-        .memory(512)
+        .cpus(2)
+        .memory(2048)
         .network((settings: NetworkSettings) =>
           settings
             .policyFromBuilder(
               policy.egress((rule) => rule.tcp().port(443).allowDomain(BROWSERLESS.host)),
             )
+            .portBind("127.0.0.1", agentPort, OPENCODE_PORT)
             .secret((secret) =>
               secret
                 .env(BROWSERLESS.secret)
@@ -239,7 +298,9 @@ export const makeBrowsers = Effect.gen(function* () {
     const browserScope = yield* Scope.fork(scope);
     const close = Scope.close(browserScope, Exit.void);
     return yield* Effect.gen(function* () {
-      const vm = yield* Effect.acquireRelease(createVm(kind), (vm) =>
+      const agentPort = yield* freePort.pipe(Effect.mapError(({ message }) => fail(message)));
+      const relay = yield* makeRelay;
+      const vm = yield* Effect.acquireRelease(createVm(kind, agentPort, relay.port), (vm) =>
         sdk(() => vm.destroy()).pipe(Effect.catch(Effect.logWarning)),
       );
       const exec = (command: string, args: readonly string[]) =>
@@ -258,23 +319,18 @@ export const makeBrowsers = Effect.gen(function* () {
       const write = (name: string, content: string) =>
         sdk(() => vm.fs().write(`${FOLDER}/${name}`, content));
 
+      yield* sdk(() => vm.execWith("mkdir", (exec) => exec.args([FOLDER])));
       yield* write("page.cjs", yield* page);
       yield* write(
         "config.json",
         encodeJson({
           browser: {
             initPage: [`${FOLDER}/page.cjs`],
-            contextOptions: { viewport: { width: 1366, height: 900 } },
+            isolated: false,
             ...(kind === "own"
-              ? {
-                  launchOptions: {
-                    executablePath: "/usr/bin/chromium",
-                    chromiumSandbox: false,
-                    headless: true,
-                  },
-                }
+              ? { cdpEndpoint: `http://127.0.0.1:${CHROME_PORT}` }
               : {
-                  isolated: false,
+                  contextOptions: { viewport: { width: 1366, height: 900 } },
                   cdpEndpoint: BROWSERLESS.endpoint,
                   cdpHeaders: { Authorization: `Bearer ${BROWSERLESS.secret}` },
                 }),
@@ -284,14 +340,26 @@ export const makeBrowsers = Effect.gen(function* () {
           ...(login && { secrets: { [PASSWORD]: Redacted.value(login.password) } }),
         }),
       );
+      if (kind === "own") {
+        yield* sdk(() => vm.execDetachedWith("sh", (exec) => exec.args(["-c", OPEN_CHROME])));
+        const isOpen = yield* exec("timeout", ["30", "bash", "-c", AWAIT_CHROME]);
+        if (!isOpen.success) return yield* fail("Chrome didn't open.");
+      }
       yield* Effect.all(
-        [run("open", `--config=${FOLDER}/config.json`), exec("sh", ["-c", AWAIT_NETWORK])],
-        {
-          concurrency: 2,
-        },
+        [
+          // Agents, who are another user, use what it makes, such as its socket.
+          exec("sh", ["-c", "umask 0; exec playwright-cli open --config=config.json"]).pipe(
+            Effect.filterOrFail(
+              (ran) => ran.success,
+              (ran) => fail(readError(ran.stdout() + ran.stderr())),
+            ),
+          ),
+          exec("sh", ["-c", AWAIT_NETWORK]),
+        ],
+        { concurrency: 2 },
       );
 
-      const relay = yield* sdk(() =>
+      const asking = yield* sdk(() =>
         vm.execStreamWith("node", (exec) =>
           exec
             .args([
@@ -301,22 +369,18 @@ export const makeBrowsers = Effect.gen(function* () {
             .stdinPipe(),
         ),
       );
-      const answer = yield* sdk(() => relay.takeStdin());
-      let turnCount = 0;
+      const answer = yield* sdk(() => asking.takeStdin());
       let isFree = false;
       const waitForTurn = Effect.fnUntraced(function* (line: string) {
         const { id, address } = yield* decodeTurn(line);
-        if (!isFree) {
-          turnCount++;
-          yield* turns.wait(browserId, address);
-        }
+        if (!isFree) yield* turns.wait(browserId, address);
         yield* sdk(() => answer!.write(`${id}\n`));
       });
       yield* Effect.gen(function* () {
         const decoder = new TextDecoder();
         let rest = "";
         while (true) {
-          const event = yield* sdk(() => relay.recv());
+          const event = yield* sdk(() => asking.recv());
           if (event === null) return;
           if (event.kind !== "stdout") continue;
           const lines = `${rest}${decoder.decode(event.data, { stream: true })}`.split("\n");
@@ -343,15 +407,70 @@ export const makeBrowsers = Effect.gen(function* () {
         yield* write("session.json", Redacted.value(session));
         yield* withoutTurns(run("state-load", "session.json"));
       }
-      // Whoever sends commands later can't read files, but these needn't be there at all.
+      // Nobody who works here later may read them.
       yield* exec("rm", ["-f", "config.json", "session.json"]);
+
+      const hostAgent: Browser["hostAgent"] = Effect.fnUntraced(function* (request) {
+        const agent = applyCapabilities(request, relay.url);
+        if (agent.secrets.size > 0)
+          return yield* fail(
+            `In a statechart's browser, an agent can't use capabilities with a key of their own (${[...agent.secrets.keys()].join(", ")}).`,
+          );
+        yield* relay.carry({ provider: agent.provider, request });
+        const put = (path: string, content: string | Uint8Array) =>
+          sdk(async () => {
+            const files = vm.fs();
+            await files.mkdir(path.slice(0, path.lastIndexOf("/")));
+            await files.write(path, content);
+          });
+        yield* sdk(() =>
+          vm.execWith("sh", (exec) =>
+            exec.args(["-c", MAKE_ROOM]).user("root").stdinBytes(Buffer.from(AGENT_CLI)),
+          ),
+        );
+        for (const [path, content] of agentSetupFiles(agent)) yield* put(path, content);
+        const password = Redacted.make(Base64Url.encode(yield* random.randomBytes(24)));
+        yield* Effect.acquireRelease(
+          sdk(() =>
+            vm.execDetachedWith("sh", (exec) =>
+              exec
+                .args([
+                  "-c",
+                  `PATH=${AGENT_HOME}/bin:$PATH exec opencode serve --hostname 0.0.0.0 --port ${OPENCODE_PORT} >/tmp/opencode-serve.log 2>&1`,
+                ])
+                .user(AGENT)
+                .cwd("/work")
+                .envs({
+                  HOME: AGENT_HOME,
+                  OPENCODE_PASSWORD: Redacted.value(password),
+                  [agent.provider.keyEnv]: secretPlaceholder(agent.provider.keyEnv),
+                  [TOOL_TOKEN_ENV]: TOOL_TOKEN_PLACEHOLDER,
+                  ...agent.environment,
+                }),
+            ),
+          ),
+          () =>
+            sdk(() =>
+              vm.execWith("pkill", (exec) => exec.args(["-9", "-u", AGENT]).user("root")),
+            ).pipe(Effect.catch(Effect.logDebug)),
+        );
+        return {
+          opencode: yield* connectOverHttp(`http://127.0.0.1:${agentPort}`, password, agent),
+          write: (path: string, content: Uint8Array) =>
+            put(`/work/${path}`, content).pipe(
+              Effect.mapError((cause) => new SandboxError({ operation: "write", cause })),
+            ),
+          // The next agent starts afresh, so nothing of this one's disk is kept.
+          save: Effect.succeed(new Uint8Array()),
+        };
+      });
       return {
         kind,
         login,
         run,
         read: (path) => Effect.map(exec("cat", [path]), (ran) => ran.stdout()),
-        countTurns: () => turnCount,
         withoutTurns,
+        hostAgent,
         close,
       } satisfies Browser;
     }).pipe(
@@ -385,38 +504,47 @@ export const makeBrowsers = Effect.gen(function* () {
     return [...holder.sessions].map(([login, session]) => ({ login, session }));
   });
 
+  /** Has the browser of this id for itself, until the scope closes. */
+  const hold = Effect.fnUntraced(function* (browserId: string) {
+    const holder: Holder = holders.get(browserId) ?? {
+      one: yield* Semaphore.make(1),
+      sessions: new Map(),
+    };
+    holders.set(browserId, holder);
+    if (holder.idle) yield* Fiber.interrupt(holder.idle);
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        holder.idle = yield* end(browserId).pipe(
+          Effect.delay(IDLE_TIME),
+          Effect.asVoid,
+          Effect.forkIn(scope),
+        );
+      }),
+    );
+    yield* Effect.acquireRelease(holder.one.take(1), () => holder.one.release(1));
+    return holder;
+  });
+
   /** Works in the browser of this id, one thing at a time. */
   const work = <A>(
     browserId: string,
     use: (holder: Holder) => Effect.Effect<A, ExecutionFailed>,
   ): Effect.Effect<A, ExecutionFailed> =>
-    Effect.gen(function* () {
-      const holder: Holder = holders.get(browserId) ?? {
-        one: yield* Semaphore.make(1),
-        sessions: new Map(),
-      };
-      holders.set(browserId, holder);
-      if (holder.idle) yield* Fiber.interrupt(holder.idle);
-      return yield* holder.one.withPermit(use(holder)).pipe(
-        Effect.tapError(({ isSandboxGone }) =>
-          Effect.suspend(() => {
-            const { browser } = holder;
-            if (!isSandboxGone || browser === undefined) return Effect.void;
-            delete holder.browser;
-            return browser.close;
-          }),
+    hold(browserId).pipe(
+      Effect.flatMap((holder) =>
+        use(holder).pipe(
+          Effect.tapError(({ isSandboxGone }) =>
+            Effect.suspend(() => {
+              const { browser } = holder;
+              if (!isSandboxGone || browser === undefined) return Effect.void;
+              delete holder.browser;
+              return browser.close;
+            }),
+          ),
         ),
-        Effect.ensuring(
-          Effect.gen(function* () {
-            holder.idle = yield* end(browserId).pipe(
-              Effect.delay(IDLE_TIME),
-              Effect.asVoid,
-              Effect.forkIn(scope),
-            );
-          }),
-        ),
-      );
-    });
+      ),
+      Effect.scoped,
+    );
 
   const perform = Effect.fnUntraced(function* (
     browser: Browser,
@@ -599,15 +727,16 @@ export const makeBrowsers = Effect.gen(function* () {
         if (holder.browser === undefined && command.name !== "goto")
           return yield* fail("No page is open yet. Open one with `goto <address>`.");
         const browser = (holder.browser ??= yield* open(browserId, "own", null, null));
-        const before = browser.countTurns();
-        const output = yield* perform(browser, command);
-        if (command.name === "goto" || browser.countTurns() === before)
-          return yield* inline(browser, output);
-        // It answered while the page that it led to still waited for its turn.
-        yield* call(browser, "arrive");
-        return yield* inline(browser, yield* browser.run("snapshot"));
+        return yield* inline(browser, yield* perform(browser, command));
       }),
     );
+  });
+
+  /** Has an agent work on the machine of the browser, on the page that is open there. */
+  const hostAgent = Effect.fnUntraced(function* (browserId: string, request: ExecutionRequest) {
+    const holder = yield* hold(browserId);
+    const browser = (holder.browser ??= yield* open(browserId, "own", null, null));
+    return yield* browser.hostAgent(request);
   });
 
   /** The browser outlives the program: the run's next step goes on in it. */
@@ -620,5 +749,11 @@ export const makeBrowsers = Effect.gen(function* () {
     }),
   );
 
-  return { runStep, runCommand, close: end, implementation };
+  return { runStep, runCommand, hostAgent, close: end, implementation };
 });
+
+export class Browsers extends Context.Service<Browsers, Effect.Success<typeof make>>()(
+  "@t45/runner/browser/Browsers",
+) {
+  static readonly layer = Layer.effect(Browsers, make);
+}

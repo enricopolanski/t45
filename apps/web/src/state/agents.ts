@@ -68,9 +68,10 @@ export const saveAgent = (agentId: string | null, draft: ApiInput<"agents.create
   (agentId === null
     ? api("agents.create", draft)
     : api("agents.update", { agentId, ...draft })
-  ).then(() => {
+  ).then((agent) => {
     appAtomRegistry.refresh(agentsList);
     if (agentId !== null) appAtomRegistry.refresh(agentForm(agentId));
+    return agent;
   });
 
 export const saveSkill = (skillId: string | null, draft: ApiInput<"skills.create">) =>

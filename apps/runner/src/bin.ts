@@ -21,7 +21,7 @@ import {
 } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 
-import { makeBrowsers } from "./browser/Browsers.ts";
+import { Browsers } from "./browser/Browsers.ts";
 import { checkImplementation } from "./CheckImplementation.ts";
 import { makeExecutions } from "./ExecutionOrchestrator.ts";
 import { implementations } from "./programs/Capabilities.ts";
@@ -36,7 +36,7 @@ const handlers = RunnerRpcs.toLayer(
   Effect.gen(function* () {
     const scripts = yield* makeScripts;
     const executions = yield* makeExecutions;
-    const browsers = yield* makeBrowsers;
+    const browsers = yield* Browsers;
     const httpClient = yield* HttpClient.HttpClient;
     const dockerImage = yield* Config.schema(Schema.NonEmptyString, "T45_RUNNER_DOCKER_IMAGE").pipe(
       Config.option,
@@ -70,7 +70,7 @@ const handlers = RunnerRpcs.toLayer(
       respond: () => Effect.void,
     });
   }),
-).pipe(Layer.provide(SandboxManager.layer));
+).pipe(Layer.provide(SandboxManager.layer), Layer.provide(Browsers.layer));
 
 /** Only T45 calls the runner, with its bearer token. */
 const routes = Layer.unwrap(

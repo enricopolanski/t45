@@ -210,19 +210,28 @@ const NETWORKS: Record<Agent["permissions"]["network"], string> = {
   open: "Reaches the internet",
 };
 
+type AgentEditorEnds = {
+  /** What a new agent is called until people name it. */
+  readonly newName?: string;
+  readonly onSaved: (agent: Agent) => Promise<void> | void;
+  readonly onCancel: () => void;
+};
+
 function AgentForm({
   agent,
   skills,
   capabilities,
   models,
+  newName,
+  onSaved,
+  onCancel,
 }: {
   readonly agent: Agent | null;
   readonly skills: ReadonlyArray<Skill>;
   readonly capabilities: ReadonlyArray<Capability>;
   readonly models: AgentModels;
-}) {
+} & AgentEditorEnds) {
   const t = useTranslation();
-  const navigate = useNavigate();
   const [files, setFiles] = useState(() => fileRows(agent?.files ?? {}));
   const [isConversational, setIsConversational] = useState(agent?.isConversational ?? false);
   const [hasSummarizer, setHasSummarizer] = useState(agent?.hasSummarizer ?? false);
@@ -243,7 +252,7 @@ function AgentForm({
           startTransition(async () => {
             setError(null);
             try {
-              await saveAgent(agent?.id ?? null, {
+              const saved = await saveAgent(agent?.id ?? null, {
                 name: String(form.get("name")).trim(),
                 instructions: String(form.get("instructions")),
                 model,
@@ -259,7 +268,7 @@ function AgentForm({
                 hasSummarizer: form.has("hasSummarizer"),
                 isContainerless: form.has("isContainerless"),
               });
-              await navigate({ to: "/settings/agents" });
+              await onSaved(saved);
             } catch (cause) {
               setError(describeFailure(cause));
             }
@@ -275,7 +284,7 @@ function AgentForm({
               required
               pattern=".*\S.*"
               placeholder={t("e.g. Business analyst")}
-              defaultValue={agent?.name}
+              defaultValue={agent?.name ?? newName}
             />
           </Field>
         </Section>
@@ -416,12 +425,7 @@ function AgentForm({
           <Button type="submit" size="sm">
             {agent ? t("Save agent") : t("Create agent")}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => void navigate({ to: "/settings/agents" })}
-          >
+          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
             {t("Cancel")}
           </Button>
         </div>
@@ -431,9 +435,19 @@ function AgentForm({
 }
 
 /**
- * The page that builds an agent: who it is, its instructions, what runs it and where, its tools,
- * and the skills and files every chat's folder starts with.
+ * Builds an agent: who it is, its instructions, what runs it and where, its tools, and the skills
+ * and files every chat's folder starts with.
  */
-export function AgentEditor({ agentId }: { readonly agentId: string | null }) {
-  return <AgentForm {...useAgentForm(agentId)} />;
+export function AgentEditor({
+  agentId,
+  ...ends
+}: { readonly agentId: string | null } & AgentEditorEnds) {
+  return <AgentForm {...useAgentForm(agentId)} {...ends} />;
+}
+
+/** The editor on a page of its own, which people leave for the list of agents. */
+export function AgentEditorPage({ agentId }: { readonly agentId: string | null }) {
+  const navigate = useNavigate();
+  const leave = () => navigate({ to: "/settings/agents" });
+  return <AgentEditor agentId={agentId} onSaved={leave} onCancel={() => void leave()} />;
 }

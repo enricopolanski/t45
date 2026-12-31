@@ -9,6 +9,7 @@ import type { ChatOrigin } from "@t45/contracts/models/ChatOrigin";
 import { isKeyRefusal, runModel } from "@t45/contracts/models/Provider";
 import { findStep, stepInTicket } from "@t45/contracts/models/Workflow";
 import {
+  PLAYWRIGHT_CLI_CAPABILITY_ID,
   REPORTING_CAPABILITY_ID,
   RUN_REPORTING_CAPABILITY_ID,
 } from "@t45/contracts/resources/AgentTools";
@@ -106,12 +107,6 @@ const stepIdOf = (origin: ChatOrigin) => {
     case "program":
       return origin.step?.stepId ?? null;
   }
-};
-
-/** The browser that an agent may work in: its run's, or in a chat about a drawing one of its own. */
-export const browserIdOf = (origin: ChatOrigin) => {
-  if (origin.kind === "program") return origin.runId;
-  return origin.kind === "conversation" && origin.chartAutomationId !== null ? origin.chatId : null;
 };
 
 type Turn = {
@@ -321,17 +316,23 @@ export const make = Effect.gen(function* () {
       projectId: origin?.kind === "conversation" ? (origin.projectId ?? "") : "",
       program: origin?.kind === "program" ? origin.program : "",
       chartAutomationId: origin?.kind === "conversation" ? (origin.chartAutomationId ?? "") : "",
-      browserId: (origin && browserIdOf(origin)) ?? "",
+      browserId: origin?.kind === "program" ? origin.runId : "",
     };
+    /** On the browser's machine, whatever the agent has otherwise. */
+    const isInBrowser =
+      context.browserId !== "" && agent.capabilities.includes(PLAYWRIGHT_CLI_CAPABILITY_ID);
+    const isContainerless = agent.isContainerless && !isInBrowser;
     return {
+      ...(isInBrowser && { browserId: context.browserId }),
       agent: {
-        ...Struct.pick(agent, ["instructions", "permissions", "files", "isContainerless"]),
+        ...Struct.pick(agent, ["instructions", "permissions", "files"]),
+        isContainerless,
         model,
         capabilities: capabilities
           .filter(({ requiredContext = [], isForPrograms }) =>
             // Without a container, the documents reach the model with the message.
             isForPrograms && origin?.kind === "program"
-              ? !agent.isContainerless
+              ? !isContainerless
               : requiredContext.every((key) => context[key]),
           )
           .map((capability) =>

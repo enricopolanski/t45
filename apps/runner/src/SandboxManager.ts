@@ -1,4 +1,3 @@
-import * as NodeSocketServer from "@effect/platform-node/NodeSocketServer";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import { CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
 import { generateId } from "@t45/contracts/models/primitives";
@@ -28,7 +27,9 @@ import {
   TOOL_TOKEN_ENV,
   TOOL_TOKEN_PLACEHOLDER,
 } from "./AgentSetup.ts";
+import { Browsers } from "./browser/Browsers.ts";
 import { connectOverHttp, SandboxError, Sandboxes } from "./ExecutionOrchestrator.ts";
+import { freePort } from "./freePort.ts";
 import * as OpenCodeWorkerd from "./OpenCodeWorkerd.ts";
 import { type Script, ScriptSandbox } from "./Scripts.ts";
 
@@ -213,12 +214,6 @@ const writeAgentSetup = Effect.fn("SandboxManager.writeAgentSetup")(function* (
   for (const [path, content] of agentSetupFiles(agent)) yield* write(vm, path, content);
 });
 
-const freePort = NodeSocketServer.make({ host: "127.0.0.1", port: 0 }).pipe(
-  Effect.map(({ address }) => (address._tag === "UnixPathAddress" ? 0 : address.port)),
-  Effect.scoped,
-  Effect.mapError((cause) => new SandboxError({ operation: "port", cause })),
-);
-
 /**
  * A VM on the execution's disk, removed when its scope closes, with `opencode serve` launched in it
  * for the agent, and the execution's connection to it once it has booted.
@@ -319,7 +314,7 @@ const start = Effect.fn("SandboxManager.start")(function* (
 
 /**
  * Executions and scripts in microsandbox VMs on this machine, but for the executions of agents that
- * run without a container.
+ * run without a container. An agent that works in a browser does so on that browser's VM.
  */
 export const layer = Layer.mergeAll(
   Layer.effect(
@@ -328,13 +323,17 @@ export const layer = Layer.mergeAll(
       const context =
         yield* Effect.context<Exclude<Effect.Services<ReturnType<typeof start>>, Scope.Scope>>();
       const openCodeWorkerd = yield* OpenCodeWorkerd.make;
+      const browsers = yield* Browsers;
       // Not the layer's own scope: each VM and its disk go when their execution ends.
       const services = Context.omit(Scope.Scope)(context);
       return {
-        start: (request: ExecutionRequest, agent: Agent) =>
-          request.agent.isContainerless
+        start: (request: ExecutionRequest, agent: Agent) => {
+          const { browserId } = request;
+          if (browserId !== undefined) return browsers.hostAgent(browserId, request);
+          return request.agent.isContainerless
             ? openCodeWorkerd.start(request, agent)
-            : start(request, agent).pipe(Effect.provideContext(services)),
+            : start(request, agent).pipe(Effect.provideContext(services));
+        },
       };
     }),
   ),

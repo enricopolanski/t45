@@ -737,21 +737,6 @@ test("a program is looked into from the drawing, opened, and left again the way 
       },
     ],
   });
-  const { models } = await rpc<{ models: ReadonlyArray<{ slug: string }> }>(
-    page,
-    "agents.listModels",
-    null,
-  );
-  const { id: agentId } = await rpc<{ id: string }>(page, "agents.create", {
-    name: "Reader",
-    instructions: "Read every page.",
-    model: models[0]!.slug,
-    files: {},
-    skills: [],
-    capabilities: [],
-    permissions: { network: "provider" },
-    isConversational: false,
-  });
   const create = async (title: string, blueprint: object) =>
     (await rpc<{ id: string }>(page, "chartAutomations.create", { title, blueprint })).id;
   const analysis = await create("Document analysis", draw("Analysis"));
@@ -778,16 +763,21 @@ test("a program is looked into from the drawing, opened, and left again the way 
   const extraction = new URL(page.url()).pathname.split("/").at(-1)!;
   await expect(page.getByRole("button", { name: "Used in 1 place" })).toBeVisible();
 
-  // Its own step is done by an agent, which has a page too.
+  // Its own step is done by an agent, who is written right here and has a page too.
   await page.getByRole("button", { name: "+ something done automatically" }).first().click();
   await page.getByRole("textbox", { name: "What runs here" }).fill("read documents");
   await page.getByRole("textbox", { name: "What runs here" }).press("Enter");
   await page.getByRole("button", { name: "Look into Read documents" }).click();
   const reading = page.getByRole("complementary", { name: "Read documents" });
-  await reading.getByRole("combobox", { name: "Give it to an agent" }).selectOption("Reader");
+  await reading
+    .getByRole("combobox", { name: "Give it to an agent" })
+    .selectOption("Write a new one…");
+  await expect(reading.getByRole("textbox", { name: "Name" })).toHaveValue("Read documents");
+  await reading.getByRole("textbox", { name: "Agent instructions" }).fill("Read every page.");
+  await reading.getByRole("button", { name: "Create agent" }).click();
   await expect(reading.getByText("Read every page.")).toBeVisible();
   await reading.getByRole("button", { name: "Open" }).click();
-  await expect(page).toHaveURL(new RegExp(`/settings/agents/${agentId}`, "u"));
+  await expect(page).toHaveURL(/\/settings\/agents\/[\w-]+/u);
   await expect(page.getByRole("button", { name: "Used in 1 place" })).toBeVisible();
 
   // Back goes to where people came from, step by step, although others use the extraction too.

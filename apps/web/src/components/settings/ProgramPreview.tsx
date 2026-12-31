@@ -28,9 +28,10 @@ import {
   ProgramPanel,
 } from "@t45/dynamic-renderer/ProgramPanel";
 import { toTitle } from "@t45/dynamic-renderer/words";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 
 import { describeFailure } from "../../lib/failures";
+import { AgentEditor } from "../agents/AgentEditor";
 import { Button } from "../ui/button";
 import { websiteLogins } from "../runs/chartRunQueries";
 import { api } from "../../rpc/api";
@@ -245,6 +246,7 @@ function Choices({
   const statecharts = useApiQuery(chartAutomationList);
   const agents = useApiQuery(agentsList);
   const userId = useSession()?.userId;
+  const [isWritingAgent, setIsWritingAgent] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string>();
   const draw = async () => {
@@ -262,6 +264,19 @@ function Choices({
       setIsBusy(false);
     }
   };
+  if (isWritingAgent)
+    return (
+      <Suspense fallback={<ProgramNote>Loading…</ProgramNote>}>
+        <div className="px-4 py-3">
+          <AgentEditor
+            agentId={null}
+            newName={toTitle(program.name)}
+            onSaved={({ id }) => onChoose({ type: "agent", id })}
+            onCancel={() => setIsWritingAgent(false)}
+          />
+        </div>
+      </Suspense>
+    );
   return (
     <>
       <ProgramChoices
@@ -274,6 +289,7 @@ function Choices({
         )}
         isBusy={isBusy}
         onDraw={() => void draw()}
+        onWriteAgent={() => setIsWritingAgent(true)}
         onChoose={onChoose}
       />
       {error !== undefined && <ProgramNote>{error}</ProgramNote>}

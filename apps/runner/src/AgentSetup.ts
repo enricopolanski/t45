@@ -16,7 +16,7 @@ const decodeMcpServers = Schema.decodeUnknownSync(Schema.fromJsonString(McpServe
 const findProvider = (model: string) => {
   const provider = providerOf(model);
   if (provider === null) throw new Error(`No provider for the model ${model}`);
-  return PROVIDERS[provider];
+  return { id: provider, ...PROVIDERS[provider] };
 };
 
 /** T45's MCP programs read the tool token from it; inside the VM it holds a placeholder. */
@@ -42,8 +42,11 @@ export const mergeCapabilityFiles = (files: ReadonlyArray<Readonly<Record<string
   return entries;
 };
 
-/** Applies dispatched declarations without a capability catalogue or capability-specific branches. */
-export const applyCapabilities = (request: ExecutionRequest) => {
+/**
+ * Applies dispatched declarations without a capability catalogue or capability-specific branches.
+ * On a browser's machine, the agent reaches its model and T45 at `relayUrl`.
+ */
+export const applyCapabilities = (request: ExecutionRequest, relayUrl?: string) => {
   const capabilityFiles = mergeCapabilityFiles(
     request.agent.capabilities.flatMap(({ files }) => (files === undefined ? [] : [files])),
   );
@@ -64,7 +67,7 @@ export const applyCapabilities = (request: ExecutionRequest) => {
     text.replace(/\{\{(\w+)\}\}/gu, (_match, key: string) => {
       if (key === "token") return TOOL_TOKEN_PLACEHOLDER;
       if (secrets.has(key)) return secretPlaceholder(key);
-      const binding = request.context[key];
+      const binding = key === "serverUrl" && relayUrl ? relayUrl : request.context[key];
       if (binding === undefined) throw new Error(`Missing execution binding: ${key}`);
       return binding;
     });
@@ -84,6 +87,7 @@ export const applyCapabilities = (request: ExecutionRequest) => {
     provider: findProvider(request.agent.model),
     hosts: [...new Set(request.agent.capabilities.flatMap((capability) => capability.hosts ?? []))],
     secrets,
+    relayUrl,
     notes: request.agent.capabilities.flatMap((capability) => capability.note ?? []),
   };
 };
@@ -116,8 +120,9 @@ Recording what you read into what your task asks for is your task. Any other cha
 export const networkNote = (agent: AgentSetup) => {
   if (agent.permissions.network === "open")
     return `# Internet access\n\nThis computer reaches the internet. Fetch simple pages with webfetch. Don't install a browser: when a page needs one and your capabilities give you none, say so.\n\n${WEB_CONTENT_NOTE}`;
-  // Its browser is elsewhere, and its note says how to use it.
-  if (Object.hasOwn(agent.mcpServers, "playwright")) return WEB_CONTENT_NOTE;
+  // It works in a browser, beside it or from elsewhere, and a note says how.
+  if (agent.relayUrl !== undefined || Object.hasOwn(agent.mcpServers, "playwright"))
+    return WEB_CONTENT_NOTE;
   // A benchmark's replay browser reaches no host, yet browses as the live one does.
   if (agent.hosts.length === 0 && agent.environment[BROWSER_REPLAY_ENV] === undefined)
     return NO_INTERNET_NOTE;
@@ -146,6 +151,11 @@ const openCodeConfig = (agent: AgentSetup): typeof OpenCodeConfig.Info.Encoded =
   ],
   instructions: [NETWORK_NOTE_PATH, ...agent.notes.map((_note, index) => notePath(index))],
   mcp: { servers: agent.mcpServers },
+  ...(agent.relayUrl !== undefined && {
+    providers: {
+      [agent.provider.id]: { settings: { baseURL: `${agent.relayUrl}/model`, transport: "http" } },
+    },
+  }),
 });
 
 /** Every file an agent's sandbox holds before OpenCode starts, by absolute path. */

@@ -3,12 +3,23 @@ import * as Schema from "effect/Schema";
 
 /**
  * The model providers an agent's model can name (`provider/model`): what people call each, the one
- * host OpenCode calls with its key, and the variable OpenCode reads that key from.
+ * host OpenCode calls with its key and the path of its API there, and the variable OpenCode reads
+ * that key from.
  */
 export const PROVIDERS = {
-  anthropic: { name: "Anthropic", host: "api.anthropic.com", keyEnv: "ANTHROPIC_API_KEY" },
-  openai: { name: "OpenAI", host: "api.openai.com", keyEnv: "OPENAI_API_KEY" },
-  "opencode-go": { name: "OpenCode Go", host: "opencode.ai", keyEnv: "OPENCODE_API_KEY" },
+  anthropic: {
+    name: "Anthropic",
+    host: "api.anthropic.com",
+    path: "/v1",
+    keyEnv: "ANTHROPIC_API_KEY",
+  },
+  openai: { name: "OpenAI", host: "api.openai.com", path: "/v1", keyEnv: "OPENAI_API_KEY" },
+  "opencode-go": {
+    name: "OpenCode Go",
+    host: "opencode.ai",
+    path: "/zen/go/v1",
+    keyEnv: "OPENCODE_API_KEY",
+  },
 } as const;
 
 export const ProviderId = Schema.Literals(["anthropic", "openai", "opencode-go"]);

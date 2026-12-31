@@ -245,12 +245,16 @@ export const ProgramNote = ({ children }: { readonly children: ReactNode }) => (
 
 type Named = { readonly id: string; readonly title: string };
 
+/** The option of an agent that isn't written yet, among the ids of those that are. */
+const NEW_AGENT = "new";
+
 /** Who or what can do the work. */
 export function ProgramChoices({
   statecharts,
   agents,
   isBusy,
   onDraw,
+  onWriteAgent,
   onChoose,
 }: {
   readonly statecharts: readonly Named[];
@@ -258,6 +262,8 @@ export function ProgramChoices({
   readonly isBusy: boolean;
   /** Makes a statechart for it. */
   readonly onDraw: () => void;
+  /** Goes on to write an agent for it. */
+  readonly onWriteAgent: () => void;
   readonly onChoose: (implementation: ProgramImplementation) => void;
 }) {
   return (
@@ -279,15 +285,13 @@ export function ProgramChoices({
           onChoose={(id) => onChoose({ type: "statechart", id })}
         />
       ) : null}
-      {agents.length > 0 ? (
-        <Choice
-          type="agent"
-          title="Give it to an agent"
-          says="It works from written instructions."
-          options={agents}
-          onChoose={(id) => onChoose({ type: "agent", id })}
-        />
-      ) : null}
+      <Choice
+        type="agent"
+        title="Give it to an agent"
+        says="It works from written instructions."
+        options={[{ id: NEW_AGENT, title: "Write a new one…" }, ...agents]}
+        onChoose={(id) => (id === NEW_AGENT ? onWriteAgent() : onChoose({ type: "agent", id }))}
+      />
       <Choice
         type="code"
         title="Write it in code"

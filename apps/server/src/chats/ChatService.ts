@@ -27,7 +27,7 @@ import {
   type Chats,
   type WriteRunReport,
 } from "@t45/contracts/resources/Chats";
-import { PLAYWRIGHT_CLI_CAPABILITY_ID } from "@t45/contracts/resources/AgentTools";
+import { statechartDrawing } from "@t45/capabilities/statechart-drawing";
 import { NotFound } from "@t45/contracts/resources/errors";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -492,13 +492,15 @@ const make = Effect.fnUntraced(function* (executionModel?: AutomationRuns.Execut
     closeStep: runs.closeStep,
     /** The work that agents do in statecharts' runs. */
     agentPrograms,
-    /** The browser that the agent of a running chat works in, if it does in one. */
+    /** The browser of a chat about a drawing, in which its agent looks at websites. */
     browserIdOf: Effect.fnUntraced(function* (chatId: ChatId) {
       const agentId = (yield* repository.get(chatId))?.agentId;
       const agent = agentId === undefined ? null : yield* agents.get(agentId);
       const origin = yield* origins.get(chatId);
-      return agent?.capabilities.includes(PLAYWRIGHT_CLI_CAPABILITY_ID) && origin
-        ? AgentTurns.browserIdOf(origin)
+      return agent?.capabilities.includes(statechartDrawing.id) &&
+        origin?.kind === "conversation" &&
+        origin.chartAutomationId !== null
+        ? chatId
         : null;
     }),
     returnRunResult: Effect.fnUntraced(function* (chatId: ChatId, result: Schema.Json) {

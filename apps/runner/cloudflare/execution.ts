@@ -53,6 +53,7 @@ const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /** The largest container Cloudflare allows by default, so an agent never waits on CPU or memory. */
 const INSTANCE = { vcpu: 4, memoryMib: 12_288, diskMb: 20_000 };
+export const NO_BROWSER = "This runner has no browsers yet.";
 /** How long a relayed request waits for the server's answer. */
 const RELAY_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -183,6 +184,8 @@ export class Execution extends DurableObject<Env> {
     const container = this.#container;
     const ctx = this.ctx;
     const sandboxId = ctx.id.toString();
+    if (request.browserId !== undefined)
+      return Effect.fail(new ExecutionFailed({ reason: NO_BROWSER }));
     const isOpen = agent.permissions.network === "open";
     const policy: OutboundPolicy = {
       rootId: request.rootId,

@@ -51,6 +51,8 @@ export const ExecutionRequest = Schema.Struct({
    * directly instead of back over the execution's stream. Absent from an older server.
    */
   isServerUrlReachable: Schema.optionalKey(Schema.Boolean),
+  /** The browser whose machine the agent works on: that of its statechart's run. */
+  browserId: Schema.optionalKey(Schema.String),
   /** Trusted execution bindings used by declarations. */
   context: Schema.Record(Schema.String, Schema.String),
   /** Acts for the execution's member on the server; the VM only ever holds a placeholder. */

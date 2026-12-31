@@ -1,7 +1,7 @@
 import { useTranslation } from "~/i18n/locale";
 import { createFileRoute } from "@tanstack/react-router";
 
-import { AgentEditor } from "../components/agents/AgentEditor";
+import { AgentEditorPage } from "../components/agents/AgentEditor";
 import { readTrail } from "../components/settings/programPlaces";
 import { ProgramUses, WayBack } from "../components/settings/ProgramTrail";
 import { WorkFrame } from "../components/work/WorkFrame";
@@ -24,7 +24,7 @@ function EditAgentView() {
           <ProgramUses type="agent" id={agentId} from={from} />
         </div>
       )}
-      <AgentEditor agentId={agentId} />
+      <AgentEditorPage agentId={agentId} />
     </WorkFrame>
   );
 }
