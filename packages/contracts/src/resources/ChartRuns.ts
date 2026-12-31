@@ -21,7 +21,7 @@ import { NotFound } from "./errors.ts";
 export const ChartRunView = Schema.Struct({
   run: ChartRun,
   actors: Schema.Array(RunActor),
-  /** The files that its data names. */
+  /** The files that it holds, such as those that its data names. */
   files: Schema.Array(Schema.Struct(Struct.pick(Attachment.fields, ["id", "name"]))),
 });
 export type ChartRunView = typeof ChartRunView.Type;

@@ -7,6 +7,7 @@ import type {
   CapabilitySettings,
   ExecutionUpdate,
   RunUpdate,
+  StuckPage,
 } from "@t45/contracts/resources/Runner";
 import type { ActorState, Code, Reply, SendOptions, Statechart } from "@t45/execution-engine/core";
 import { makeHost, type SavedChange } from "@t45/execution-engine/host";
@@ -52,6 +53,8 @@ type Hosting = {
     run: StartedRun,
   ) => Effect.Effect<ReadonlyMap<string, CapabilitySettings>, string>;
   readonly onUpdate?: (run: StartedRun, update: ExecutionUpdate) => Effect.Effect<void>;
+  /** Keeps the page where a program's browser got no further. */
+  readonly keepPage?: (run: StartedRun, page: StuckPage) => Effect.Effect<void>;
   /** Does the work of a capability's tool that only the server can do. */
   readonly answerCall?: (run: StartedRun, call: CapabilityCall) => Effect.Effect<CapabilityAnswer>;
   /** At start, once every chart resumed: settling old rows, giving out queue places. */
@@ -163,7 +166,8 @@ const make = Effect.gen(function* () {
       isWrittenCode(implementation) ? implementation.bundle : bundles.get(implementation),
     settingsOf: (run) => Effect.flatMap(hostingOf(run), ({ settingsOf }) => settingsOf(run)),
     onUpdate: (run, { update }: { readonly _tag: "Update"; readonly update: RunUpdate }) =>
-      Effect.flatMap(hostingOf(run), ({ onUpdate, answerCall }) => {
+      Effect.flatMap(hostingOf(run), ({ onUpdate, keepPage, answerCall }) => {
+        if (update._tag === "stuckPage") return keepPage?.(run, update) ?? Effect.void;
         if (update._tag !== "capabilityCall") return onUpdate?.(run, update) ?? Effect.void;
         if (!answerCall) return Effect.die(new Error(`Nobody answers "${update.capability}".`));
         return answerCall(run, update).pipe(

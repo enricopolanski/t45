@@ -6,6 +6,7 @@
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { AttachmentId } from "./Attachment.ts";
 import { Blueprint } from "./Blueprint.ts";
 import { ChartAutomation, ChartAutomationId } from "./ChartAutomation.ts";
 import { ChatId } from "./Chat.ts";
@@ -64,6 +65,13 @@ const RunCommand = Schema.Struct({
 });
 export type RunCommand = typeof RunCommand.Type;
 
+/** The page where a step in the browser got no further, as files that the run holds. */
+export const StuckPage = Schema.Struct({
+  html: AttachmentId,
+  screenshot: Schema.NullOr(AttachmentId),
+});
+export type StuckPage = typeof StuckPage.Type;
+
 /** The run's own actor, or one that does the work of a step under it. */
 export const RunActor = Schema.Struct({
   /** One that another actor started has that one's id, then `/<seq>.<n>`. */
@@ -82,6 +90,8 @@ export const RunActor = Schema.Struct({
   log: Schema.Array(RunCommand),
   /** Where its agent works, if it is one. */
   chatId: Schema.NullOr(ChatId),
+  /** Where its browser got no further, if it is a step in one. */
+  stuckPage: Schema.NullOr(StuckPage),
 });
 export type RunActor = typeof RunActor.Type;
 

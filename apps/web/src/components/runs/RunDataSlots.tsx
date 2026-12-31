@@ -10,6 +10,8 @@ import { describeFailure } from "../../lib/failures";
 import { api } from "../../rpc/api";
 import { apiQuery, useApiQuery } from "../../state/rpc";
 import { formatRecordValue, RecordLink, RecordPicker } from "../collections/Records";
+import { attachmentUrl } from "../../lib/attachmentUrl";
+import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
 import { MarkdownText } from "../markdown/MarkdownText";
 import { Button } from "../ui/button";
 import { ErrorText } from "../ui/error-text";
@@ -36,6 +38,7 @@ export function RunDataSlots({
       renderFile: (id) => <RunFile id={id} files={files} />,
       renderRecord: (record) => <RunRecord {...record} />,
       renderMarkdown: (text) => <MarkdownText text={text} />,
+      renderStuckPage: (page) => <StuckPage files={files} {...page} />,
       renderFileInput: (input) => <FileInput files={files} {...input} />,
       renderRecordInput: (input) => <RecordInput {...input} />,
     }),
@@ -48,6 +51,38 @@ function RunFile({ id, files }: { readonly id: string; readonly files: Files }) 
   const t = useTranslation();
   return (
     <AttachmentLink attachment={files.find((file) => file.id === id) ?? { id, name: t("File") }} />
+  );
+}
+
+/** The page where a step got no further: how it looked, and its HTML as a file. */
+function StuckPage({
+  html,
+  screenshot,
+  files,
+}: Parameters<Slots["renderStuckPage"]>[0] & { readonly files: Files }) {
+  const t = useTranslation();
+  const [isExpanded, setIsExpanded] = useState(false);
+  const image = screenshot && { src: attachmentUrl({ id: screenshot }), name: t("Screenshot") };
+  return (
+    <div className="grid justify-items-start gap-1.5">
+      {image && (
+        <button
+          type="button"
+          aria-label={t("Open {0}", image.name)}
+          className="cursor-zoom-in overflow-hidden rounded border hover:border-ring"
+          onClick={() => setIsExpanded(true)}
+        >
+          <img src={image.src} alt={image.name} className="max-h-48 object-contain" />
+        </button>
+      )}
+      <RunFile id={html} files={files} />
+      {image && isExpanded && (
+        <ExpandedImageDialog
+          gallery={{ images: [image], index: 0 }}
+          onClose={() => setIsExpanded(false)}
+        />
+      )}
+    </div>
   );
 }
 

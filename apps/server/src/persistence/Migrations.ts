@@ -17,6 +17,7 @@ import Migration0009 from "./Migrations/009_CollectionDataTypes.ts";
 import Migration0010 from "./Migrations/010_ChartRuns.ts";
 import Migration0011 from "./Migrations/011_WebsiteLogins.ts";
 import Migration0012 from "./Migrations/012_WebsiteLoginDetails.ts";
+import Migration0013 from "./Migrations/013_StuckPages.ts";
 
 /**
  * Append only. The migrator skips every id up to the highest a database has recorded, so a
@@ -35,6 +36,7 @@ const migrations = [
   [10, "ChartRuns", Migration0010],
   [11, "WebsiteLogins", Migration0011],
   [12, "WebsiteLoginDetails", Migration0012],
+  [13, "StuckPages", Migration0013],
 ] as const;
 
 const migrate = Migrator.make({});

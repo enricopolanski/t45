@@ -6,6 +6,7 @@
  * another user: it can't look into the browser, which knows the login's password.
  */
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 
 import { BROWSERLESS } from "@t45/capabilities/browser";
 import { Browser as BrowserCapability } from "@t45/charts/capabilities/Browser";
@@ -26,6 +27,7 @@ import {
   type BrowserWork,
   ExecutionFailed,
   type ExecutionRequest,
+  type StuckPage,
 } from "@t45/contracts/resources/Runner";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -165,12 +167,27 @@ type Holder = {
 };
 
 /** What goes wrong in a command, as Playwright CLI says it, without how it got there. */
-const readError = (output: string) =>
-  output
+const readError = (printed: string) => {
+  const output = NodeUtil.stripVTControlCharacters(printed);
+  // A command that it can't read, after how to write one.
+  const [, misread] = /^error: (.+)$/mu.exec(output) ?? [];
+  // It tries until time is up, and says each time what is in the way.
+  const obstacle = [
+    ...output.matchAll(/- (<.+ intercepts pointer events|element is (?:not|out).+)$/gmu),
+  ]
+    .at(-1)?.[1]
+    ?.replace(/(?: from (<.+) subtree)? intercepts pointer events/u, (_, around?: string) =>
+      around === undefined ? " lies over it" : ` in ${around} lies over it`,
+    );
+  const [problem = ""] = output
     .replace(/^### Error\s+/u, "")
     .replace(/^(?:\w*Error: )?(?:\w+\.\w+: )?/u, "")
-    .split("\n")[0]!
-    .slice(0, 300);
+    .split(/\nCall log:|\n\n/u);
+  const reason = misread?.startsWith("too many arguments")
+    ? "it has too many parts. What has spaces in it needs quotes around it."
+    : misread;
+  return (reason ?? obstacle ?? problem).replace(/\s+/gu, " ").trim().slice(0, 300);
+};
 
 const call = <Name extends keyof InPage>(
   browser: Browser,
@@ -215,6 +232,24 @@ const fillPage = ({ when, reads, ...page }: KnownPage, data: unknown): KnownPage
   }),
   ...(reads && { reads: Record.map(reads, (reading) => fillReading(reading, data)) }),
 });
+
+/** Why the page isn't one of those that the step knows, by what it looked for. */
+function tellMissing(
+  { address, lacking }: Extract<Recognised, { readonly address: string }>,
+  pages: readonly KnownPage[],
+) {
+  if (lacking !== null)
+    return `The page for "${lacking.answer}" was there on ${address}, but without anything to read as "${lacking.field}".`;
+  const signs = pages.flatMap(({ when: { address, says, shows } = {} }) => {
+    const all = [
+      ...(says === undefined ? [] : [`the text "${says}"`]),
+      ...(shows === undefined ? [] : [`the element ${shows}`]),
+      ...(address === undefined ? [] : [`an address with "${address}"`]),
+    ];
+    return all.length === 0 ? [] : [all.join(" and ")];
+  });
+  return `${address} didn't show in time: ${signs.join(", or ")}.`;
+}
 
 const make = Effect.gen(function* () {
   const token = yield* Config.schema(
@@ -604,7 +639,7 @@ const make = Effect.gen(function* () {
       yield* perform(browser, { name, options, args: filled }).pipe(
         Effect.catchIf(
           ({ isSandboxGone }) => !isSandboxGone && targets > 0,
-          ({ reason }) => fail(`"${name} ${target}" didn't work: ${reason}`),
+          ({ reason }) => fail(`"${[name, ...filled].join(" ")}" didn't work: ${reason}`),
         ),
       );
     }
@@ -649,57 +684,87 @@ const make = Effect.gen(function* () {
     return yield* change(browserId, holder, step, next);
   });
 
-  const runStep = ({ browserId, step, login }: BrowserWork, input: unknown) =>
+  type KeepPage = (page: StuckPage) => Effect.Effect<void>;
+  const capture = ({ browser }: Holder, keepPage: KeepPage) =>
+    browser === undefined
+      ? Effect.void
+      : call(browser, "capture").pipe(
+          Effect.flatMap(({ html, screenshot }) =>
+            keepPage({
+              _tag: "stuckPage",
+              html,
+              screenshot: screenshot === null ? null : Buffer.from(screenshot, "base64"),
+            }),
+          ),
+          Effect.timeout("30 seconds"),
+          // What the step comes to doesn't depend on it.
+          Effect.catch(Effect.logWarning),
+        );
+
+  /** `keepPage` gets the page where the step gets no further: it fails there, or expected another. */
+  const runStep = (
+    { browserId, step, login }: BrowserWork,
+    input: unknown,
+    keepPage: KeepPage = () => Effect.void,
+  ) =>
     work(
       browserId,
-      Effect.fnUntraced(function* (holder) {
-        if (step.pause !== undefined) yield* turns.setPause(browserId, step.pause);
-        const data = {
-          ...(input as object | null),
-          ...(login && {
-            login: {
-              username: login.username,
-              password: PASSWORD,
-              customerNumber: login.customerNumber,
-              email: login.email,
-            },
-          }),
-        };
-        const waitMs = (step.waits ?? DEFAULT_WAIT_SECONDS) * 1000;
-        const pages = step.pages.map((page) => fillPage(page, data));
-        let browser = yield* settle(browserId, holder, step, login);
-        for (let count = 1; ; count++) {
-          // Another browser elsewhere comes from another address, which the website may let through.
-          const hasOthers =
-            browser.kind === "browserless" && count < MAX_BROWSERS && opensWebsite(step);
-          const checkMs = browser.kind === "browserless" ? CHECK_MS : 0;
-          const found: Recognised | null = yield* doCommands(browser, step, data).pipe(
-            Effect.andThen(call(browser, "recognise", { pages, waitMs, checkMs })),
-            // This one's own way out is broken, and stays so for every website.
-            Effect.catchIf(
-              ({ reason }) => hasOthers && reason.includes("ERR_TUNNEL_CONNECTION_FAILED"),
-              () => Effect.succeed(null),
-            ),
-          );
-          const answerWith = (answer: string | undefined, orElse: string) =>
-            answer === undefined ? fail(orElse) : Effect.succeed({ answer, data: null });
-          if (found !== null) {
-            if ("page" in found)
-              return { answer: step.pages[found.page]!.answer, data: found.data };
-            if ("address" in found)
-              return yield* answerWith(
-                step.pages.find(({ when }) => when === undefined)?.answer,
-                `None of what the step knows was there in time on ${found.address}.`,
-              );
-            if (!hasOthers)
-              return yield* answerWith(
-                step.pages.find(({ when }) => when?.isBlocked)?.answer,
-                "The website keeps the browser out.",
-              );
+      Effect.fnUntraced(
+        function* (holder) {
+          if (step.pause !== undefined) yield* turns.setPause(browserId, step.pause);
+          const data = {
+            ...(input as object | null),
+            ...(login && {
+              login: {
+                username: login.username,
+                password: PASSWORD,
+                customerNumber: login.customerNumber,
+                email: login.email,
+              },
+            }),
+          };
+          const waitMs = (step.waits ?? DEFAULT_WAIT_SECONDS) * 1000;
+          const pages = step.pages.map((page) => fillPage(page, data));
+          let browser = yield* settle(browserId, holder, step, login);
+          for (let count = 1; ; count++) {
+            // Another browser elsewhere comes from another address, which the website may let through.
+            const hasOthers =
+              browser.kind === "browserless" && count < MAX_BROWSERS && opensWebsite(step);
+            const checkMs = browser.kind === "browserless" ? CHECK_MS : 0;
+            const found: Recognised | null = yield* doCommands(browser, step, data).pipe(
+              Effect.andThen(call(browser, "recognise", { pages, waitMs, checkMs })),
+              // This one's own way out is broken, and stays so for every website.
+              Effect.catchIf(
+                ({ reason }) => hasOthers && reason.includes("ERR_TUNNEL_CONNECTION_FAILED"),
+                () => Effect.succeed(null),
+              ),
+            );
+            const answerWith = (answer: string | undefined, orElse: string) =>
+              answer === undefined
+                ? fail(orElse)
+                : Effect.as(capture(holder, keepPage), { answer, data: null });
+            if (found !== null) {
+              if ("page" in found)
+                return { answer: step.pages[found.page]!.answer, data: found.data };
+              if ("address" in found)
+                return yield* answerWith(
+                  step.pages.find(({ when }) => when === undefined)?.answer,
+                  tellMissing(found, pages),
+                );
+              if (!hasOthers)
+                return yield* answerWith(
+                  step.pages.find(({ when }) => when?.isBlocked)?.answer,
+                  "The website keeps the browser out.",
+                );
+            }
+            browser = yield* change(browserId, holder, step, browser);
           }
-          browser = yield* change(browserId, holder, step, browser);
-        }
-      }),
+        },
+        (work, holder) =>
+          Effect.tapError(work, ({ isSandboxGone }) =>
+            isSandboxGone ? Effect.void : capture(holder, keepPage),
+          ),
+      ),
     );
 
   /** What Playwright CLI answers, with the page that it only names a file for. */
@@ -740,11 +805,11 @@ const make = Effect.gen(function* () {
   });
 
   /** The browser outlives the program: the run's next step goes on in it. */
-  const implementation = implementationOf(BrowserCapability, ({ settings }) =>
+  const implementation = implementationOf(BrowserCapability, ({ settings, update }) =>
     Effect.succeed({
       runStep: ({ data }) =>
         settings?._tag === "Browser"
-          ? Effect.mapError(runStep(settings.work, data), ({ reason }) => reason)
+          ? Effect.mapError(runStep(settings.work, data, update), ({ reason }) => reason)
           : Effect.fail("The run has no browser step."),
     }),
   );

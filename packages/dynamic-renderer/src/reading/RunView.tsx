@@ -2,7 +2,7 @@ import { ReactFlowProvider } from "@xyflow/react";
 import { getTryAgainTag, type RunActor } from "@t45/contracts/models/ChartRun";
 import type * as Schema from "effect/Schema";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, use, useEffect, useMemo, useRef, useState } from "react";
 
 import { getContract } from "../model/programs.ts";
 import { type BlueprintMessage, findState, getFields, getProgramsOf } from "../model/blueprint.ts";
@@ -14,7 +14,7 @@ import { getProgramLook } from "./programLooks.ts";
 import { ReadingView, type Standing } from "./ReadingView.tsx";
 import { listNow, nameEntry, type Now, readPayload, tellMove, tellNow } from "./runWords.ts";
 import { Sheet, useShowStep } from "./Sheet.tsx";
-import { Values } from "./Values.tsx";
+import { DataSlotsContext, Values } from "./Values.tsx";
 import { toTitle } from "./words.ts";
 
 /** What nobody has decided about a drawing says nothing about a run of it. */
@@ -360,6 +360,7 @@ function Happened({
   readonly move: Move;
   readonly drawing: ChartProgress["drawing"];
 }) {
+  const slots = use(DataSlotsContext);
   const { title, reasons, isWrong, fields, values } = tellMove(drawing.blueprint, move);
   const words = (
     <span className="grid grid-cols-[4.5rem_1fr]">
@@ -397,6 +398,9 @@ function Happened({
           </div>
         </details>
       )}
+      {move.stuckPage && slots ? (
+        <div className="pb-2 pl-[4.5rem]">{slots.renderStuckPage(move.stuckPage)}</div>
+      ) : null}
     </li>
   );
 }

@@ -244,8 +244,16 @@ export const CapabilityAnswer = Schema.Union([
 ]);
 export type CapabilityAnswer = typeof CapabilityAnswer.Type;
 
+/** The page where a step in the browser got no further, for people to see why. */
+export const StuckPage = Schema.TaggedStruct("stuckPage", {
+  html: Schema.String,
+  /** A JPEG; null when the page couldn't be drawn. */
+  screenshot: Schema.NullOr(Schema.Uint8Array),
+});
+export type StuckPage = typeof StuckPage.Type;
+
 /** What a capability tells T45 beside the program's messages, such as an agent's transcript. */
-export const RunUpdate = Schema.Union([ExecutionUpdate, CapabilityCall]);
+export const RunUpdate = Schema.Union([ExecutionUpdate, StuckPage, CapabilityCall]);
 export type RunUpdate = typeof RunUpdate.Type;
 
 export const RunEvent = Schema.Union([

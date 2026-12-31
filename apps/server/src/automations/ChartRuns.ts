@@ -21,6 +21,7 @@ import {
   getTryAgainTag,
 } from "@t45/contracts/models/ChartRun";
 import { PLAYWRIGHT_CLI_CAPABILITY_ID } from "@t45/contracts/resources/AgentTools";
+import type { AttachmentUploadInput } from "@t45/contracts/resources/Attachments";
 import type { ChartRunView } from "@t45/contracts/resources/ChartRuns";
 import { NotFound } from "@t45/contracts/resources/errors";
 import type { CapabilitySettings, ExecutionFailed } from "@t45/contracts/resources/Runner";
@@ -242,10 +243,11 @@ const make = Effect.gen(function* () {
   });
 
   const readActors = Effect.fnUntraced(function* (id: ChartRunId) {
-    const [tree, commands, chats] = yield* Effect.all([
+    const [tree, commands, chats, stuckPages] = yield* Effect.all([
       actors.listTree(id),
       actors.listTreeCommands(id),
       agentPrograms.chatsOf(id),
+      repository.listStuckPages(id),
     ]);
     const logs = Map.groupBy(commands, ({ actor }) => actor);
     return tree.map(({ id: actor, chart, state, runs, isAtEnd, stop, startedAt }): RunActor => ({
@@ -266,6 +268,7 @@ const make = Effect.gen(function* () {
         state,
       })),
       chatId: chats.get(actor) ?? null,
+      stuckPage: stuckPages.get(actor) ?? null,
     }));
   });
 
@@ -323,6 +326,41 @@ const make = Effect.gen(function* () {
     }),
     // Only agents tell more than their program's messages.
     onUpdate: (run, update) => agentPrograms.onUpdate(run, update),
+    keepPage: Effect.fnUntraced(
+      function* ({ actor }, { html, screenshot }) {
+        const { run, name } = (yield* locate(actor))!;
+        const keep = (input: AttachmentUploadInput, bytes: Uint8Array) =>
+          Effect.map(
+            attachments.upload(input, run.startedByUserId, Stream.succeed(bytes)),
+            ({ id }) => id,
+          );
+        const title = toWords(name!);
+        const text = new TextEncoder().encode(html);
+        const page = {
+          html: yield* keep(
+            { type: "file", name: `${title}.html`, mimeType: "text/html", sizeBytes: text.length },
+            text,
+          ),
+          screenshot:
+            screenshot &&
+            (yield* keep(
+              {
+                type: "image",
+                name: `${title}.jpg`,
+                mimeType: "image/jpeg",
+                sizeBytes: screenshot.length,
+              },
+              screenshot,
+            )),
+        };
+        const files = Object.values(page).filter((id) => id !== null);
+        yield* attachments
+          .holdForRun(run.id, files, run.startedByUserId)
+          .pipe(Effect.andThen(repository.saveStuckPage(actor, page)), sql.withTransaction);
+      },
+      // The step goes on as it would have, only without the page for people to look at.
+      Effect.catchCause((cause) => Effect.logWarning("Keeping a step's page failed.", cause)),
+    ),
     answerCall: Effect.fnUntraced(function* (run, call) {
       const started = yield* repository.get(ChartRunId.make(rootOf(run.actor)));
       const person = started && (yield* activeActor(started.startedByUserId));

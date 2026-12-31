@@ -6,6 +6,7 @@ import {
   type RunActor,
   type RunDrawing,
   type RunProgram,
+  type StuckPage,
 } from "@t45/contracts/models/ChartRun";
 import type * as Schema from "effect/Schema";
 
@@ -61,6 +62,8 @@ export type Move = {
   readonly isUpdate: boolean;
   /** What it has there since, by the names of its fields. */
   readonly data: JsonObject;
+  /** Where the browser of the step that sent it got no further, if that is why. */
+  readonly stuckPage: StuckPage | null;
   /** The actor that does the work it started there, if a statechart, an agent or a person does. */
   readonly started: RunActor | null;
   /** The entries that it went through there one by one, if it does. `started` works for the last. */
@@ -192,9 +195,10 @@ function readProgress(
 
   const accepted = actor.log.filter(({ refusal }) => refusal === null);
   for (const command of accepted) {
-    const { seq, at, tag, payload } = command;
+    const { seq, at, sender, tag, payload } = command;
     const after = readActive(blueprint, command.state);
-    const move = { seq, at, tag, payload };
+    const stuckPage = actors.find(({ id }) => id === sender)?.stuckPage ?? null;
+    const move = { seq, at, tag, payload, stuckPage };
     const findStarted = (program: string | undefined): Pick<Move, "started" | "tries"> => {
       const started =
         actors.find((one) => one.program === program && one.id.startsWith(`${actor.id}/${seq}.`)) ??

@@ -1,5 +1,10 @@
 import type { ChartAutomationId } from "@t45/contracts/models/ChartAutomation";
-import { ChartRun, type ChartRunId, type ChartRunStatus } from "@t45/contracts/models/ChartRun";
+import {
+  ChartRun,
+  type ChartRunId,
+  type ChartRunStatus,
+  StuckPage,
+} from "@t45/contracts/models/ChartRun";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -13,6 +18,9 @@ const COLUMNS = `id, automation_id AS "automationId", title, started_by_user_id 
     ELSE jsonb_build_object('ticketId', ticket_id, 'stepId', step_id) END AS step,
   is_automatic AS "isAutomatic", started_at AS "startedAt", ended_at AS "endedAt", status`;
 const decodeRows = Schema.decodeUnknownEffect(Schema.Array(ChartRun));
+const decodeStuckPages = Schema.decodeUnknownEffect(
+  Schema.Array(Schema.Struct({ actor: Schema.String, ...StuckPage.fields })),
+);
 const encode = Schema.encodeSync(ChartRun);
 const encodeInput = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 
@@ -59,6 +67,17 @@ const make = Effect.gen(function* () {
     saveStatus: (id: ChartRunId, status: ChartRunStatus, endedAt: DateTime.Utc | null) =>
       sql`UPDATE chart_runs SET status = ${status}, ended_at = ${endedAt && DateTime.formatIso(endedAt)}
         WHERE id = ${id} AND ${isOpen}`.pipe(Effect.asVoid, Effect.orDie),
+    saveStuckPage: (actor: string, { html, screenshot }: StuckPage) =>
+      sql`INSERT INTO chart_stuck_pages (actor_id, html_id, screenshot_id)
+        VALUES (${actor}, ${html}, ${screenshot})`.pipe(Effect.asVoid, Effect.orDie),
+    /** By the actors of the run whose step it is. */
+    listStuckPages: (id: ChartRunId) =>
+      sql`SELECT actor_id AS actor, html_id AS html, screenshot_id AS screenshot
+        FROM chart_stuck_pages WHERE starts_with(actor_id, ${`${id}/`})`.pipe(
+        Effect.flatMap(decodeStuckPages),
+        Effect.map((pages) => new Map(pages.map(({ actor, ...page }) => [actor, page]))),
+        Effect.orDie,
+      ),
   };
 });
 

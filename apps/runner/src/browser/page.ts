@@ -149,8 +149,22 @@ export type Recognised =
   | { readonly page: number; readonly data: Schema.Json }
   /** Kept out by the website. */
   | { readonly isBlocked: true }
-  /** None of them in time. */
-  | { readonly address: string };
+  /** None of them in time. One may have been there but for what the step reads as `field`. */
+  | {
+      readonly address: string;
+      readonly lacking: { readonly answer: string; readonly field: string } | null;
+    };
+
+/** What a page lacks that otherwise is one of those that the step knows. */
+async function findLacking(page: Page, text: string, known: readonly KnownPage[]) {
+  for (const { reads = {}, ...one } of known) {
+    if ((await readAs(page, text, one)) === undefined) continue;
+    for (const [field, reading] of Object.entries(reads))
+      if ((await readAll(page, page, { [field]: reading })) === undefined)
+        return { answer: one.answer, field };
+  }
+  return null;
+}
 
 const inPage = {
   getAddress: async (page: Page) => page.url(),
@@ -198,10 +212,47 @@ const inPage = {
           // The page went on to another one while it was read.
           if (isLate || !/destroyed|closed|navigat|detached/iu.test(String(error))) throw error;
         }
-        if (isLate) return { address: page.url() };
+        if (isLate) return { address: page.url(), lacking: await findLacking(page, text, known) };
       }
       await sleep(POLL_MS);
     }
+  },
+
+  /** The page as it is, to look at elsewhere: there, its styles and pictures load but no code runs. */
+  async capture(page: Page) {
+    const html = await page.evaluate(() => {
+      const shadowRoots: ShadowRoot[] = [];
+      const visit = (root: Document | ShadowRoot) => {
+        for (const { shadowRoot } of root.querySelectorAll("*")) {
+          if (shadowRoot === null) continue;
+          shadowRoots.push(shadowRoot);
+          visit(shadowRoot);
+        }
+      };
+      visit(document);
+      const { documentElement: root, baseURI } = document;
+      const base = document.createElement("base");
+      base.href = baseURI;
+      const top = `<meta charset="utf-8">${base.outerHTML}<meta http-equiv="Content-Security-Policy" content="script-src 'none'">`;
+      const inside = root
+        .getHTML({ shadowRoots })
+        .replace(/<head[^>]*>/u, (head) => `${head}${top}`)
+        // Some websites write down there what is typed.
+        .replace(/<input[^>]*type="password"[^>]*>/gu, (field) =>
+          field.replace(/ value="[^"]*"/u, ""),
+        );
+      return (root.cloneNode(false) as Element).outerHTML.replace(
+        "></html>",
+        () => `>${inside}</html>`,
+      );
+    });
+    const screenshot = await page
+      .screenshot({ type: "jpeg", quality: 75, timeout: 10_000 })
+      .catch(() => undefined);
+    return {
+      html: `<!doctype html>\n${html}`,
+      screenshot: screenshot?.toString("base64") ?? null,
+    };
   },
 
   /** Whether the page shows the element, or does within that time. */

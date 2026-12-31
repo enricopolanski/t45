@@ -1,3 +1,4 @@
+import type { StuckPage } from "@t45/contracts/models/ChartRun";
 import { createContext, type ReactNode, use } from "react";
 
 import type { Field, FieldType } from "../model/blueprint.ts";
@@ -15,6 +16,8 @@ export const DataSlotsContext = createContext<
         readonly recordKey: string;
       }) => ReactNode;
       readonly renderMarkdown: (text: string) => ReactNode;
+      /** The page where a step in the browser got no further, to look at. */
+      readonly renderStuckPage: (page: StuckPage) => ReactNode;
       /** Asks for a file, or for several. */
       readonly renderFileInput: (input: {
         readonly label: string;

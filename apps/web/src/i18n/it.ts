@@ -1084,6 +1084,7 @@ export const it = {
   "Save workflow": "Salva flusso",
   "Scripts and references next to SKILL.md. Files starting with #! are executable.":
     "Script e riferimenti accanto a SKILL.md. I file che iniziano con #! sono eseguibili.",
+  Screenshot: "Schermata",
   "Scroll to end": "Scorri fino alla fine",
   Search: "Ricerca",
   "Search in": "Cerca in",

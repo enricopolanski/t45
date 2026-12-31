@@ -9,6 +9,7 @@ import type {
   CapabilitySettings,
   ExecutionFailed,
   ExecutionUpdate,
+  StuckPage,
 } from "@t45/contracts/resources/Runner";
 import type { Need, Tools, ToolsOf } from "@t45/execution-engine/core";
 import { makeTools } from "@t45/execution-engine/guest";
@@ -22,7 +23,7 @@ import type { Machine } from "./Place.ts";
 export type CapabilityRun = {
   readonly settings: CapabilitySettings | null;
   readonly machine: Machine | undefined;
-  readonly update: (update: ExecutionUpdate) => Effect.Effect<void>;
+  readonly update: (update: ExecutionUpdate | StuckPage) => Effect.Effect<void>;
   /** Has the T45 server do the work of a tool. */
   readonly ask: (
     call: Pick<CapabilityCall, "capability" | "tool" | "input">,

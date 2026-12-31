@@ -81,6 +81,7 @@ const follow = Effect.fnUntraced(function* (
           startedAt: 0,
           log,
           chatId: null,
+          stuckPage: null,
         },
       ]);
       return { ...charts.get("run")!, status: getRunStatus(charts) };
