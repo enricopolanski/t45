@@ -2,7 +2,9 @@
 
 A collection keeps data that people and agents reuse across tasks, such as product listings checked on a shop. Admins open it under **Settings › Collections**.
 
-An admin creates a collection with **New collection**: a title, fields defined like a step's fields, and a primary key, the text or link field whose value identifies a record. Admins and the members a collection lists see and edit its records; nobody else sees the collection.
+An admin creates a collection with **New collection**: a title, fields defined like a step's fields, and a primary key, the text or link field whose value identifies a record. Admins and the members a collection lists see and edit its records; nobody else sees the collection. No two collections have the same title.
+
+To keep records of something defined under **Settings › Data types**, such as suppliers, choose **New collection** on that data type. The collection has exactly its fields; in the collection you only choose how they show. When the data type changes, its collections change with it, and so do their records: a text that is a number becomes one, a single value becomes a list of one. If something has no place any more, such as the values of data you removed, you see what and in how many records, and nothing changes until you accept that. Data that is a collection's primary key can't go. A data type stays as long as a collection has it.
 
 Use **New record** to add a record, and click a record to change it. Saving a record whose key the collection already holds replaces that record, files included. **Delete record** on a record's page removes it with its files; while a record of another collection or a ticket's step links it, it stays until those links are gone. Search finds records by any of their text values.
 
@@ -12,7 +14,7 @@ Admins can turn on **Reorder** above the collection's table and use the arrows a
 
 Once a collection has records, its admin can add fields, change which show in the table, remove a field no record holds, and add, rename or remove a select's options as long as no record holds one it loses, but can't otherwise change the fields it has or its primary key. A select set to **Multiple choices** holds several of its options, and filtering on one finds the records holding it.
 
-A field of type **Link** names one record of another collection, such as the shop product a sheet of technical data describes; clicking it opens that record. Once set, a link can be removed but not pointed to another record: remove it and save first. With a link as its primary key, a collection holds at most one record per linked record.
+A field of type **Link** names one record of another collection, such as the shop product a sheet of technical data describes; clicking it opens that record. In a data type, choose a collection under **Records of collections** for the same. The record it leads to lists what links it under **Linked from**. Once set, a link can be removed but not pointed to another record: remove it and save first. With a link as its primary key, a collection holds at most one record per linked record.
 
 ## Records in a step
 

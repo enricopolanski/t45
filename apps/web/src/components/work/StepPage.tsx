@@ -1,6 +1,10 @@
 import { useLocalizedView, useTranslation } from "~/i18n/locale";
-import type { AutomationId } from "@t45/contracts/models/Automation";
-import { AutomationSkipReason, openProposals } from "@t45/contracts/models/Workflow";
+import type { ChartRun as ChartRunModel } from "@t45/contracts/models/ChartRun";
+import {
+  AutomationSkipReason,
+  openProposals,
+  type StepAutomationId,
+} from "@t45/contracts/models/Workflow";
 import { StringId } from "@t45/contracts/models/primitives";
 import type {
   FieldValue,
@@ -16,10 +20,8 @@ import { AtomRegistry } from "effect/reactivity";
 import {
   CalendarIcon,
   CheckIcon,
-  CircleCheckIcon,
   CircleDotIcon,
   CircleIcon,
-  CircleStopIcon,
   CircleXIcon,
   FileChartColumnIncreasing,
   LoaderCircleIcon,
@@ -52,6 +54,7 @@ import { ErrorText } from "../ui/error-text";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
 import { MarkdownText } from "../markdown/MarkdownText";
 import { ProgressReport, useReportText } from "../ProgressReport";
+import { ChartRun } from "../runs/ChartRun";
 import { ActorName } from "./ActorAvatar";
 import { AssigneePicker } from "./AssigneePicker";
 import { CardFold } from "./CardFold";
@@ -62,6 +65,7 @@ import { StepComments } from "./StepConversation";
 import { StepChatPanel, stepChats } from "./StepChatPanel";
 import { StepRecordsContext } from "./StepRecords";
 import { ProposalReview } from "./ProposalReview";
+import { RUN_STATUSES } from "./runStatuses";
 import { RecordEntryReview } from "./RecordEntryReview";
 import { attachStepFile, FieldInputs, type FileEntry, StepFields, uploadFile } from "./StepFields";
 import { ConfirmedRecord, ReadOnlyStepFieldCard } from "./StepInputs";
@@ -199,16 +203,21 @@ export function StepPage({
   const actions = stepActions(view.ticket, view.step, view.canCancelTicket);
   const step = { stepId: view.step.id };
   const isHistorical = view.completedStep !== undefined;
-  const runs = view.automations.flatMap((automation) => automation.runs);
+  const agentRuns = view.automations.flatMap((automation) =>
+    automation.kind === "agent" ? automation.runs : [],
+  );
+  const startedCharts = view.automations.flatMap((automation) =>
+    automation.kind === "statechart" && automation.runs.length > 0 ? [automation] : [],
+  );
   const tabKey = [
     view.step.id,
-    ...runs.flatMap((run) => (run.report === null ? [] : [run.chatId])),
+    ...agentRuns.flatMap((run) => (run.report === null ? [] : [run.chatId])),
   ].join(" ");
   const setPickedTab = (tab: "progress" | "data") => setPicked({ key: tabKey, tab });
   // A completed step, or one its automations have worked on, opens on its progress.
   const tab =
     (picked?.key === tabKey ? picked.tab : null) ??
-    (isHistorical || runs.length > 0 ? "progress" : "data");
+    (isHistorical || agentRuns.length > 0 || startedCharts.length > 0 ? "progress" : "data");
   const incomplete = view.subSteps.filter((step) => step.status.type !== "completed");
   const reviewFields = view.recordReviews.flatMap((review) => {
     const group = view.fields.find((field) => field.key === review.groupFieldId);
@@ -507,8 +516,17 @@ export function StepPage({
               </p>
             ) : null}
             {error && <ErrorText text={error} />}
-            <TabsPanel value="progress">
-              <StepProgress view={view} />
+            {/* What people have typed for a statechart stays while they look something up in the data. */}
+            <TabsPanel value="progress" keepMounted={startedCharts.length > 0}>
+              <div className="flex flex-col gap-5">
+                {startedCharts.map(({ id, runs }) => (
+                  // A new run opens, whichever one was looked at before.
+                  <StepChartRuns key={`${id} ${runs[0]?.id}`} runs={runs} />
+                ))}
+                {agentRuns.length > 0 || startedCharts.length === 0 ? (
+                  <StepProgress view={view} />
+                ) : null}
+              </div>
             </TabsPanel>
             {/* Kept mounted, so the fields keep their state while the Progress tab shows. */}
             <TabsPanel value="data" keepMounted>
@@ -727,13 +745,6 @@ function StepHistory({ view }: { readonly view: StepView }) {
   );
 }
 
-export const RUN_STATUSES = {
-  running: { label: "Running", Icon: LoaderCircleIcon, tone: "animate-spin text-info" },
-  completed: { label: "Completed", Icon: CircleCheckIcon, tone: "text-success-foreground" },
-  failed: { label: "Failed", Icon: CircleXIcon, tone: "text-destructive-foreground" },
-  stopped: { label: "Stopped", Icon: CircleStopIcon, tone: "text-muted-foreground" },
-} as const;
-
 /** A run's number, opening its page: only admins look into runs. */
 function RunLink({
   stepId,
@@ -759,27 +770,43 @@ function RunLink({
 function useStepRuns(view: StepView) {
   const t = useTranslation();
   const titles = useApiQuery(stepAutomationList);
-  const runs = view.automations
-    .flatMap((automation) =>
-      automation.runs.map((run) => ({
-        ...run,
-        automation,
-        number: runNumber(automation.runs, run),
-      })),
-    )
-    .toSorted((a, b) => DateTime.toEpochMillis(b.startedAt) - DateTime.toEpochMillis(a.startedAt));
-  const titleOf = (id: AutomationId, phase = 1) => {
+  const agentRuns = view.automations.flatMap((automation) =>
+    automation.kind === "agent"
+      ? automation.runs.map((run) => ({
+          ...run,
+          automation,
+          number: runNumber(automation.runs, run),
+        }))
+      : [],
+  );
+  const chartRuns = view.automations.flatMap((automation) =>
+    automation.kind === "statechart"
+      ? automation.runs.map((run, index) => ({
+          ...run,
+          automation,
+          number: automation.runs.length - index,
+        }))
+      : [],
+  );
+  const compareStart = (a: { readonly startedAt: DateTime.Utc }, b: typeof a) =>
+    DateTime.toEpochMillis(b.startedAt) - DateTime.toEpochMillis(a.startedAt);
+  const titleOf = (id: StepAutomationId, phase = 1) => {
     const automation = titles.data?.find((each) => each.id === id);
     return automation === undefined ? t("Unavailable automation") : runTitle(automation, phase);
   };
-  return { runs, titleOf, titlesError: titles.error };
+  return {
+    runs: [...agentRuns, ...chartRuns].toSorted(compareStart),
+    agentRuns: agentRuns.toSorted(compareStart),
+    titleOf,
+    titlesError: titles.error,
+  };
 }
 
 /** The report the step's newest run to write one left, once no run is going; the runs until then. */
 function StepProgress({ view }: { readonly view: StepView }) {
   const t = useTranslation();
   const now = useNowMinute();
-  const { runs, titleOf } = useStepRuns(view);
+  const { agentRuns: runs, titleOf } = useStepRuns(view);
   const reportText = useReportText();
   const reported = runs.find((run) => run.report !== null);
   if (
@@ -811,7 +838,7 @@ function StepRunTimeline({ view }: { readonly view: StepView }) {
   const t = useTranslation();
   const reportText = useReportText();
   const now = useNowMinute();
-  const { runs, titleOf } = useStepRuns(view);
+  const { agentRuns: runs, titleOf } = useStepRuns(view);
   const name = stepNameParts.exec(view.definition.name);
   const title = t("{0} automations", name === null ? view.definition.name : t("Step {0}", name[1]));
   return (
@@ -873,6 +900,41 @@ function StepRunTimeline({ view }: { readonly view: StepView }) {
   );
 }
 
+/** The runs of one statechart on a step, newest first: one as its live drawing, the others to open. */
+function StepChartRuns({ runs }: { readonly runs: ReadonlyArray<ChartRunModel> }) {
+  const t = useTranslation();
+  const now = useNowMinute();
+  const [openedId, setOpenedId] = useState(runs[0]?.id);
+  const opened = runs.find(({ id }) => id === openedId);
+  if (opened === undefined) return null;
+  return (
+    <section aria-label={opened.title} className="card flex flex-col gap-3.5 px-5 py-4.5 text-sm">
+      {runs.length > 1 ? (
+        <nav aria-label={t("Runs")} className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {runs.map((run, index) => (
+            <button
+              key={run.id}
+              type="button"
+              aria-current={run === opened}
+              onClick={() => setOpenedId(run.id)}
+              className={cn(
+                "text-muted-foreground hover:text-foreground hover:underline",
+                run === opened && "font-semibold text-foreground",
+              )}
+            >
+              #{runs.length - index} · {t(RUN_STATUSES[run.status].label)} ·{" "}
+              {formatRelativeTimeLabel(run.startedAt, now)}
+            </button>
+          ))}
+        </nav>
+      ) : null}
+      <div className="h-[65vh] overflow-hidden rounded-lg border">
+        <ChartRun key={opened.id} runId={opened.id} />
+      </div>
+    </section>
+  );
+}
+
 /** The runs of the automations the workflow gives this step, newest first, and the way to start one. */
 function StepAutomations({
   view,
@@ -889,16 +951,15 @@ function StepAutomations({
   const now = useNowMinute();
   const runnable = view.automations.filter((automation) => automation.runLabel !== null);
   // While a step's only automation runs, there is nothing to start.
-  const isOnlyAutomationRunning =
-    runnable.length === 1 && runnable[0]?.runs[0]?.status === "running";
+  const isOnlyAutomationRunning = runnable.length === 1 && runnable[0]?.runs[0]?.endedAt === null;
   // Entering the step tried them, so they are older than its runs.
   const skipped = view.step.skippedAutomations ?? [];
   if (runs.length === 0 && skipped.length === 0 && runnable.length === 0) return null;
   const call = (
     tag: "workflows.runStepAutomation" | "workflows.stopStepAutomation",
-    automationId: AutomationId,
+    automationId: StepAutomationId,
   ) => void act(() => api(tag, { stepId: view.step.id, automationId }));
-  const runningCount = runs.filter(({ status }) => status === "running").length;
+  const runningCount = runs.filter(({ endedAt }) => endedAt === null).length;
   return (
     <aside aria-label={t("Automations")} className="card flex flex-col gap-3 p-4 text-sm">
       <div className="flex items-center gap-2.5">
@@ -919,12 +980,14 @@ function StepAutomations({
         <ol className="flex flex-col gap-2">
           {runs.map(({ automation, number, ...run }) => {
             const { label, Icon, tone } = RUN_STATUSES[run.status];
+            const isOpen = run.endedAt === null;
+            const isInChat = "chatId" in run;
             return (
               <li
-                key={run.chatId}
+                key={isInChat ? run.chatId : run.id}
                 className={cn(
                   "flex flex-col gap-1 rounded-lg border p-3",
-                  run.status === "running" && "border-info/24 bg-info/6",
+                  isOpen && "border-info/24 bg-info/6",
                 )}
               >
                 <div className="flex min-h-6 items-center gap-2">
@@ -932,15 +995,21 @@ function StepAutomations({
                     <Icon aria-hidden className={`size-4 ${tone}`} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="font-semibold">{titleOf(automation.id, run.phase)}</span>{" "}
-                    <RunLink
-                      stepId={view.step.id}
-                      chatId={run.chatId}
-                      number={number}
-                      className="text-xs text-muted-foreground hover:text-foreground hover:underline"
-                    />
+                    <span className="font-semibold">
+                      {isInChat ? titleOf(automation.id, run.phase) : run.title}
+                    </span>{" "}
+                    {isInChat ? (
+                      <RunLink
+                        stepId={view.step.id}
+                        chatId={run.chatId}
+                        number={number}
+                        className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                      />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">#{number}</span>
+                    )}
                   </span>
-                  {run.status === "running"
+                  {isOpen
                     ? automation.canStop && (
                         <Button
                           size="xs"
@@ -978,7 +1047,7 @@ function StepAutomations({
                       )}
                 </div>
                 <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-                  {run.status !== "running" && run.latestReport !== null && (
+                  {isInChat && !isOpen && run.latestReport !== null && (
                     <p className="pl-6 wrap-break-word text-foreground">
                       {reportText(run.latestReport)}
                     </p>
@@ -988,16 +1057,14 @@ function StepAutomations({
                   </RunDetail>
                   {run.endedAt === null ? (
                     <Badge variant="info" className="ms-6 self-start">
-                      {t("In progress")}
+                      {t(isInChat ? "In progress" : label)}
                     </Badge>
                   ) : (
                     <RunDetail Icon={TimerIcon}>
                       {formatDurationLabel(run.startedAt, run.endedAt)}
                     </RunDetail>
                   )}
-                  {run.status === "running" && (
-                    <ProgressReport report={run.latestReport} isRunning />
-                  )}
+                  {isInChat && isOpen && <ProgressReport report={run.latestReport} isRunning />}
                 </div>
               </li>
             );
@@ -1060,13 +1127,13 @@ function RunAutomation({
   busy,
   onRun,
 }: {
-  readonly automations: ReadonlyArray<{ readonly id: AutomationId; readonly title: string }>;
+  readonly automations: ReadonlyArray<{ readonly id: StepAutomationId; readonly title: string }>;
   readonly busy: boolean;
-  readonly onRun: (automationId: AutomationId) => void;
+  readonly onRun: (automationId: StepAutomationId) => void;
 }) {
   const t = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
-  const [chosen, setChosen] = useState<AutomationId | null>(null);
+  const [chosen, setChosen] = useState<StepAutomationId | null>(null);
   const selected = automations.find(({ id }) => id === chosen) ?? automations[0];
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
@@ -1077,7 +1144,7 @@ function RunAutomation({
       <PopoverPopup align="start" width="md">
         <div className="flex flex-col gap-3">
           <Field label={t("Automation")}>
-            <Select
+            <Select<StepAutomationId>
               value={selected?.id ?? null}
               onValueChange={(value) =>
                 setChosen(automations.find(({ id }) => id === value)?.id ?? null)

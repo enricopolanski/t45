@@ -21,7 +21,8 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { FoldChevron } from "../work/CardFold";
 import { ComparisonStatus } from "../work/ComparisonCriteriaTable";
-import { RUN_STATUSES, stepperStatus } from "../work/StepPage";
+import { RUN_STATUSES } from "../work/runStatuses";
+import { stepperStatus } from "../work/StepPage";
 
 const cents = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 // Below a cent, two significant digits still tell short runs apart.

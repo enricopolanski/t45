@@ -8,25 +8,69 @@ import { RunnerRpcs } from "@t45/contracts/resources/Runner";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as Stream from "effect/Stream";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 
+import { Browsers } from "./browser/Browsers.ts";
+import { checkImplementation } from "./CheckImplementation.ts";
 import { makeExecutions } from "./ExecutionOrchestrator.ts";
+import { implementations } from "./programs/Capabilities.ts";
+import { makeDockerPlace } from "./programs/DockerPlace.ts";
+import { withMachine } from "./programs/Place.ts";
+import { makePrograms } from "./programs/Runner.ts";
+import { workerdPlace } from "./programs/WorkerdPlace.ts";
 import * as SandboxManager from "./SandboxManager.ts";
 import { makeScripts } from "./Scripts.ts";
 
 const handlers = RunnerRpcs.toLayer(
   Effect.gen(function* () {
+    const scripts = yield* makeScripts;
+    const executions = yield* makeExecutions;
+    const browsers = yield* Browsers;
+    const httpClient = yield* HttpClient.HttpClient;
+    const dockerImage = yield* Config.schema(Schema.NonEmptyString, "T45_RUNNER_DOCKER_IMAGE").pipe(
+      Config.option,
+    );
     return RunnerRpcs.of({
-      ...(yield* makeScripts),
-      ...(yield* makeExecutions),
+      runScriptForFile: scripts.runScriptForFile,
+      checkImplementation,
+      ...executions,
+      ...(yield* makePrograms({
+        implementations: [...implementations, browsers.implementation],
+        places: [
+          workerdPlace,
+          ...(Option.isSome(dockerImage) ? [yield* makeDockerPlace(dockerImage.value)] : []),
+          withMachine(workerdPlace, {
+            name: "microsandbox",
+            offer: ["shell", "browser"],
+            machine: {
+              runScript: scripts.runScript,
+              execute: (request) =>
+                executions
+                  .execute(request)
+                  .pipe(Stream.provideService(HttpClient.HttpClient, httpClient)),
+            },
+          }),
+        ],
+      })),
+      runBrowserCommand: ({ browserId, command }) => browsers.runCommand(browserId, command),
+      tryBrowserStep: ({ data, ...work }) => browsers.runStep(work, data),
+      closeBrowser: ({ browserId }) => browsers.close(browserId),
       // Microsandbox VMs reach the server themselves, so this runner relays no requests.
       respond: () => Effect.void,
     });
   }),
-).pipe(Layer.provide(SandboxManager.layer));
+).pipe(Layer.provide(SandboxManager.layer), Layer.provide(Browsers.layer));
 
 /** Only T45 calls the runner, with its bearer token. */
 const routes = Layer.unwrap(

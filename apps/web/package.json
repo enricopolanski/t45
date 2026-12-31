@@ -23,6 +23,7 @@
     "@shikijs/langs": "4.2.0",
     "@t45/contracts": "workspace:*",
     "@t45/core": "workspace:*",
+    "@t45/dynamic-renderer": "workspace:*",
     "@tanstack/react-pacer": "^0.19.4",
     "@tanstack/react-router": "^1.160.2",
     "@tiptap/core": "^3.31.3",

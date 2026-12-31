@@ -1,0 +1,28 @@
+{
+  "name": "@t45/charts",
+  "version": "0.0.45",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./programs": {
+      "types": "./programs.d.mts",
+      "import": "./dist/programs.mjs"
+    },
+    "./*": {
+      "types": "./src/*.ts",
+      "import": "./src/*.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@t45/contracts": "workspace:*",
+    "@t45/execution-engine": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

@@ -340,6 +340,28 @@ export const de = {
   "approved a proposal": "hat einen Vorschlag genehmigt",
   Archive: "Archivieren",
   'Archive "{0}"?': "„{0}“ archivieren?",
+  "Data types": "Datentypen",
+  "New data type": "Neuer Datentyp",
+  "Data types describe things that come up again and again, such as a supplier or an invoice. Define them once, then use them in statechart automations and collections.":
+    "Datentypen beschreiben Dinge, die immer wieder vorkommen, etwa einen Lieferanten oder eine Rechnung. Einmal festlegen, dann in Statechart-Automatisierungen und Sammlungen verwenden.",
+  "No data types yet.": "Noch keine Datentypen.",
+  "e.g. Supplier": "z. B. Lieferant",
+  "The name can't be changed later.": "Der Name kann später nicht geändert werden.",
+  "There is already a data type with this name.":
+    "Es gibt bereits einen Datentyp mit diesem Namen.",
+  "Use letters and numbers, starting with a letter.":
+    "Buchstaben und Zahlen verwenden, mit einem Buchstaben am Anfang.",
+  "Create data type": "Datentyp erstellen",
+  "Data type": "Datentyp",
+  "The fields are those of the data type {0}. Change them there; here you choose how they show.":
+    "Die Felder sind die des Datentyps {0}. Ändere sie dort; hier wählst du, wie sie angezeigt werden.",
+  "Linked from {0}": "Verlinkt aus {0}",
+  "Linked from": "Verlinkt aus",
+  "Records would lose data": "Datensätze würden Daten verlieren",
+  "These values have no place after your change. The rest of each record stays.":
+    "Diese Werte haben nach deiner Änderung keinen Platz mehr. Der Rest jedes Datensatzes bleibt.",
+  "Save and remove these values": "Speichern und diese Werte entfernen",
+  "1 record": "1 Datensatz",
   "Archive for good": "Endgültig archivieren",
   "Archive this project": "Dieses Projekt archivieren",
   "Archive workflow": "Workflow archivieren",
@@ -374,6 +396,7 @@ export const de = {
   "Auto width": "Automatische Breite",
   Automation: "Automatisierung",
   "Automation ended": "Automatisierung beendet",
+  "Automation waits for you": "Automatisierung wartet auf dich",
   "Automation is incomplete": "Automatisierung ist unvollständig",
   Automations: "Automatisierungen",
   "Available in Chat": "Im Chat verfügbar",
@@ -382,8 +405,8 @@ export const de = {
     "Ein zweiter Agent begleitet jeden Lauf und erklärt in einfachen Worten, was dieser Agent gerade tut, sodass dieser Agent seinen Fortschritt nicht selbst meldet.",
   "Summarize runs": "Läufe zusammenfassen",
   Container: "Container",
-  "Runs start faster without a container, for agents that only use T45's tools: no files, skills, shell, browser or web.":
-    "Ohne Container starten Läufe schneller, für Agenten, die nur T45s Werkzeuge nutzen: keine Dateien, Skills, Shell, Browser oder Web.",
+  "Runs start faster without a container, for agents that only use T45's tools: no files of their own, skills, shell, browser or web. The model reads attached PDFs, images and text files itself.":
+    "Ohne Container starten Läufe schneller, für Agenten, die nur T45s Werkzeuge nutzen: keine eigenen Dateien, Skills, Shell, Browser oder Web. Angehängte PDFs, Bilder und Textdateien liest das Modell selbst.",
   "Run without a container": "Ohne Container ausführen",
   "Awaiting approval": "Wartet auf Genehmigung",
   Back: "Zurück",
@@ -766,6 +789,7 @@ export const de = {
   "New automation": "Neue Automatisierung",
   "New chat": "Neuer Chat",
   "Close chat": "Chat schließen",
+  "Chats on this automation": "Chats zu dieser Automatisierung",
   "Chats on this step": "Chats zu diesem Schritt",
   "No chats yet": "Noch keine Chats",
   "New collection": "Neue Sammlung",
@@ -1056,6 +1080,7 @@ export const de = {
   "Save workflow": "Workflow speichern",
   "Scripts and references next to SKILL.md. Files starting with #! are executable.":
     "Skripte und Referenzen neben SKILL.md. Dateien, die mit #! beginnen, sind ausführbar.",
+  Screenshot: "Screenshot",
   "Scroll to end": "Ans Ende scrollen",
   Search: "Suche",
   "Search in": "Suchen in",
@@ -1621,6 +1646,76 @@ export const de = {
   "Couldn't send your request": "Deine Anfrage konnte nicht gesendet werden",
   "asked for support": "hat Support angefragt",
   "changed a step script": "hat ein Schrittskript geändert",
+  Statechart: "Zustandsdiagramm",
+  "Statechart automation": "Automatisierung als Zustandsdiagramm",
+  "New statechart automation": "Neue Automatisierung als Zustandsdiagramm",
+  "Agent automation": "Automatisierung mit einem Agenten",
+  "Choose what kind of automation to make.":
+    "Wähle, welche Art von Automatisierung du erstellen möchtest.",
+  "An agent works on a prompt: by hand, by itself on a schedule, or on workflow steps.":
+    "Ein Agent bearbeitet einen Prompt: von Hand gestartet, von selbst nach Zeitplan oder in Workflow-Schritten.",
+  "A process you draw step by step, with agents, people and code doing the work.":
+    "Ein Prozess, den du Schritt für Schritt zeichnest. Agenten, Menschen und Code erledigen die Arbeit.",
+  "It starts with a small example drawing for you to change.":
+    "Sie beginnt mit einer kleinen Beispielzeichnung, die du ändern kannst.",
+  "e.g. Approve an invoice": "z. B. Rechnung freigeben",
+  "Used in 1 place": "An 1 Stelle verwendet",
+  "Used in {0} places": "An {0} Stellen verwendet",
+  "you came from here": "von hier kommst du",
+  Drawing: "Zeichnung",
+  Code: "Code",
+  "Saving…": "Wird gespeichert…",
+  "This automation is archived.": "Diese Automatisierung ist archiviert.",
+  "Someone else saved this automation since you opened it, so your changes aren't saved. Reload it to go on from their version.":
+    "Jemand anderes hat diese Automatisierung gespeichert, seit du sie geöffnet hast. Deine Änderungen sind daher nicht gespeichert. Lade sie neu, um mit der anderen Version weiterzuarbeiten.",
+  "Give the automation a name.": "Gib der Automatisierung einen Namen.",
+  "The drawing has a mistake, shown above it, so it can't be saved.":
+    "Die Zeichnung hat einen Fehler, der über ihr steht, und kann daher nicht gespeichert werden.",
+  "There are too many files or too much code to save.":
+    "Es sind zu viele Dateien oder zu viel Code, um sie zu speichern.",
+  'Archive "{0}" for good?': "„{0}“ endgültig archivieren?",
+  "Its drawing and code can't be opened again.":
+    "Zeichnung und Code lassen sich danach nicht mehr öffnen.",
+  "Create starter files": "Startdateien erstellen",
+  "This drawing needs no code.": "Diese Zeichnung braucht keinen Code.",
+  "The files are all there already": "Die Dateien sind schon alle da",
+  "No TypeScript files added": "Keine TypeScript-Dateien hinzugefügt",
+  "Left out, because of their names: {0}": "Wegen ihrer Namen ausgelassen: {0}",
+  "Upload files": "Dateien hochladen",
+  "Upload folder": "Ordner hochladen",
+  "Download all": "Alle herunterladen",
+  "Check code": "Code prüfen",
+  "Save and check code": "Speichern und Code prüfen",
+  "Checking…": "Wird geprüft…",
+  "Not checked": "Nicht geprüft",
+  "Typechecks and compiles": "Typen stimmen, Code kompiliert",
+  "1 error": "1 Fehler",
+  "{0} errors": "{0} Fehler",
+  Errors: "Fehler",
+  "From the last check, before your changes.": "Aus der letzten Prüfung, vor deinen Änderungen.",
+  "Starter for {0}": "Vorlage für {0}",
+  "Made from the drawing. Copy what your {0} is missing.":
+    "Wird aus der Zeichnung erzeugt. Kopiere daraus, was in deiner {0} fehlt.",
+  "The drawing has a mistake, so the code can't be checked: {0}":
+    "Die Zeichnung hat einen Fehler, daher kann der Code nicht geprüft werden: {0}",
+  "Made from the drawing. The other files import from it.":
+    "Wird aus der Zeichnung erzeugt. Die anderen Dateien importieren daraus.",
+  Rename: "Umbenennen",
+  "Rename {0}": "{0} umbenennen",
+  'Delete "{0}"?': "„{0}“ löschen?",
+  "A path such as programs/Upload.ts that no other file has, with letters, digits, - and _. chart.ts is made from the drawing.":
+    "Ein Pfad wie programs/Upload.ts, den keine andere Datei hat, mit Buchstaben, Ziffern, - und _. chart.ts wird aus der Zeichnung erzeugt.",
+  "Delete {0}": "{0} löschen",
+  "Waiting for someone": "Wartet auf jemanden",
+  "Needs help": "Braucht Hilfe",
+  "The statechart can't run yet: its drawing isn't finished, or its code hasn't passed its check.":
+    "Das Zustandsdiagramm kann noch nicht laufen: Die Zeichnung ist nicht fertig, oder der Code hat die Prüfung nicht bestanden.",
+  "The step has nothing yet for some of what the statechart starts with. Fill it in, then run it here.":
+    "Dem Schritt fehlt noch etwas, womit das Zustandsdiagramm beginnt. Ergänze es und starte es dann hier.",
+  Change: "Ändern",
+  "Run {0}": "{0} ausführen",
+  "The code has errors, so it can't run yet.":
+    "Der Code hat Fehler und kann daher noch nicht ausgeführt werden.",
 } as const;
 
 export type Message = keyof typeof de;

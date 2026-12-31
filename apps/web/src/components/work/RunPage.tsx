@@ -4,7 +4,7 @@ import { TokenUsage } from "@opencode/schema/token-usage";
 import type { ChatId } from "@t45/contracts/models/Chat";
 import { StringId } from "@t45/contracts/models/primitives";
 import type { ChatSession } from "@t45/contracts/resources/Chats";
-import type { StepView } from "@t45/contracts/resources/Workflows";
+import type { StepAutomationView } from "@t45/contracts/resources/Workflows";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -28,7 +28,7 @@ import { useReportText } from "../ProgressReport";
 import { Badge } from "../ui/badge";
 import { ErrorText } from "../ui/error-text";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "../ui/tabs";
-import { RUN_STATUSES } from "./StepPage";
+import { RUN_STATUSES } from "./runStatuses";
 import { useWorkDirectory } from "./useWorkDirectory";
 import { BackLink, WorkFrame } from "./WorkFrame";
 import { actorName, runNumber, runTitle } from "./workLogic";
@@ -57,9 +57,9 @@ export function RunPage({ stepId, chatId }: { readonly stepId: string; readonly 
   const { data: loadedView, error } = useApiQuery(isStepId(stepId) ? stepViews({ stepId }) : null);
   const view = useLocalizedView(loadedView);
   const titles = useApiQuery(stepAutomationList);
-  const automation = view?.automations.find(({ runs }) =>
-    runs.some((run) => run.chatId === chatId),
-  );
+  const automation = view?.automations
+    .flatMap((automation) => (automation.kind === "agent" ? [automation] : []))
+    .find(({ runs }) => runs.some((run) => run.chatId === chatId));
   const run = automation?.runs.find((each) => each.chatId === chatId);
   if (view === null || error !== null || automation === undefined || run === undefined) {
     return (
@@ -100,7 +100,11 @@ export function RunPage({ stepId, chatId }: { readonly stepId: string; readonly 
 }
 
 /** The run at a glance: who started it and when, how it stands, and what it used. */
-function RunSummary({ run }: { readonly run: StepView["automations"][number]["runs"][number] }) {
+function RunSummary({
+  run,
+}: {
+  readonly run: Extract<StepAutomationView, { readonly kind: "agent" }>["runs"][number];
+}) {
   const t = useTranslation();
   const directory = useWorkDirectory();
   const now = useNowMinute();

@@ -32,8 +32,9 @@ export function StepComments({
   const locale = useLocale();
   const titles = useApiQuery(stepAutomationList);
   const body = useRef<HTMLTextAreaElement>(null);
-  const mentionable = view.automations.flatMap(({ id, isMentionable }) => {
-    const title = titles.data?.find((automation) => automation.id === id)?.title;
+  const mentionable = view.automations.flatMap((automation) => {
+    const title = titles.data?.find(({ id }) => id === automation.id)?.title;
+    const isMentionable = automation.kind === "agent" && automation.isMentionable;
     return isMentionable && title !== undefined ? [title] : [];
   });
   const mention = (title: string) => {

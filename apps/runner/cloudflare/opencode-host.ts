@@ -1,11 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import type { Plugin } from "@opencode/plugin/effect";
 import { Tool } from "@opencode/schema/tool";
-import { create as createHost } from "@opencode/sdk/internal/host";
-import { make as workerdProfile } from "@opencode/sdk/internal/workerd";
+import { create } from "@opencode/sdk/workerd/effect";
 import { programs } from "@t45/capabilities/programs/index";
 import { Refusal, type ToolEnvironment, type ToolProgram } from "@t45/capabilities/tool-host";
-import type { ExecutionRequest } from "@t45/contracts/resources/Runner";
+import { ExecutionFailed, type ExecutionRequest } from "@t45/contracts/resources/Runner";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 
@@ -38,12 +37,6 @@ const CONFIG = {
   tool_output: { max_bytes: 256 * 1024, max_lines: 20_000 },
 };
 
-/**
- * The models OpenCode knows come from its built-in catalog, which the build cuts to T45's providers,
- * not from models.dev at each boot: a container reaches only its provider, so it doesn't either.
- */
-const MODELS = { fetch: false };
-
 /** The program a capability's MCP server starts, such as `report-tools` for `/opt/t45/report-tools.mjs`. */
 const programOf = (server: AgentSetup["mcpServers"][string]) => {
   if (server.type !== "local") return undefined;
@@ -51,11 +44,13 @@ const programOf = (server: AgentSetup["mcpServers"][string]) => {
   return /^\/opt\/t45\/([\w-]+)\.mjs$/u.exec(path)?.[1];
 };
 
-/** Whether the run needs nothing but a model and T45's tools, so it can run without a container. */
+/**
+ * Whether the run needs nothing but a model and T45's tools, so it can run without a container. The
+ * files of its messages go to the model with them.
+ */
 const canRunInProcess = (request: ExecutionRequest, agent: AgentSetup) =>
   agent.permissions.network === "provider" &&
   request.disk === null &&
-  Object.keys(request.files).length === 0 &&
   Object.keys(agent.files).length === 0 &&
   Object.keys(agent.capabilityFiles).every((name) => /^[\w-]+\.mjs$/u.test(name)) &&
   agent.skills.length === 0 &&
@@ -133,36 +128,30 @@ const t45Plugin = (
     }),
 });
 
-/** What an OpenCode host serves: OpenCode's HTTP API, as a container serves it on its port. */
-export interface Host {
-  readonly fetch: (request: Request) => Promise<Response>;
-  readonly close: () => Promise<void>;
-}
-
 /**
  * Boots OpenCode for one execution on `storage`, which starts empty: a run cut short ends interrupted
- * and never resumes, as in a container. Its tools reach the server through `fetch`. Answers why the
- * run needs a container instead, when it does.
+ * and never resumes, as in a container. Its tools reach the server through `fetch`. The scope closes
+ * it. Fails with why the run needs a container, when it does.
  */
-export const startHost = async (
+export const startHost = Effect.fnUntraced(function* (
   storage: DurableObjectStorage,
   request: ExecutionRequest,
   fetch: typeof globalThis.fetch,
-): Promise<Host | { readonly refusal: string }> => {
+  password: string | undefined,
+) {
   const agent = applyCapabilities(request);
   if (!canRunInProcess(request, agent))
-    return {
-      refusal:
-        "This agent is set to run without a container, but this run needs one: its files, skills, attachments, open network or capabilities other than T45's tools.",
-    };
-  await storage.deleteAll();
+    return yield* new ExecutionFailed({
+      reason:
+        "This agent is set to run without a container, but this run needs one: its files, skills, open network, capabilities other than T45's tools, or a chat that began in one.",
+    });
+  yield* Effect.promise(() => storage.deleteAll());
   // OpenCode reads the provider's key from its variable, as in a container.
   process.env[agent.provider.keyEnv] = Redacted.value(request.providerKey);
-  const profile = workerdProfile({ storage, config: CONFIG, models: MODELS });
-  return Effect.runPromise(
-    createHost(
-      { ...profile.options, plugins: [t45Plugin(agent, toolPrograms(agent, fetch))] },
-      { overrides: profile.replacements },
-    ),
-  );
-};
+  return yield* create({
+    storage,
+    config: CONFIG,
+    plugins: [t45Plugin(agent, toolPrograms(agent, fetch))],
+    ...(password !== undefined && { password }),
+  }).pipe(Effect.orDie);
+});

@@ -1,8 +1,8 @@
 import { useTranslation } from "~/i18n/locale";
-import type { AutomationId } from "@t45/contracts/models/Automation";
 import {
   type AutomationTrigger,
   automationTriggerOf,
+  type StepAutomationId,
   type StepDefinition,
 } from "@t45/contracts/models/Workflow";
 import { StringId } from "@t45/contracts/models/primitives";
@@ -184,7 +184,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
   };
   const setAutomationTrigger = (
     stepId: string,
-    automationId: AutomationId,
+    automationId: StepAutomationId,
     trigger: AutomationTrigger,
   ) => {
     const others = (project.automationTriggers ?? []).filter(
@@ -208,15 +208,18 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
         </legend>
         {automations.error && <ErrorText text={automations.error} />}
         {step.automationIds.map((automationId) => {
-          const title =
-            automations.data?.find(({ id }) => id === automationId)?.title ??
-            t("Unavailable automation");
+          const automation = automations.data?.find(({ id }) => id === automationId);
+          const title = automation?.title ?? t("Unavailable automation");
+          const isStatechart = automation?.kind === "statechart";
+          // A statechart has nothing to answer a comment with.
+          const items = triggerItems.filter(({ value }) => !isStatechart || value !== "mention");
           return (
             <div key={automationId} className="flex items-center gap-2 text-sm">
               <span className="min-w-0 flex-1 truncate">{title}</span>
+              {isStatechart ? <Badge variant="secondary">{t("Statechart")}</Badge> : null}
               <Select
                 value={automationTriggerOf(project, step.id, automationId)}
-                items={triggerItems}
+                items={items}
                 disabled={busy}
                 onValueChange={(trigger) => {
                   if (trigger !== null) void setAutomationTrigger(step.id, automationId, trigger);
@@ -230,7 +233,7 @@ export function ProjectStepPeople({ detail, busy, run }: Editing) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectPopup>
-                  {triggerItems.map(({ value, label }) => (
+                  {items.map(({ value, label }) => (
                     <SelectItem key={value} value={value}>
                       {label}
                     </SelectItem>

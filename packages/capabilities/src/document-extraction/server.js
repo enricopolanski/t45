@@ -13,6 +13,11 @@ const pdfImageDirectory = "/work/.t45-document-pages";
  */
 const isReading = process.env.T45_DOCUMENT_MODE === "read";
 const isSaving = process.env.T45_DOCUMENT_MODE === "save";
+/**
+ * Whether the agent does the work of a statechart's step: its prompt says what to do and it answers
+ * with a tool, so it only gets the documents along with its prompt.
+ */
+const isForProgram = Boolean(process.env.T45_PROGRAM);
 /** The only tools of its own server an extraction uses: reading categories, then saving once. */
 const EXTRACTION_TOOLS = new Set([
   "extraction_categories",
@@ -141,7 +146,7 @@ export default {
       const attachments = (metadata?.t45?.attachments ?? []).filter(({ id }) =>
         /^[a-f0-9-]{36}\.[a-z0-9]{1,10}$/u.test(id),
       );
-      if (isSaving) {
+      if (isSaving && !isForProgram) {
         // The documents were read before: only their IDs, the fields and the references come along.
         const [entries, schema] = await Promise.all([
           NodeFSP.readdir(".", { withFileTypes: true }),
@@ -161,19 +166,27 @@ export default {
       );
       const spreadsheets = attachments.filter(isSpreadsheet);
       if (pdfs.length === 0 && spreadsheets.length === 0) {
+        if (isForProgram) return;
         prompt.text =
           "Document extraction requires at least one PDF or spreadsheet attached to the workflow step. Ask for one and stop.";
         return;
       }
-      const [instructions, entries, documents, sheets, schema] = await Promise.all([
-        NodeFSP.readFile("AGENTS.md", "utf8"),
-        NodeFSP.readdir(".", { withFileTypes: true }),
+      const [documents, sheets] = await Promise.all([
         Promise.all(pdfs.map(preparePdf)),
         Promise.all(spreadsheets.map(prepareSpreadsheet)),
-        isReading ? null : run("node", ["/opt/t45/extraction-tools.mjs", "--schema"]),
       ]);
       const pages = documents.flatMap(({ pages }) => pages);
       const sheetTexts = sheets.flat().map(({ text }) => text);
+      if (isForProgram) {
+        prompt.text = [prompt.text, ...sheetTexts, ...pages.map(({ text }) => text)].join("\n\n");
+        prompt.files = pages.map(({ file }) => file);
+        return;
+      }
+      const [instructions, entries, schema] = await Promise.all([
+        NodeFSP.readFile("AGENTS.md", "utf8"),
+        NodeFSP.readdir(".", { withFileTypes: true }),
+        isReading ? null : run("node", ["/opt/t45/extraction-tools.mjs", "--schema"]),
+      ]);
       const [images, references] = await Promise.all([
         uniqueImages(documents.flatMap(({ images }) => images)),
         Promise.all(entries.filter(isReferenceFile).map(attachReference)),
@@ -207,7 +220,8 @@ export default {
     const isOtherCapabilityTool = (name) =>
       otherServers.some((server) => name.startsWith(`${server}_`));
     // Reading has no tools. Extracting and saving lose OpenCode's own tools and this server's
-    // extra ones, and its saving tools once saved, but keep the other capabilities' tools.
+    // extra ones, and its saving tools once saved, but keep the other capabilities' tools, as does
+    // reading for a statechart's step, which ends with one.
     await ctx.session.hook("context", async ({ tools }) => {
       const isSaved = await NodeFSP.access(".t45-document-pages/saved").then(
         () => true,
@@ -215,7 +229,7 @@ export default {
       );
       for (const name of Object.keys(tools)) {
         const isKept =
-          !isReading &&
+          (!isReading || isForProgram) &&
           (EXTRACTION_TOOLS.has(name)
             ? !isSaved
             : isOtherCapabilityTool(name) || (hasBrowser && name === "shell"));

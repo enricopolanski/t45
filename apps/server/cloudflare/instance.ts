@@ -22,6 +22,8 @@ import * as BuiltIns from "../src/BuiltIns.ts";
 import { ChatRepository } from "../src/chats/ChatRepository.ts";
 import { Restarts } from "../src/chats/Restarts.ts";
 import * as ServerConfig from "../src/config.ts";
+import * as BuildVersion from "../src/engine/BuildVersion.ts";
+import { Engine } from "../src/engine/Engine.ts";
 import * as Instance from "../src/Instance.ts";
 import * as PerfTrace from "../src/PerfTrace.ts";
 import { layerHandler } from "../src/runner/OwnApi.ts";
@@ -150,6 +152,7 @@ const start = (state: DurableObjectState, env: Env, own: { handler?: Handler }) 
             Files.blobs(env.ATTACHMENTS),
             layerHandler((request) => own.handler!(request)),
             wakeups(state),
+            BuildVersion.layerCommit,
           ),
         ),
         Layer.provideMerge(Layer.mergeAll(FetchHttpClient.layer, NodeCrypto.layer, Path.layer)),
@@ -189,7 +192,12 @@ export class InstanceObject extends DurableObject<Env> {
   private readonly own: { handler?: Handler } = {};
   private services:
     | Context.Context<
-        ChatRepository | Schedules | BenchmarkRepository | PgClient.PgClient | SqlClient.SqlClient
+        | ChatRepository
+        | Engine
+        | Schedules
+        | BenchmarkRepository
+        | PgClient.PgClient
+        | SqlClient.SqlClient
       >
     | undefined;
 
@@ -221,7 +229,8 @@ export class InstanceObject extends DurableObject<Env> {
 
   /**
    * Waking up started the instance, which settled the runs it held. It starts the scheduled runs
-   * now due, then wakes again for the next, or sooner while a chat runs.
+   * now due and sends the charts' due timers, then wakes again for the next, or sooner while a chat
+   * or a program runs.
    */
   override async alarm() {
     if (!(await this.ready())) return;
@@ -229,16 +238,19 @@ export class InstanceObject extends DurableObject<Env> {
     await Effect.runPromise(
       Effect.gen(function* () {
         const nextRun = yield* (yield* Schedules).runDue;
+        const engine = yield* Engine;
+        // Asks for its next wake-up itself.
+        yield* engine.runDue;
         const running = yield* (yield* ChatRepository).owed;
+        const hasRuns = yield* engine.hasRuns;
         const isBenchmarkRunning = yield* (yield* BenchmarkRepository).hasRunning;
         const now = yield* Clock.currentTimeMillis;
         const wakes = [
           ...(nextRun === null ? [] : [DateTime.toEpochMillis(nextRun)]),
-          ...(running.length > 0 || isBenchmarkRunning ? [now + WAKE_INTERVAL_MS] : []),
+          ...(running.length > 0 || hasRuns || isBenchmarkRunning ? [now + WAKE_INTERVAL_MS] : []),
         ];
         yield* Effect.logDebug("Woke on the alarm", { running: running.length, nextRun });
-        if (wakes.length > 0)
-          yield* Effect.promise(() => state.storage.setAlarm(Math.min(...wakes)));
+        if (wakes.length > 0) yield* wakeBy(state, Math.min(...wakes));
       }).pipe(Effect.provideContext(this.services!)),
     );
   }
@@ -256,8 +268,8 @@ export class InstanceObject extends DurableObject<Env> {
         ).pipe(
           Effect.provide(
             Layer.mergeAll(
+              BuildVersion.layerCommit.pipe(Layer.provideMerge(NodeCrypto.layer)),
               FetchHttpClient.layer,
-              NodeCrypto.layer,
               Path.layer,
               ConfigProvider.layer(configOf(this.env, this.ctx.id.name)),
             ),

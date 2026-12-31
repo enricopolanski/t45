@@ -247,15 +247,14 @@ const RecordsField = Schema.Struct({
 });
 
 /**
- * One record of another collection, by its key: a top-level field of a collection only. Once set
+ * One record of another collection, by its key: a field of a collection only. Once set
  * it can be cleared, but not changed to another record.
  */
 const ForeignKeyField = Schema.Struct({
   ...FieldBase,
   type: Schema.Literal("foreignKey"),
   collectionId: StringId.annotate({
-    description:
-      "The collection whose record it links; only a collection's top-level fields link one.",
+    description: "The collection whose record it links; only a collection's fields link one.",
   }),
 });
 
@@ -428,11 +427,15 @@ export const hasValidLinkTargets = (fields: ReadonlyArray<Field>): boolean =>
         fields.some((other) => other.id !== field.id && other.id === field.displayLinkOn),
   );
 
-/** Link fields, multiple-choice selects and secrets: a collection's top-level fields only. */
-export const isCollectionOnly = (field: Field) =>
-  field.type === "foreignKey" ||
-  (field.type === "select" && field.isMultiple === true) ||
-  isSecretField(field);
+/** Multiple-choice selects and secrets: a collection's top-level fields only. */
+const isTopLevelOnly = (field: Field) =>
+  (field.type === "select" && field.isMultiple === true) || isSecretField(field);
+
+/** Link fields and those: only a collection has them, not a step. */
+export const isCollectionOnly = (field: Field): boolean =>
+  field.type === "group"
+    ? field.fields.some(isCollectionOnly)
+    : field.type === "foreignKey" || isTopLevelOnly(field);
 
 /** A secret's value is kept apart from its record, which holds only `secretMask` of it. */
 export const isSecretField = (field: Field) => field.type === "text" && field.isSecret === true;
@@ -447,11 +450,11 @@ export const isSecretMask = (value: unknown) =>
   typeof value === "string" && value.startsWith(SECRET_MASK_PREFIX);
 
 /** No group holds a field only a collection's top level holds. */
-const hasCollectionOnlyAtTopLevel = (fields: ReadonlyArray<Field>): boolean =>
+const hasTopLevelOnlyThere = (fields: ReadonlyArray<Field>): boolean =>
   fields.every(
     (field) =>
       field.type !== "group" ||
-      (!field.fields.some(isCollectionOnly) && hasCollectionOnlyAtTopLevel(field.fields)),
+      (!field.fields.some(isTopLevelOnly) && hasTopLevelOnlyThere(field.fields)),
   );
 
 /** A form's fields: distinct ids, fitting defaults, and links to other fields in the same row. */
@@ -461,8 +464,8 @@ export const Fields = Schema.Array(Field).check(
   Schema.makeFilter(hasValidLinkTargets, {
     expected: "links displayed on another field in the same row",
   }),
-  Schema.makeFilter(hasCollectionOnlyAtTopLevel, {
-    expected: "no link or multiple-choice fields inside a group",
+  Schema.makeFilter(hasTopLevelOnlyThere, {
+    expected: "no multiple-choice or secret fields inside a group",
   }),
 );
 
@@ -510,11 +513,28 @@ export const rowIds = (value: Schema.Json | undefined): ReadonlyArray<string> =>
 export const recordKeys = (value: Schema.Json | undefined): ReadonlyArray<string> =>
   isRecordKeys(value) ? value : [];
 
-/** The records `values` link by these top-level fields: each field with the key it holds. */
+/** The records `values` link: each link field with where its value is and the record's key. */
 export const foreignKeys = (fields: ReadonlyArray<Field>, values: FieldValues) =>
+  Object.entries(values).flatMap(([path, recordKey]) => {
+    const resolved = resolveFieldPath(fields, path);
+    if (typeof resolved === "string") return [];
+    const { field } = resolved;
+    return field.type === "foreignKey" && isRecordKey(recordKey)
+      ? [{ field, path, recordKey }]
+      : [];
+  });
+
+/** Every link field, each after the groups it lies in. */
+export const linkFields = (
+  fields: ReadonlyArray<Field>,
+  groups: ReadonlyArray<GroupField> = [],
+): ReadonlyArray<{
+  readonly field: typeof ForeignKeyField.Type;
+  readonly groups: ReadonlyArray<GroupField>;
+}> =>
   fields.flatMap((field) => {
-    const recordKey = values[field.id];
-    return field.type === "foreignKey" && isRecordKey(recordKey) ? [{ field, recordKey }] : [];
+    if (field.type === "group") return linkFields(field.fields, [...groups, field]);
+    return field.type === "foreignKey" ? [{ field, groups }] : [];
   });
 
 export const groupRows = (field: Field, value: Schema.Json | undefined) =>

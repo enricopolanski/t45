@@ -33,6 +33,7 @@ import { BenchmarkSandbox } from "./benchmarks/BenchmarkSandbox.ts";
 import * as ChatDisks from "./chats/ChatDisks.ts";
 import * as Restarts from "./chats/Restarts.ts";
 import * as Schedules from "./automations/Schedules.ts";
+import * as BuildVersion from "./engine/BuildVersion.ts";
 import * as Instance from "./Instance.ts";
 import * as PostgresPersistence from "./persistence/Postgres.ts";
 import * as OwnApi from "./runner/OwnApi.ts";
@@ -66,6 +67,7 @@ const Benchmarks = Layer.effect(
     const random = yield* SecureRandom.SecureRandom;
     const databaseUrl = yield* ServerConfig.databaseUrl;
     const context = yield* Effect.context<
+      | BuildVersion.BuildVersion
       | SecureRandom.SecureRandom
       | Digest.Digest
       | FileSystem.FileSystem
@@ -172,16 +174,18 @@ const Server = Layer.unwrap(
         );
       }),
     ).pipe(Layer.tap(() => Effect.logInfo("T45 server is ready", { host, port })));
+    const HttpServerLayer = NodeHttpServer.layer(() => NodeHttp.createServer(), {
+      host,
+      port,
+      gracefulShutdownTimeout: 0,
+    });
+    // Fails on a busy port before the instance starts: that would end the runs of the server there.
+    yield* Effect.scoped(Layer.build(HttpServerLayer));
     return ServedRoutes.pipe(
-      Layer.provideMerge(
-        NodeHttpServer.layer(() => NodeHttp.createServer(), {
-          host,
-          port,
-          gracefulShutdownTimeout: 0,
-        }),
-      ),
+      Layer.provideMerge(HttpServerLayer),
       Layer.provideMerge(InstanceDependencies),
       Layer.provideMerge(Benchmarks),
+      Layer.provide(BuildVersion.layerFile(import.meta.filename)),
       Layer.provide(Logger.layer([Logger.consolePretty()])),
       Layer.provide(Layer.succeed(References.MinimumLogLevel, logLevel)),
       Layer.provide(Layer.succeed(HttpRouter.RouterConfig, { maxParamLength: 512 })),

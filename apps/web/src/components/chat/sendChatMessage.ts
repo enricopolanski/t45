@@ -12,6 +12,7 @@ import {
 import { api } from "../../rpc/api";
 import { chatErrorReason, chatSessionKey, chats } from "../../state/chats";
 import { toastFailure } from "../../state/query";
+import type { HeldOn } from "../ChatView";
 import { toastManager } from "../ui/toast";
 
 export const sendsInFlight = new Set<ChatId>();
@@ -21,7 +22,9 @@ export async function sendChatMessage(send: {
   readonly chatId: ChatId;
   readonly agentId: Agent["id"] | null;
   readonly projectId?: string | null;
-  readonly step?: { readonly ticketId: string; readonly stepId: string } | undefined;
+  readonly heldOn?: HeldOn | undefined;
+  /** Runs first; false keeps the message from being sent. */
+  readonly prepare?: (() => Promise<boolean>) | undefined;
   readonly prompt: string;
   readonly attachments: ReadonlyArray<ComposerAttachment>;
   readonly setBusy: (busy: boolean) => void;
@@ -34,6 +37,7 @@ export async function sendChatMessage(send: {
   sendsInFlight.add(chatId);
   send.setBusy(true);
   try {
+    if (send.prepare !== undefined && !(await send.prepare())) return;
     for (const attachment of attachments) startAttachmentUpload(attachment);
     await awaitAttachmentUploads(attachments.map((attachment) => attachment.id));
     const uploaded = getUploadedAttachments(attachments);
@@ -49,7 +53,7 @@ export async function sendChatMessage(send: {
         chatId,
         ...(send.agentId === null ? {} : { agentId: send.agentId }),
         ...(send.projectId == null ? {} : { projectId: send.projectId }),
-        ...(send.step === undefined ? {} : { step: send.step }),
+        ...send.heldOn,
         inputId,
         text: send.prompt.trim(),
         attachments: uploaded,

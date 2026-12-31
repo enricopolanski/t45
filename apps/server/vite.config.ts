@@ -16,12 +16,24 @@ export default mergeConfig(
         },
         "build:bundle": {
           command: "vp pack",
+          dependsOn: ["@t45/charts#build"],
           cache: {
             env: ["BUILD_SHA"],
             output: ["dist/bin.mjs", "dist/bin.mjs.map"],
           },
         },
-        test: { command: "vp test run" },
+        test: { command: "vp test run", dependsOn: ["@t45/charts#build"] },
+        // Wrangler bundles what `@t45/charts` last built, so both start from its build.
+        "cloudflare:dev": {
+          command: "wrangler dev",
+          dependsOn: ["@t45/charts#build"],
+          cache: false,
+        },
+        "cloudflare:deploy": {
+          command: "wrangler deploy",
+          dependsOn: ["@t45/charts#build"],
+          cache: false,
+        },
         build: {
           command: "node scripts/build.ts",
           dependsOn: ["build:bundle", "@t45/web#build"],

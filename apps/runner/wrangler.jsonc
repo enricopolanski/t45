@@ -17,11 +17,13 @@
     "bindings": [
       { "name": "CALCULATION", "class_name": "Calculation" },
       { "name": "EXECUTION", "class_name": "Execution" },
+      { "name": "PROGRAM_RUN", "class_name": "ProgramRun" },
       // A run without a container gets its OpenCode from the OpenCode Worker (wrangler.opencode.jsonc).
       { "name": "OPENCODE", "class_name": "OpenCodeHost", "script_name": "t45-opencode" },
     ],
   },
-  // Scripts that only print a result run in a Worker isolate instead of a container (cloudflare/isolate.ts).
+  // Programs run in a Worker isolate (cloudflare/isolate-place.ts), as do scripts that only print a
+  // result, instead of a container (cloudflare/isolate.ts).
   "worker_loaders": [{ "binding": "LOADER" }],
   "containers": [
     {
@@ -38,6 +40,7 @@
   "exports": {
     "Calculation": { "type": "durable-object", "storage": "sqlite" },
     "Execution": { "type": "durable-object", "storage": "sqlite" },
+    "ProgramRun": { "type": "durable-object", "storage": "sqlite" },
   },
   "observability": { "enabled": true },
 }

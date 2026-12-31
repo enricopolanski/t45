@@ -1,4 +1,3 @@
-import * as NodeSocketServer from "@effect/platform-node/NodeSocketServer";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@t45/contracts/models/Attachment";
 import { CAPABILITIES_DIR } from "@t45/contracts/models/Capability";
 import { generateId } from "@t45/contracts/models/primitives";
@@ -15,7 +14,12 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { type NetworkBuilder, NetworkPolicy, Sandbox as Microvm } from "microsandbox";
+import {
+  MicrosandboxError,
+  type NetworkBuilder,
+  NetworkPolicy,
+  Sandbox as Microvm,
+} from "microsandbox";
 import {
   type AgentSetup,
   agentSetupFiles,
@@ -23,7 +27,10 @@ import {
   TOOL_TOKEN_ENV,
   TOOL_TOKEN_PLACEHOLDER,
 } from "./AgentSetup.ts";
+import { Browsers } from "./browser/Browsers.ts";
 import { connectOverHttp, SandboxError, Sandboxes } from "./ExecutionOrchestrator.ts";
+import { freePort } from "./freePort.ts";
+import * as OpenCodeWorkerd from "./OpenCodeWorkerd.ts";
 import { type Script, ScriptSandbox } from "./Scripts.ts";
 
 type Agent = AgentSetup;
@@ -129,6 +136,12 @@ const write = (vm: Microvm, target: string, content: string | Uint8Array) => {
   );
 };
 
+/** What a VM can't do although it's alive: run a script for longer, or write a file. */
+const REFUSALS = new Set<unknown>(["execTimeout", "sandboxFsOps"]);
+/** Anything else that fails in a VM that was created means that it died. */
+const isVmGone = ({ operation, cause }: SandboxError) =>
+  operation !== "create" && !(cause instanceof MicrosandboxError && REFUSALS.has(cause.code));
+
 /** A script in a new VM without network, removed once it has run. */
 const runScript = Effect.fn("SandboxManager.runScript")(
   function* ({ files, command: [program, ...args], outputPath }: Script) {
@@ -179,7 +192,12 @@ const runScript = Effect.fn("SandboxManager.runScript")(
   },
   Effect.scoped,
   Effect.mapError((error) =>
-    error._tag === "ExecutionFailed" ? error : new ExecutionFailed({ reason: error.message }),
+    error._tag === "ExecutionFailed"
+      ? error
+      : new ExecutionFailed({
+          reason: error.message,
+          ...(isVmGone(error) && { isSandboxGone: true }),
+        }),
   ),
 );
 
@@ -195,12 +213,6 @@ const writeAgentSetup = Effect.fn("SandboxManager.writeAgentSetup")(function* (
   }
   for (const [path, content] of agentSetupFiles(agent)) yield* write(vm, path, content);
 });
-
-const freePort = NodeSocketServer.make({ host: "127.0.0.1", port: 0 }).pipe(
-  Effect.map(({ address }) => (address._tag === "UnixPathAddress" ? 0 : address.port)),
-  Effect.scoped,
-  Effect.mapError((cause) => new SandboxError({ operation: "port", cause })),
-);
 
 /**
  * A VM on the execution's disk, removed when its scope closes, with `opencode serve` launched in it
@@ -300,18 +312,30 @@ const start = Effect.fn("SandboxManager.start")(function* (
   };
 });
 
-/** Executions and scripts in microsandbox VMs on this machine. */
+/**
+ * Executions and scripts in microsandbox VMs on this machine, but for the executions of agents that
+ * run without a container. An agent that works in a browser does so on that browser's VM.
+ */
 export const layer = Layer.mergeAll(
   Layer.effect(
     Sandboxes,
-    Effect.context<Exclude<Effect.Services<ReturnType<typeof start>>, Scope.Scope>>().pipe(
+    Effect.gen(function* () {
+      const context =
+        yield* Effect.context<Exclude<Effect.Services<ReturnType<typeof start>>, Scope.Scope>>();
+      const openCodeWorkerd = yield* OpenCodeWorkerd.make;
+      const browsers = yield* Browsers;
       // Not the layer's own scope: each VM and its disk go when their execution ends.
-      Effect.map(Context.omit(Scope.Scope)),
-      Effect.map((context) => ({
-        start: (request: ExecutionRequest, agent: Agent) =>
-          start(request, agent).pipe(Effect.provideContext(context)),
-      })),
-    ),
+      const services = Context.omit(Scope.Scope)(context);
+      return {
+        start: (request: ExecutionRequest, agent: Agent) => {
+          const { browserId } = request;
+          if (browserId !== undefined) return browsers.hostAgent(browserId, request);
+          return request.agent.isContainerless
+            ? openCodeWorkerd.start(request, agent)
+            : start(request, agent).pipe(Effect.provideContext(services));
+        },
+      };
+    }),
   ),
   Layer.succeed(ScriptSandbox, { run: runScript }),
 );

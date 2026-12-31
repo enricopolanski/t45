@@ -4,6 +4,7 @@ import {
   CalendarClockIcon,
   DatabaseIcon,
   FlaskConicalIcon,
+  ShapesIcon,
   UsersIcon,
   WorkflowIcon,
 } from "lucide-react";
@@ -30,6 +31,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{
         children: [{ to: "/settings/automations/runs", label: "Runs" }],
       },
       { to: "/settings/collections", label: "Collections", icon: <DatabaseIcon /> },
+      { to: "/settings/data-types", label: "Data types", icon: <ShapesIcon /> },
     ],
   },
   {

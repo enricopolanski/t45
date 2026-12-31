@@ -1622,6 +1622,15 @@ function CellControl({
         </div>
       );
     case "foreignKey":
+      return (
+        <div className="px-1.5">
+          <RecordLinkInput
+            field={field}
+            control={control}
+            onSave={(value) => onSave(field.key, value)}
+          />
+        </div>
+      );
     case "records":
     case "group":
       return null;

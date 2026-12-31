@@ -8,8 +8,8 @@ import { Capability } from "../models/Capability.ts";
 export const BuiltIns = Schema.Struct({
   capabilities: Schema.Array(Capability),
   agents: Schema.Array(
-    Schema.Struct(
-      Struct.pick(Agent.fields, [
+    Schema.Struct({
+      ...Struct.pick(Agent.fields, [
         "id",
         "name",
         "instructions",
@@ -20,6 +20,8 @@ export const BuiltIns = Schema.Struct({
         "permissions",
         "isConversational",
       ]),
-    ),
+      /** Unless an admin chose otherwise. */
+      isContainerless: Schema.optionalKey(Agent.fields.isContainerless),
+    }),
   ),
 });

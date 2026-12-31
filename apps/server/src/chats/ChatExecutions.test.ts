@@ -9,7 +9,6 @@ import * as Stream from "effect/Stream";
 
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { FakeRunner } from "../runner/FakeRunner.testkit.ts";
-import * as WorkflowService from "../workflows/WorkflowService.ts";
 import { inputMessageId, rootSessionId } from "./ChatIds.ts";
 import { ChatDisks } from "./ChatDisks.ts";
 import * as ChatRepository from "./ChatRepository.ts";
@@ -324,9 +323,7 @@ describe("a server start", () => {
       });
       yield* repository.markRunning(chatId, at);
 
-      const started = yield* Layer.build(
-        Layer.fresh(WorkflowService.layer.pipe(Layer.provideMerge(ChatService.layer))),
-      );
+      const started = yield* Layer.build(Layer.fresh(Fixture.layerServerStart));
       const events = yield* Fixture.follow(chatId, alice).pipe(Effect.provide(started));
       yield* Fixture.next(events, Fixture.showing(inputMessageId(chatId, "input-1"), "settled"));
       assert.deepEqual(

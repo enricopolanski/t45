@@ -41,9 +41,9 @@ import { SkillRepository } from "../agents/SkillRepository.ts";
 import { AttachmentRepository } from "../attachments/AttachmentRepository.ts";
 import { AutomationRepository } from "../automations/AutomationRepository.ts";
 import { CapabilityRepository } from "../capabilities/CapabilityRepository.ts";
+import { RUNNER_LOST_REPORT } from "../chats/AgentTurns.ts";
 import { ChatEvents } from "../chats/ChatEvents.ts";
 import { rootSessionId } from "../chats/ChatIds.ts";
-import { RUNNER_LOST_REPORT } from "../chats/ChatExecutions.ts";
 import { ChatRepository } from "../chats/ChatRepository.ts";
 import { ChatService } from "../chats/ChatService.ts";
 import { CollectionRecordRepository } from "../collections/CollectionRecordRepository.ts";
@@ -134,10 +134,14 @@ const seed = Effect.fnUntraced(function* (job: SandboxJob) {
   );
   yield* (yield* CapabilityRepository).saveAll([...capabilities.values()]);
   for (const skill of skills.values()) yield* (yield* SkillRepository).save(skill);
-  for (const { agent } of configurations)
+  for (const { agent, capabilities } of configurations)
     // Each later phase starts only with an agent the automation's runner may use.
     yield* (yield* AgentRepository).save({
       ...agent,
+      // With captured pages to browse, the live web would only make its attempts differ.
+      ...(pages !== undefined && capabilities.some(isBrowserCapability)
+        ? { permissions: { network: "provider" as const } }
+        : {}),
       creatorUserId: null,
       ...(automation === undefined ? {} : { isPublished: true }),
     });

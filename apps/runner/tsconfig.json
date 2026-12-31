@@ -4,5 +4,5 @@
     "types": ["node"],
     "lib": ["ESNext"]
   },
-  "include": ["src", "scripts"]
+  "include": ["src", "scripts", "tests", "vite.config.ts"]
 }

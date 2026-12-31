@@ -21,6 +21,9 @@ export function isAttachmentImageMimeType(mimeType: string): boolean {
 
 export { AttachmentId } from "./primitives.ts";
 
+/** Where a file sent to a chat is, relative to the agent's working folder. */
+export const attachmentFile = (id: AttachmentId) => `attachments/${id}`;
+
 /** Stable identity of an attachment's inline references, chosen before upload. */
 export const ChatContextId = TrimmedNonEmptyString.check(
   Schema.isMaxLength(128),

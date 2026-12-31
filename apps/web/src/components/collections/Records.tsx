@@ -75,13 +75,15 @@ export function formatRecordValue(
   }
 }
 
-/** A link field's record, by its key, opening on its own page. */
+/** A link field's record, by its key unless it has a title, opening on its own page. */
 export function RecordLink({
   collectionId,
   recordKey,
+  title = recordKey,
 }: {
   readonly collectionId: string;
   readonly recordKey: string;
+  readonly title?: string;
 }) {
   return (
     <Link
@@ -90,7 +92,7 @@ export function RecordLink({
       className="underline"
       onClick={(event) => event.stopPropagation()}
     >
-      {recordKey}
+      {title}
     </Link>
   );
 }

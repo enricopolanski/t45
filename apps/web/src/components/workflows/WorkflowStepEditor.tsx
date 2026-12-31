@@ -1,6 +1,6 @@
 import { type Translate, useTranslation } from "~/i18n/locale";
 import { isSameInput } from "@t45/contracts/models/Workflow";
-import { getScriptOutputFields, type CalculatorLabels } from "@t45/contracts/models/StepCalculator";
+import type { CalculatorLabels } from "@t45/contracts/models/StepCalculator";
 import type { CalculatorOption } from "@t45/contracts/resources/Workflows";
 import type { DraftField, DraftStep, inputSourcesFor } from "./workflowLogic";
 import { XIcon } from "lucide-react";
@@ -183,8 +183,6 @@ export function WorkflowStepEditor({
   const recordSources = inputSources.filter(
     ({ field, input }) => field.type === "records" && inputs.some(isSameInput(input)),
   );
-  const scriptOutputs =
-    calculator?.kind === "script" ? getScriptOutputFields(calculator, step.fields) : [];
   const inputCollectionIds = new Set(
     inputs.flatMap((input) => {
       const source = inputSources.find((candidate) => isSameInput(input)(candidate.input));

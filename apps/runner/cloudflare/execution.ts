@@ -2,12 +2,14 @@
 import { Files } from "@cloudflare/sandbox";
 import {
   ExecutionFailed,
-  ExecutionRequest,
+  type ExecutionRequest,
+  ExecutionRequestJson,
   ExecutionUpdate,
   type RunnerRpcs,
 } from "@t45/contracts/resources/Runner";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
@@ -51,6 +53,7 @@ const CA_PATH = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 const PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /** The largest container Cloudflare allows by default, so an agent never waits on CPU or memory. */
 const INSTANCE = { vcpu: 4, memoryMib: 12_288, diskMb: 20_000 };
+export const NO_BROWSER = "This runner has no browsers yet.";
 /** How long a relayed request waits for the server's answer. */
 const RELAY_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -129,7 +132,6 @@ const attempt = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({ try: run, catch: (cause) => new SandboxError({ operation, cause }) });
 
 /** Crosses into the Durable Object as JSON, which a binding call can always carry. */
-export const ExecutionRequestJson = Schema.fromJsonString(Schema.toCodecJson(ExecutionRequest));
 const decodeRequest = Schema.decodeSync(ExecutionRequestJson);
 const encodeRequest = Schema.encodeSync(ExecutionRequestJson);
 /** One line per update, and the failure that ends an execution as its last line. */
@@ -149,13 +151,27 @@ export class Execution extends DurableObject<Env> {
   #server: ServerConnection | undefined;
   /** How the execution reaches an OpenCode host, when it runs on one instead of its container. */
   #opencodeFetch: typeof globalThis.fetch | undefined;
+  #abort: AbortController | undefined;
+  /** Resolves once the last execution's sandbox is gone. */
+  #freed: Promise<void> | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#container = ctx.container!;
     this.#executions = Effect.runSync(
       Effect.provideService(makeExecutions, Sandboxes, {
-        start: (request, agent, emit) => this.#start(request, agent, emit),
+        start: (request, agent, emit) =>
+          Effect.andThen(
+            Effect.acquireRelease(
+              Effect.sync(() => {
+                const { promise, resolve } = Promise.withResolvers<void>();
+                this.#freed = promise;
+                return resolve;
+              }),
+              (resolve) => Effect.sync(resolve),
+            ),
+            this.#start(request, agent, emit),
+          ),
       }),
     );
   }
@@ -168,6 +184,8 @@ export class Execution extends DurableObject<Env> {
     const container = this.#container;
     const ctx = this.ctx;
     const sandboxId = ctx.id.toString();
+    if (request.browserId !== undefined)
+      return Effect.fail(new ExecutionFailed({ reason: NO_BROWSER }));
     const isOpen = agent.permissions.network === "open";
     const policy: OutboundPolicy = {
       rootId: request.rootId,
@@ -205,7 +223,8 @@ export class Execution extends DurableObject<Env> {
             }),
         );
         const refusal = yield* Effect.acquireRelease(
-          attempt("start", () => host.start(encodeRequest(request))),
+          // Its files go with its messages instead.
+          attempt("start", () => host.start(encodeRequest({ ...request, files: {} }))),
           () => Effect.promise(() => host.stop()),
         );
         if (refusal !== null) return yield* new ExecutionFailed({ reason: refusal });
@@ -214,21 +233,16 @@ export class Execution extends DurableObject<Env> {
           kind: "opencode-host",
           startedAt: toIsoTime(Date.now()),
         });
-        return {
+        const sandbox: Sandbox = {
           // Its tools are OpenCode plugin tools, not MCP servers to wait for.
           opencode: yield* connectOverHttp("http://opencode", Redacted.make("none"), {
             ...agent,
             mcpServers: {},
           }),
-          write: () =>
-            Effect.fail(
-              new SandboxError({
-                operation: "write",
-                cause: "A run without a container has no files.",
-              }),
-            ),
+          write: null,
           save: Effect.succeed(new Uint8Array()),
-        } satisfies Sandbox;
+        };
+        return sandbox;
       });
     }
     return Effect.gen(function* () {
@@ -318,12 +332,13 @@ export class Execution extends DurableObject<Env> {
           },
         ),
       );
-      return {
+      const sandbox: Sandbox = {
         opencode: yield* connectOverHttp("http://opencode", Redacted.make(password), agent),
         write: (path: string, content: Uint8Array) =>
           attempt("write", () => writeFiles(files, [[`/work/${path}`, content]])),
         save: Effect.succeed(new Uint8Array()),
-      } satisfies Sandbox;
+      };
+      return sandbox;
     });
   }
 
@@ -334,6 +349,8 @@ export class Execution extends DurableObject<Env> {
     // requests that go to it directly.
     const relocated = { ...request, context: { ...request.context, serverUrl: SERVER_ORIGIN } };
     const encoder = new TextEncoder();
+    const abort = new AbortController();
+    this.#abort = abort;
     const lines = this.#executions.execute(relocated).pipe(
       Stream.map((update) => encodeLine(update)),
       Stream.catch((failure) => Stream.make(encodeLine(failure))),
@@ -348,7 +365,13 @@ export class Execution extends DurableObject<Env> {
           ? this.#container.getTcpPort(OPENCODE_PORT).fetch(input, init)
           : this.#opencodeFetch(input, init)) as typeof fetch),
     );
-    return Stream.toReadableStream(lines);
+    return Stream.toReadableStreamWith(lines, Context.empty(), { signal: abort.signal });
+  }
+
+  /** Stops the execution, if it still runs, and returns once its sandbox is gone. */
+  async stop() {
+    this.#abort?.abort();
+    await this.#freed;
   }
 
   async send(payload: Payload<"send">) {

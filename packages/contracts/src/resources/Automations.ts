@@ -3,6 +3,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import { ChartAutomation } from "../models/ChartAutomation.ts";
 import { ChatId, Refused as ChatRefused, Report } from "../models/Chat.ts";
 import { PhaseNumber, RunStatus } from "../models/ChatOrigin.ts";
 import { StringId } from "../models/primitives.ts";
@@ -100,19 +101,27 @@ export const Automations = RpcGroup.make(
   // Middleware applies only to existing RPCs; adding listForSteps afterward keeps it member-accessible.
   .middleware(AdminOnly)
   .add(
+    /** The caller's automations for the steps of a workflow, and every statechart. */
     Rpc.make("listForSteps", {
       success: Schema.Array(
-        Schema.Struct({
-          ...Struct.pick(Automation.fields, [
-            "id",
-            "title",
-            "prompt",
-            "agentId",
-            "firstPhaseTitle",
-          ]),
-          /** The phases after the first, by name only. */
-          nextPhases: Schema.Array(Schema.Struct(Struct.pick(Phase.fields, ["title"]))),
-        }),
+        Schema.Union([
+          Schema.Struct({
+            kind: Schema.Literal("agent"),
+            ...Struct.pick(Automation.fields, [
+              "id",
+              "title",
+              "prompt",
+              "agentId",
+              "firstPhaseTitle",
+            ]),
+            /** The phases after the first, by name only. */
+            nextPhases: Schema.Array(Schema.Struct(Struct.pick(Phase.fields, ["title"]))),
+          }),
+          Schema.Struct({
+            kind: Schema.Literal("statechart"),
+            ...Struct.pick(ChartAutomation.fields, ["id", "title"]),
+          }),
+        ]),
       ),
       error: AccessDenied,
     }),

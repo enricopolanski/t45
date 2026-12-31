@@ -45,7 +45,11 @@ export const runsInIsolate = ({ files, command: [, entry], outputPath }: Script)
  * A script that only prints, in a new Worker isolate without network: it starts in milliseconds,
  * where a container takes seconds.
  */
-export const runInIsolate = async (loader: WorkerLoader, script: Script): Promise<ScriptResult> => {
+export const runInIsolate = async (
+  loader: WorkerLoader,
+  script: Script,
+  signal: AbortSignal,
+): Promise<ScriptResult> => {
   const [, entry, ...args] = script.command;
   const startedAt = Date.now();
   const worker = loader.load({
@@ -77,6 +81,7 @@ export const runInIsolate = async (loader: WorkerLoader, script: Script): Promis
       .getEntrypoint()
       .fetch("http://calculation/", {
         method: "POST",
+        signal,
         body: JSON.stringify({
           entry: `./${moduleName(entry!)}`,
           args: args.map((arg) => (arg.startsWith("/work/") ? inBundle(arg) : arg)),

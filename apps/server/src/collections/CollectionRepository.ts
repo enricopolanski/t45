@@ -51,7 +51,9 @@ export const layer = Layer.effect(
           'columnOrder', column_order::jsonb, 'layout', layout,
           'createdAt', created_at, 'updatedAt', updated_at)
           || CASE WHEN extension IS NULL THEN '{}'::jsonb
-            ELSE jsonb_build_object('extension', extension) END AS collection
+            ELSE jsonb_build_object('extension', extension) END
+          || CASE WHEN data_type IS NULL THEN '{}'::jsonb
+            ELSE jsonb_build_object('dataType', data_type) END AS collection
         FROM collections WHERE ${where} ORDER BY LOWER(title), id`.pipe(
         Effect.flatMap((rows) => decodeCollections(rows.map((row) => row.collection))),
         Effect.orDie,
@@ -70,17 +72,20 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           const row = yield* encodeCollection(collection);
           yield* sql`INSERT INTO collections (id, title, fields, primary_key_field_id,
-              member_user_ids, is_published, column_order, layout, created_at, updated_at, extension)
+              member_user_ids, is_published, column_order, layout, created_at, updated_at, extension,
+              data_type)
             VALUES (${row.id}, ${row.title}, ${row.fields}, ${row.primaryKeyFieldId},
               ${row.memberUserIds}, ${row.isPublished}, ${row.columnOrder ?? "[]"},
               ${row.layout ?? "{}"}::jsonb,
-              ${row.createdAt}, ${row.updatedAt}, ${row.extension ?? null}::jsonb)
+              ${row.createdAt}, ${row.updatedAt}, ${row.extension ?? null}::jsonb,
+              ${row.dataType ?? null})
             ON CONFLICT (id) DO UPDATE SET title = excluded.title, fields = excluded.fields,
               primary_key_field_id = excluded.primary_key_field_id,
               member_user_ids = excluded.member_user_ids, column_order = excluded.column_order,
               is_published = excluded.is_published,
               layout = excluded.layout,
               extension = excluded.extension,
+              data_type = excluded.data_type,
               updated_at = excluded.updated_at`;
         }).pipe(byId.writing, Effect.orDie),
     });

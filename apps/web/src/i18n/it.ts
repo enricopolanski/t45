@@ -342,6 +342,27 @@ export const it = {
   "approved a proposal": "ha approvato una proposta",
   Archive: "Archivia",
   'Archive "{0}"?': "Archiviare «{0}»?",
+  "Data types": "Tipi di dati",
+  "New data type": "Nuovo tipo di dati",
+  "Data types describe things that come up again and again, such as a supplier or an invoice. Define them once, then use them in statechart automations and collections.":
+    "I tipi di dati descrivono cose che ricorrono spesso, come un fornitore o una fattura. Definiscili una volta, poi usali nelle automazioni a statechart e nelle collezioni.",
+  "No data types yet.": "Ancora nessun tipo di dati.",
+  "e.g. Supplier": "es. Fornitore",
+  "The name can't be changed later.": "Il nome non può essere modificato in seguito.",
+  "There is already a data type with this name.": "Esiste già un tipo di dati con questo nome.",
+  "Use letters and numbers, starting with a letter.":
+    "Usa lettere e numeri, iniziando con una lettera.",
+  "Create data type": "Crea tipo di dati",
+  "Data type": "Tipo di dati",
+  "The fields are those of the data type {0}. Change them there; here you choose how they show.":
+    "I campi sono quelli del tipo di dati {0}. Modificali lì; qui scegli come vengono mostrati.",
+  "Linked from {0}": "Collegato da {0}",
+  "Linked from": "Collegato da",
+  "Records would lose data": "I record perderebbero dati",
+  "These values have no place after your change. The rest of each record stays.":
+    "Questi valori non hanno più posto dopo la modifica. Il resto di ogni record rimane.",
+  "Save and remove these values": "Salva e rimuovi questi valori",
+  "1 record": "1 record",
   "Archive for good": "Archivia definitivamente",
   "Archive this project": "Archivia il progetto",
   "Archive workflow": "Archivia flusso di lavoro",
@@ -376,6 +397,7 @@ export const it = {
   "Auto width": "Larghezza automatica",
   Automation: "Automazione",
   "Automation ended": "Automazione terminata",
+  "Automation waits for you": "L'automazione attende una tua risposta",
   "Automation is incomplete": "L’automazione è incompleta",
   Automations: "Automazioni",
   "Available in Chat": "Disponibile in chat",
@@ -384,8 +406,8 @@ export const it = {
     "Un secondo agente segue ogni esecuzione e spiega a parole semplici cosa sta facendo questo agente, così questo agente non deve comunicare da sé i propri progressi.",
   "Summarize runs": "Riassumi le esecuzioni",
   Container: "Container",
-  "Runs start faster without a container, for agents that only use T45's tools: no files, skills, shell, browser or web.":
-    "Senza container le esecuzioni partono prima, per gli agenti che usano solo gli strumenti di T45: niente file, skill, shell, browser o web.",
+  "Runs start faster without a container, for agents that only use T45's tools: no files of their own, skills, shell, browser or web. The model reads attached PDFs, images and text files itself.":
+    "Senza container le esecuzioni partono prima, per gli agenti che usano solo gli strumenti di T45: niente file propri, skill, shell, browser o web. PDF, immagini e file di testo allegati li legge direttamente il modello.",
   "Run without a container": "Esegui senza container",
   "Awaiting approval": "In attesa di approvazione",
   Back: "Indietro",
@@ -767,6 +789,7 @@ export const it = {
   "New automation": "Nuova automazione",
   "New chat": "Nuova chat",
   "Close chat": "Chiudi chat",
+  "Chats on this automation": "Chat su questa automazione",
   "Chats on this step": "Chat su questo passaggio",
   "No chats yet": "Ancora nessuna chat",
   "New collection": "Nuova collezione",
@@ -1061,6 +1084,7 @@ export const it = {
   "Save workflow": "Salva flusso",
   "Scripts and references next to SKILL.md. Files starting with #! are executable.":
     "Script e riferimenti accanto a SKILL.md. I file che iniziano con #! sono eseguibili.",
+  Screenshot: "Schermata",
   "Scroll to end": "Scorri fino alla fine",
   Search: "Ricerca",
   "Search in": "Cerca in",
@@ -1622,4 +1646,73 @@ export const it = {
   "Couldn't send your request": "Impossibile inviare la richiesta",
   "asked for support": "ha chiesto assistenza",
   "changed a step script": "ha modificato uno script del passaggio",
+  Statechart: "Diagramma di stati",
+  "Statechart automation": "Automazione con diagramma di stati",
+  "New statechart automation": "Nuova automazione con diagramma di stati",
+  "Agent automation": "Automazione con un agente",
+  "Choose what kind of automation to make.": "Scegli che tipo di automazione creare.",
+  "An agent works on a prompt: by hand, by itself on a schedule, or on workflow steps.":
+    "Un agente lavora su un prompt: avviato a mano, da solo a orari stabiliti o nei passaggi di un workflow.",
+  "A process you draw step by step, with agents, people and code doing the work.":
+    "Un processo che disegni passo per passo. Agenti, persone e codice svolgono il lavoro.",
+  "It starts with a small example drawing for you to change.":
+    "Inizia con un piccolo disegno di esempio da modificare.",
+  "e.g. Approve an invoice": "es. Approvare una fattura",
+  "Used in 1 place": "Usato in 1 punto",
+  "Used in {0} places": "Usato in {0} punti",
+  "you came from here": "vieni da qui",
+  Drawing: "Disegno",
+  Code: "Codice",
+  "Saving…": "Salvataggio…",
+  "This automation is archived.": "Questa automazione è archiviata.",
+  "Someone else saved this automation since you opened it, so your changes aren't saved. Reload it to go on from their version.":
+    "Qualcun altro ha salvato questa automazione da quando l'hai aperta, quindi le tue modifiche non sono salvate. Ricaricala per continuare dalla sua versione.",
+  "Give the automation a name.": "Dai un nome all'automazione.",
+  "The drawing has a mistake, shown above it, so it can't be saved.":
+    "Il disegno ha un errore, indicato sopra, e quindi non si può salvare.",
+  "There are too many files or too much code to save.":
+    "Ci sono troppi file o troppo codice da salvare.",
+  'Archive "{0}" for good?': 'Archiviare definitivamente "{0}"?',
+  "Its drawing and code can't be opened again.":
+    "Il disegno e il codice non si potranno più aprire.",
+  "Create starter files": "Crea file iniziali",
+  "This drawing needs no code.": "Questo disegno non richiede codice.",
+  "The files are all there already": "I file ci sono già tutti",
+  "No TypeScript files added": "Nessun file TypeScript aggiunto",
+  "Left out, because of their names: {0}": "Esclusi per via del nome: {0}",
+  "Upload files": "Carica file",
+  "Upload folder": "Carica cartella",
+  "Download all": "Scarica tutto",
+  "Check code": "Controlla codice",
+  "Save and check code": "Salva e controlla codice",
+  "Checking…": "Controllo in corso…",
+  "Not checked": "Non controllato",
+  "Typechecks and compiles": "Tipi corretti, il codice compila",
+  "1 error": "1 errore",
+  "{0} errors": "{0} errori",
+  Errors: "Errori",
+  "From the last check, before your changes.": "Dall'ultimo controllo, prima delle tue modifiche.",
+  "Starter for {0}": "Modello per {0}",
+  "Made from the drawing. Copy what your {0} is missing.":
+    "Viene generato dal disegno. Copia da qui ciò che manca nel tuo {0}.",
+  "The drawing has a mistake, so the code can't be checked: {0}":
+    "Il disegno ha un errore, quindi il codice non si può controllare: {0}",
+  "Made from the drawing. The other files import from it.":
+    "Viene generato dal disegno. Gli altri file importano da qui.",
+  Rename: "Rinomina",
+  "Rename {0}": "Rinomina {0}",
+  'Delete "{0}"?': 'Eliminare "{0}"?',
+  "A path such as programs/Upload.ts that no other file has, with letters, digits, - and _. chart.ts is made from the drawing.":
+    "Un percorso come programs/Upload.ts che nessun altro file ha, con lettere, cifre, - e _. chart.ts viene generato dal disegno.",
+  "Delete {0}": "Elimina {0}",
+  "Waiting for someone": "In attesa di qualcuno",
+  "Needs help": "Serve aiuto",
+  "The statechart can't run yet: its drawing isn't finished, or its code hasn't passed its check.":
+    "Il diagramma di stati non può ancora essere eseguito: il disegno non è finito, oppure il codice non ha superato il controllo.",
+  "The step has nothing yet for some of what the statechart starts with. Fill it in, then run it here.":
+    "Al passaggio manca ancora qualcosa con cui inizia il diagramma di stati. Completalo, poi avvia il diagramma da qui.",
+  Change: "Cambia",
+  "Run {0}": "Esegui {0}",
+  "The code has errors, so it can't run yet.":
+    "Il codice contiene errori, quindi non si può ancora eseguire.",
 } satisfies Record<Message, string>;

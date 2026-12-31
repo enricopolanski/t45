@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit && tsc --noEmit -p cloudflare",
-    "cloudflare:dev": "wrangler dev",
     "cloudflare:types": "wrangler types cloudflare/worker-configuration.d.ts"
   },
   "dependencies": {
@@ -20,8 +19,11 @@
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@t45/capabilities": "workspace:*",
+    "@t45/charts": "workspace:*",
     "@t45/contracts": "workspace:*",
     "@t45/core": "workspace:*",
+    "@t45/dynamic-renderer": "workspace:*",
+    "@t45/execution-engine": "workspace:*",
     "@t45/web": "workspace:*",
     "@types/node": "catalog:",
     "vite-plus": "catalog:",

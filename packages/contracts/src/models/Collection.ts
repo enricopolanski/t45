@@ -20,6 +20,7 @@ import {
   RecordTableColumns as CollectionColumnOrder,
   valuesProblem,
 } from "./Field.ts";
+import { ClassName } from "./Blueprint.ts";
 import type { Role } from "./User.ts";
 import { StringId, Title, TrimmedNonEmptyString } from "./primitives.ts";
 
@@ -214,6 +215,13 @@ export class Collection extends Schema.Opaque<Collection>()(
     title: Title,
     fields: Fields,
     primaryKeyFieldId: FieldPathSegment,
+    /** What its records are, such as suppliers: it has exactly those fields. */
+    dataType: Schema.optionalKey(
+      ClassName.annotate({
+        description:
+          "The data type that the records are. The collection has exactly its fields, with ids such as data-name, and follows its changes: send no fields of its own.",
+      }),
+    ),
     /** Table order; fields without an entry follow in their definition order. */
     columnOrder: Schema.optionalKey(CollectionColumnOrder),
     /**
@@ -314,6 +322,23 @@ export const API_KEYS = {
 } as const;
 
 /**
+ * The collection T45 ships with, empty, of the logins that browsers use on websites. Statecharts and
+ * agents only know a login's name. Only admins see the collection, and the password only as a secret.
+ */
+export const WEBSITE_LOGINS = {
+  collectionId: "website-logins",
+  nameFieldId: "login_name",
+  /** The browser enters the password nowhere else. */
+  websiteFieldId: "website",
+  usernameFieldId: "username",
+  passwordFieldId: "password",
+  customerNumberFieldId: "customer_number",
+  emailFieldId: "email_address",
+  /** What the browser that last used it kept, such as its cookies, which T45 writes. */
+  sessionFieldId: "session",
+} as const;
+
+/**
  * The collection T45 ships with, empty, whose records are automation runs' reports: each, keyed by
  * its run's chat id, is the Markdown recap the run wrote of what it did and found, in English and
  * in German and Italian. The run itself tells when it started, what started it and on which step.
@@ -362,11 +387,11 @@ export const relinkProblem = (
   after: FieldValues,
 ) => {
   const relinked = foreignKeys(fields, before).find(
-    ({ field, recordKey }) => after[field.id] !== undefined && after[field.id] !== recordKey,
+    ({ path, recordKey }) => after[path] !== undefined && after[path] !== recordKey,
   );
   return relinked === undefined
     ? null
-    : `${relinked.field.id} links ${relinked.recordKey}: clear it and save before linking another record.`;
+    : `${relinked.path} links ${relinked.recordKey}: clear it and save before linking another record.`;
 };
 
 const isSameField = Schema.toEquivalence(Field);
@@ -487,6 +512,10 @@ export const showsPage = (asked: string, stored: string): boolean => {
 };
 
 const REFUSALS = {
+  title_taken: "There is already a collection with this name.",
+  unknown_data_type: "There is no such data type.",
+  data_type_fields:
+    "This collection has the fields of its data type, and no others: change the data type.",
   invalid_primary_key:
     "Choose one of the collection's own top-level text or link fields as its primary key.",
   invalid_record: "Those values don't fit the collection's fields.",

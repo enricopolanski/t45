@@ -6,10 +6,16 @@ export const NotificationId = makeId("NotificationId");
 export type NotificationId = typeof NotificationId.Type;
 
 /**
- * Why something landed in My work: a step to do or a step whose automation ended; or, for a project's
- * admins, a project that names a deactivated person as a step's assignee on entry.
+ * Why something landed in My work: a step to do, or a step whose automation ended or waits for
+ * someone; or, for a project's admins, a project that names a deactivated person as a step's
+ * assignee on entry.
  */
-export const NotificationKind = Schema.Literals(["to_do", "automation_ended", "names_deactivated"]);
+export const NotificationKind = Schema.Literals([
+  "to_do",
+  "automation_ended",
+  "automation_waiting",
+  "names_deactivated",
+]);
 export type NotificationKind = typeof NotificationKind.Type;
 
 /** Step notices identify a step; administrative notices identify the project alone. */

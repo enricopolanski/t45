@@ -198,6 +198,10 @@ export const AUTOMATION_SKIP_REASONS = {
   step_too_large: "This step's text or files are too large to send to the automation.",
   file_unavailable:
     "A file on this step is no longer available, so the automation couldn't receive it.",
+  statechart_not_ready:
+    "The statechart can't run yet: its drawing isn't finished, or its code hasn't passed its check.",
+  wrong_input:
+    "The step has nothing yet for some of what the statechart starts with. Fill it in, then run it here.",
 } as const satisfies Record<AutomationSkipReason, Message>;
 
 export const STEP_STATE_LABELS = {
